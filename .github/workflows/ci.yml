@@ -109,8 +109,6 @@ jobs:
       GOOGLE_CLIENT_ID: test.apps.googleusercontent.com
       GOOGLE_CLIENT_SECRET: test-secret
       GOOGLE_REDIRECT_URI: http://localhost:3001/api/v1/auth/google/callback
-      JWT_PRIVATE_KEY: test-key
-      JWT_PUBLIC_KEY: test-key
       GITHUB_WEBHOOK_SECRET: test-webhook-secret
       SLACK_SIGNING_SECRET: test-slack-secret
       ENTITY_MERGE_THRESHOLD: "0.85"
@@ -133,6 +131,17 @@ jobs:
 
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
+
+      - name: Generate test JWT keys
+        run: |
+          openssl genrsa -out private.pem 2048
+          openssl rsa -in private.pem -pubout -out public.pem
+          echo "JWT_PRIVATE_KEY<<EOF" >> $GITHUB_ENV
+          cat private.pem >> $GITHUB_ENV
+          echo "EOF" >> $GITHUB_ENV
+          echo "JWT_PUBLIC_KEY<<EOF" >> $GITHUB_ENV
+          cat public.pem >> $GITHUB_ENV
+          echo "EOF" >> $GITHUB_ENV  
 
       - name: Wait for service containers
         run: |
