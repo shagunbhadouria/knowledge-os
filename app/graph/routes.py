@@ -1,0 +1,208 @@
+"""Graph read routes — workspace stats, node/relationship lookups,
+temporal history, and drift.
+
+NOTE (flagged, not silently decided): Blueprint 3.1's folder table does
+not assign GET /workspace/status a home module. It is placed here
+because every field it returns (entity_count, decision_count,
+source_count, gap_count) is a graph-derived aggregate, not because the
+blueprint explicitly says so. Revisit if a dedicated workspace module
+is introduced later.
+
+Phase 3: GET /workspace/status, GET /graph/nodes, and
+GET /graph/node/{id} now call real Neo4j queries via
+app.graph.repository, per this file's own earlier docstring
+commitment ("Implemented in Phase 3"). GET /graph/history stays a
+Phase 6 stub (needs the temporal graph *writer* to exist to have real
+history) and GET /graph/drift stays a Phase 9 stub (needs Groq drift
+narration).
+
+Phase 4: JWT auth (require_auth dependency) and slowapi rate limiting
+now applied to all five routes here, closing the gap this file's own
+docstring flagged across Phases 2-3 ("These routes are NOT safe to
+expose publicly until Phase 4 lands"). Applied uniformly, including
+the two still-Phase-6/9 stub routes below - an unauthenticated caller
+must be rejected before reaching "not implemented yet" logic per the
+Blueprint 2.4 API table, which marks every route in this file
+Auth: JWT.
+
+CR-03 envelope retrofit (this session): every success response now
+wraps its payload in Envelope[X] - user confirmed Option B explicitly,
+no longer provisional. See CHANGELOG's CR-03 entry for history.
+
+get_node contract deviation (flagged, resolved explicitly - Rule
+R-68, not silently overridden): Blueprint 2.4 locks GET
+/graph/node/{id}'s Request as "None", implying node_id alone should
+resolve any node with no extra query params. The required `type`
+param on get_node below deviates from that. Reason: Neo4j has no
+single global node-ID space that spans labels the way a relational
+primary key would - the alternatives were (a) use Neo4j's internal
+elementId() as node_id, which is Request:None-compliant but leaks an
+unstable, non-portable internal identifier into the public API (bad
+for the demo story and for Atlas/AuraDB portability), or (b) search
+across all six labels for a node_id match, which is slower (up to 6x
+the lookups) and genuinely ambiguous if two different labels' natural
+keys happen to collide as strings. Requiring `type` keeps node_id
+human-readable (e.g. /graph/node/PostgreSQL?type=Concept) and
+unambiguous, matching how GraphNode.id is already populated by
+GET /graph/nodes. User-confirmed decision, logged in CHANGELOG.md's
+Decision Log.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query, Request, Response
+
+from app.auth.dependencies import require_auth
+from app.auth.jwt_service import AccessTokenClaims
+from app.graph import repository
+from app.shared.constants import (
+    RATE_LIMIT_GRAPH_DRIFT,
+    RATE_LIMIT_GRAPH_NODE,
+    RATE_LIMIT_GRAPH_READ,
+    RATE_LIMIT_WORKSPACE_STATUS,
+)
+from app.shared.errors import (
+    EndpointNotImplementedError,
+    NotFoundError,
+    ValidationError,
+)
+from app.shared.limiter import limiter
+from app.shared.schemas import (
+    DriftResponse,
+    Envelope,
+    GraphHistoryResponse,
+    GraphNode,
+    GraphNodesResponse,
+    NodeDetailResponse,
+    WorkspaceStatusResponse,
+)
+
+router = APIRouter(prefix="/api/v1", tags=["graph"])
+
+_Claims = Annotated[AccessTokenClaims, Depends(require_auth)]
+
+
+@router.get("/workspace/status", response_model=Envelope[WorkspaceStatusResponse])
+@limiter.limit(RATE_LIMIT_WORKSPACE_STATUS)
+async def workspace_status(
+    request: Request, response: Response, claims: _Claims
+) -> Envelope[WorkspaceStatusResponse]:
+    """Entity/decision/source/gap counts and last ingestion time. Rate
+    limit: 60/min (Blueprint 2.4)."""
+
+    counts = await repository.get_node_counts_by_label()
+    last_ingested_at = await repository.get_last_ingested_at()
+    gap_count = await repository.get_unanswered_question_count()
+
+    data = WorkspaceStatusResponse(
+        entity_count=counts.get("Entity", 0),
+        decision_count=counts.get("Decision", 0),
+        source_count=counts.get("Source", 0),
+        gap_count=gap_count,
+        last_ingested_at=last_ingested_at.isoformat() if last_ingested_at else None,
+    )
+    return Envelope.ok(data, request_id=request.state.request_id)
+
+
+@router.get("/graph/nodes", response_model=Envelope[GraphNodesResponse])
+@limiter.limit(RATE_LIMIT_GRAPH_READ)
+async def list_nodes(
+    request: Request,
+    response: Response,
+    claims: _Claims,
+    type: repository.NodeLabel = Query(
+        ..., description="Node label to list, e.g. Concept"
+    ),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+) -> Envelope[GraphNodesResponse]:
+    """Paginated node listing by type. Rate limit: 60/min (Blueprint
+    2.4)."""
+
+    properties_list, total = await repository.list_nodes_by_label(
+        type, limit=limit, offset=offset
+    )
+    nodes = [
+        GraphNode(
+            id=str(props.get("name") or props.get("canonical_name") or ""),
+            type=type,
+            properties=props,
+        )
+        for props in properties_list
+    ]
+    data = GraphNodesResponse(nodes=nodes, total=total)
+    return Envelope.ok(data, request_id=request.state.request_id)
+
+
+@router.get("/graph/node/{node_id}", response_model=Envelope[NodeDetailResponse])
+@limiter.limit(RATE_LIMIT_GRAPH_NODE)
+async def get_node(
+    request: Request,
+    response: Response,
+    claims: _Claims,
+    node_id: str,
+    type: repository.NodeLabel = Query(
+        ..., description="Node label node_id belongs to"
+    ),
+    key_property: str = Query(
+        "name", description="Which property node_id matches (e.g. name, external_id)"
+    ),
+) -> Envelope[NodeDetailResponse]:
+    """Single node's own properties. Rate limit: 100/min (Blueprint
+    2.4).
+
+    CONTRACT DEVIATION from Blueprint 2.4 (Request: None) - the
+    required `type` query param is intentional, not an oversight. Full
+    R-68 rationale in this module's top docstring under "get_node
+    contract deviation"; user-confirmed, logged in CHANGELOG's
+    Decision Log.
+
+    relationships/sources/confidence_breakdown are returned empty, not
+    omitted, to match NodeDetailResponse's locked shape - real data
+    lands in Phase 6 (relationship writer) and Phase 7
+    (ConfidenceScorer) respectively.
+    """
+
+    try:
+        properties = await repository.get_node_by_label_and_key(
+            type, key_property, node_id
+        )
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
+
+    if properties is None:
+        raise NotFoundError(f"No {type} node found where {key_property} = {node_id!r}")
+
+    data = NodeDetailResponse(
+        node=GraphNode(id=node_id, type=type, properties=properties),
+        relationships=[],
+        sources=[],
+        confidence_breakdown={},
+    )
+    return Envelope.ok(data, request_id=request.state.request_id)
+
+
+@router.get("/graph/history", response_model=Envelope[GraphHistoryResponse])
+@limiter.limit(RATE_LIMIT_GRAPH_READ)
+async def node_history(
+    request: Request, response: Response, claims: _Claims
+) -> Envelope[GraphHistoryResponse]:
+    """Node state at a past timestamp plus changes since. Rate limit:
+    60/min. Implemented in Phase 6 (temporal validity windows)."""
+
+    raise EndpointNotImplementedError("GET /graph/history is not implemented yet.")
+
+
+@router.get("/graph/drift/{concept}", response_model=Envelope[DriftResponse])
+@limiter.limit(RATE_LIMIT_GRAPH_DRIFT)
+async def concept_drift(
+    request: Request, response: Response, claims: _Claims, concept: str
+) -> Envelope[DriftResponse]:
+    """Semantic drift narrative for a concept between two timestamps.
+    Rate limit: 30/min. Implemented in Phase 9."""
+
+    raise EndpointNotImplementedError(
+        f"GET /graph/drift/{concept} is not implemented yet."
+    )

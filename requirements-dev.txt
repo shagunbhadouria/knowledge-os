@@ -1,0 +1,15 @@
+-r requirements.txt
+
+pytest==9.0.3
+pytest-asyncio==1.4.0
+httpx==0.27.2
+ruff==0.8.4
+mypy==1.14.0
+pre-commit==4.0.1
+detect-secrets==1.5.0
+pip-audit==2.7.3
+
+# Phase 4: app/auth/test_jwt_service.py exercises real RS256 signing
+# against an in-memory Redis, not a live one - avoids every JWT test
+# needing a running Redis container just to prove rotation/revocation.
+fakeredis==2.37.1

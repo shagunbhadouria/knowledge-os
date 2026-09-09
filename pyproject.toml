@@ -1,0 +1,75 @@
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+src = ["app"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "ASYNC"]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI's dependency-injection pattern requires Query()/Depends()/
+# Path()/Body() as literal argument defaults -- that is how FastAPI
+# discovers parameter metadata at route registration time, not a
+# mutable-default-argument bug B008 exists to catch. Without this,
+# every route using Query()/Depends() needs a per-line noqa, which
+# just hides the same false positive redundantly at every call site
+# instead of declaring it once here.
+extend-immutable-calls = [
+    "fastapi.Query",
+    "fastapi.Depends",
+    "fastapi.Path",
+    "fastapi.Body",
+]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+follow_imports = "normal"
+packages = ["app"]
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+# Authlib ships no py.typed marker (confirmed: no py.typed file
+# anywhere in the installed package tree - re-verified this session
+# against 1.8.0 after upgrading from the original 1.3.2 pin for
+# pip-audit CVE fixes; the comment here previously said "1.3.2" and
+# was never re-checked when the version changed, an accuracy gap
+# caught and fixed during this same audit pass) -- this is a real,
+# external gap in the library, not something fixable by writing
+# different code in app/auth/service.py. Scoped to authlib.* only, not
+# a blanket ignore_missing_imports, so a genuine typo in an unrelated
+# import still fails the type check as it should (Rule R-61/R-62).
+module = "authlib.*"
+ignore_missing_imports = true
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+[tool.pytest.ini_options]
+testpaths = ["app", "tests"]
+python_files = ["test_*.py"]
+asyncio_mode = "auto"
+# "function" scope gives every test its own event loop, but
+# app/database/neo4j.py, mongodb.py, and redis.py all cache their
+# driver/client as a process-lifetime module-level singleton (by
+# design - Rule R-48, one connection pool per process). The first
+# test to call get_driver()/get_client() binds that singleton's
+# internal sockets/tasks to its event loop; when that test's loop
+# closes, every later test hits "RuntimeError: Event loop is closed"
+# or a pending-task error from _async_fixture_wrapper. "session"
+# scope keeps one event loop for the whole run, matching the
+# singletons' actual lifetime.
+asyncio_default_fixture_loop_scope = "session"
+# pytest-asyncio 1.4.0 tracks the fixture loop scope and the test loop
+# scope as two separate ini options - setting only
+# asyncio_default_fixture_loop_scope above left every *test* still on
+# its own "function"-scoped loop while fixtures now shared one
+# session-scoped loop, which made the mismatch worse (28 failures)
+# instead of fixing it. Both must be "session" together so a test and
+# the fixtures it depends on run on the same loop.
+asyncio_default_test_loop_scope = "session"
+markers = [
+    "integration: requires real MongoDB/Neo4j/Redis (Docker Compose or CI service containers), not run by default",
+]
