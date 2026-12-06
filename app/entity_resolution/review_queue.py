@@ -25,6 +25,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 
 from app.database.mongodb import get_entity_review_queue_collection
 from app.entity_resolution.resolver import ResolutionDecision, ResolutionResult
@@ -110,29 +111,42 @@ async def enqueue(result: ResolutionResult) -> ReviewItem | None:
     key = pair_key(result.name, best.canonical_name)
     now = datetime.now(UTC)
 
-    document = await get_entity_review_queue_collection().find_one_and_update(
-        {"pair_key": key},
-        {
-            "$set": {
-                "incoming_name": result.name,
-                "candidate_canonical_name": best.canonical_name,
-                "confidence": best.confidence,
-                "lexical": best.lexical,
-                "semantic": best.semantic,
-                "graph": best.graph,
-                "deciding_stage": str(best.deciding_stage),
-                "updated_at": now,
-            },
-            "$setOnInsert": {
-                "status": ENTITY_REVIEW_QUEUE_STATUS_PENDING,
-                "created_at": now,
-                "resolved_at": None,
-                "resolution_note": None,
-            },
+    update = {
+        "$set": {
+            "incoming_name": result.name,
+            "candidate_canonical_name": best.canonical_name,
+            "confidence": best.confidence,
+            "lexical": best.lexical,
+            "semantic": best.semantic,
+            "graph": best.graph,
+            "deciding_stage": str(best.deciding_stage),
+            "updated_at": now,
         },
-        upsert=True,
-        return_document=ReturnDocument.AFTER,
-    )
+        "$setOnInsert": {
+            "status": ENTITY_REVIEW_QUEUE_STATUS_PENDING,
+            "created_at": now,
+            "resolved_at": None,
+            "resolution_note": None,
+        },
+    }
+
+    async def _upsert() -> dict[str, Any] | None:
+        return await get_entity_review_queue_collection().find_one_and_update(
+            {"pair_key": key},
+            update,
+            upsert=True,
+            return_document=ReturnDocument.AFTER,
+        )
+
+    try:
+        document = await _upsert()
+    except DuplicateKeyError:
+        # Two workers enqueued the same pair at the same instant. The unique
+        # pair_key index lets exactly one insert through; the loser takes the
+        # update path on the retry, so both callers end up with the same
+        # document instead of one of them getting a 500.
+        logger.info("entity_resolution.review_enqueue_race", pair_key=key)
+        document = await _upsert()
     if document is None:  # pragma: no cover - upsert always returns a doc
         return None
 

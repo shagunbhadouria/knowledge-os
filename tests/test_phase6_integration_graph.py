@@ -26,7 +26,12 @@ import pytest
 from app.database import mongodb, neo4j
 from app.entity_resolution import merge_repository, review_queue
 from app.entity_resolution.merge_undo import get_merge, record_merge, undo_merge
-from app.entity_resolution.resolver import ResolutionDecision, ResolutionResult
+from app.entity_resolution.resolver import (
+    CandidateScore,
+    DecidingStage,
+    ResolutionDecision,
+    ResolutionResult,
+)
 from app.graph import repository, temporal_repository, write_repository
 from app.graph.classifier import Classification, MessageType
 from app.graph.writer import write_event
@@ -337,11 +342,26 @@ class TestMergeLifecycle:
         assert await merge_repository.find_alias_root("Priya S.") == "Priya S."
 
     async def test_review_queue_is_unique_per_pair(self) -> None:
+        # A REVIEW-band result always carries its candidate: enqueue()
+        # deliberately ignores a REVIEW with no candidate, because the
+        # candidate is the item a reviewer would be asked about.
         result = ResolutionResult(
             name="Priya S.",
             decision=ResolutionDecision.REVIEW,
             confidence=0.72,
             matched_canonical_name="Priya Sharma",
+            candidates=[
+                CandidateScore(
+                    canonical_name="Priya Sharma",
+                    lexical=0.47,
+                    semantic=0.93,
+                    graph=0.0,
+                    confidence=0.72,
+                    token_compatible=False,
+                    decision=ResolutionDecision.REVIEW,
+                    deciding_stage=DecidingStage.NONE,
+                )
+            ],
         )
 
         first = await review_queue.enqueue(result)
@@ -350,8 +370,20 @@ class TestMergeLifecycle:
         assert first is not None
         assert second is not None
         assert first.pair_key == second.pair_key
+
         database = mongodb.get_database()
         assert await database["entity_review_queue"].count_documents({}) == 1
+
+        # Uniqueness must be enforced by the database, not by the upsert
+        # happening to be sequential: the index is what makes a concurrent
+        # double-enqueue safe.
+        await mongodb.ensure_entity_resolution_indexes()
+        index_info = await database["entity_review_queue"].index_information()
+        pair_key_indexes = [
+            info for name, info in index_info.items() if info["key"][0][0] == "pair_key"
+        ]
+        assert pair_key_indexes, index_info
+        assert pair_key_indexes[0].get("unique") is True
 
 
 class TestClaimStorage:

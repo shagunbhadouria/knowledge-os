@@ -11,6 +11,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from pymongo.errors import DuplicateKeyError
 
 from app.entity_resolution import review_queue
 from app.entity_resolution.resolver import (
@@ -146,6 +147,26 @@ class TestEnqueue:
         assert call.args[0] == {"pair_key": "priya s|priya sharma"}
         update = call.args[1]
         assert update["$setOnInsert"]["status"] == ENTITY_REVIEW_QUEUE_STATUS_PENDING
+
+    async def test_duplicate_key_race_retries_instead_of_failing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Two concurrent upserts of one pair: the unique pair_key index lets
+        # exactly one insert through and the loser raises E11000. It must
+        # retry (taking the update path), not surface an error.
+        collection = _FakeCollection()
+        collection.find_one_and_update = AsyncMock(
+            side_effect=[DuplicateKeyError("E11000 duplicate key"), _document()]
+        )
+        monkeypatch.setattr(
+            review_queue, "get_entity_review_queue_collection", lambda: collection
+        )
+
+        item = await enqueue(_review_result())
+
+        assert item is not None
+        assert item.pair_key == "priya s|priya sharma"
+        assert collection.find_one_and_update.await_count == 2
 
     async def test_result_without_candidates_is_not_queued(
         self, monkeypatch: pytest.MonkeyPatch
