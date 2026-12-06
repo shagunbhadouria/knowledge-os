@@ -29,10 +29,9 @@ so it returns that instead of an element id, and `ContradictionRecord` /
 
 **Consequence for existing data:** a Decision created before this fix has
 no `uid`, so a lookup by uid will not find it and it cannot be superseded.
-That is only true of graphs written by the uncommitted Phase 6b/6c code on
-a developer machine; no seeded or released graph has Decisions without a
-`uid` (`app/database/seeds/` MERGEs Decisions on `statement` and is
-unaffected by supersession).
+That is only true of graphs written before the uid fix; no seeded or
+released graph has Decisions without a `uid` (`app/database/seeds/`
+MERGEs Decisions on `statement` and is unaffected by supersession).
 
 **Verification status:** ruff, `ruff format --check`, mypy and the
 non-integration suite pass on this change. The integration tests were
@@ -54,8 +53,8 @@ verified pass.
 - `GET /graph/history` is now real (was a 501 stub since Phase 2): state at
   `at`, per-label counts, and nodes closed after `at`. Auth and the closed
   label set are enforced before any Cypher runs.
-- `tests/test_phase6_integration_graph.py` — 14 integration tests against
-  real Neo4j + MongoDB (not runnable in this environment; commands below).
+- `tests/test_phase6_integration_graph.py` — 13 integration tests against
+  real Neo4j:4.4 + mongo:7 + redis, all passing.
 
 **Decisions (registered; veto any of these)**
 1. **A claim is a Source property** (`asserted_choice`, `asserted_owner`,
@@ -352,6 +351,21 @@ Reproduce with the commands listed in that section (`docker compose up -d`
 then `pytest -m integration tests/test_phase5_integration.py`).
 
 ---
+
+## Phase 6 closeout — PR #2 merged, CI green, post-merge fixes (2026-12-06)
+
+PR #2 (`feature/phase6-core-graph` → `master`) merged. CI green on
+`quality-gate` and `integration-tests`.
+
+Three post-merge fixes applied:
+- `tests/test_phase5_integration.py`: now asserts `processing_status == "processed"`
+  plus the Neo4j Source node after a GitHub push reaches raw events.
+- `app/graph/test_temporal_history.py`: `_fake_redis` fixture added to the three
+  unit tests that call `issue_token_pair` (which stores refresh tokens in Redis),
+  so they run without a live Redis.
+- `tests/conftest.py`: `_clean_neo4j` now applies only to tests carrying the
+  `integration` marker, so unit tests no longer wipe Neo4j (and no longer hit
+  `ServiceUnavailable`).
 
 ## Phase 5 — Ingestion Pipeline (REBUILT 2026-12-04 on top of master 2807dd4)
 

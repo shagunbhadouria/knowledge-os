@@ -22,38 +22,20 @@ Do not change architecture, stack, phase order, or engineering rules without res
 - Local runtime: Docker + Docker Compose
 - CI/CD: GitHub Actions
 
-## Phase 2 Status
+## Current Status
 
-This repository has completed Phase 2: Backend Skeleton.
+Phases 1–6 are complete. Phase 7 (hybrid retrieval) is next.
 
-Implemented so far:
-
-- Phase 1 foundation (Docker Compose, Dockerfile, CI skeleton, Makefile)
-- FastAPI app factory with CORS, security headers, correlation-ID
-  middleware, and standard-envelope error handling
-- Pydantic Settings singleton — validates all required env vars on
-  startup, fails fast with a clear error if any are missing
-- Structured logging (structlog) — every log entry carries
-  `correlation_id`, `service`, `level`, `timestamp`, `event`
-- All 18 locked endpoints from Blueprint 2.4, each returning the
-  standard response envelope (`success`, `data`, `error`, `meta`)
-- `GET /api/v1/health` reporting per-service status (`mongodb`, `neo4j`,
-  `redis`, `ollama`) — real connectivity checks land in Phase 3
-- Missing/invalid request bodies return `400 VALIDATION_ERROR` with
-  field-level detail, matching the Blueprint 2.4 contract exactly
-
-Not yet built (explicitly deferred, not neglected):
-
-- JWT auth enforcement / `401` on invalid token — Phase 4
-- Rate limiting — Phase 4
-- Real database connectivity in `/api/v1/health` and repositories — Phase 3
+See [CHANGELOG.md](CHANGELOG.md) for the full per-phase detail, decisions,
+and verification status.
 
 ## Local Development
 
-1. Copy `.env.example` to `.env`.
-2. Fill required secrets and service URLs. `NVIDIA_API_KEY` may stay empty:
-   the app starts and classifies without it (rule-based fallback, Blueprint 8.1).
-3. If you run Python outside Docker, install the pinned CPU-only PyTorch that
+1. Copy `.env.example` to `.env` and set at least `NEO4J_PASSWORD` (and any
+   other required service URLs). `NVIDIA_API_KEY` is optional — unset, the
+   classifier runs its rule-based fallback (Blueprint 8.1).
+
+2. If you run Python outside Docker, install the pinned CPU-only PyTorch that
    entity resolution Stage 2 needs (the `--extra-index-url` is already in
    `requirements.txt`, so this is the same wheel CI and Docker use):
 
@@ -62,30 +44,30 @@ pip install --extra-index-url https://download.pytorch.org/whl/cpu \
     -r requirements-dev.txt
 ```
 
-4. Start the local stack:
+3. Start the local stack:
 
 ```bash
 make dev
 ```
 
-5. Verify the API:
+4. In another terminal, provision infrastructure once (idempotent — safe to
+   rerun, e.g. after pulling a fresh image):
+
+```bash
+make migrate
+```
+
+5. Optionally load the demo dataset (local/dev only — never in staging or
+   production):
+
+```bash
+make seed
+```
+
+6. Verify the API:
 
 ```bash
 curl http://localhost:3001/api/v1/health
-```
-
-Expected Phase 2 response:
-
-```json
-{
-  "status": "starting",
-  "services": {
-    "mongodb": "starting",
-    "neo4j": "starting",
-    "redis": "starting",
-    "ollama": "starting"
-  }
-}
 ```
 
 ## Commands
@@ -113,7 +95,10 @@ in staging or production) then loads the fixed demo dataset described
 above.
 
 Both commands were previously undocumented here even though `make
-migrate` already existed in the Makefile — this section used to say
-"`make seed` is reserved for Phase 3 and currently fails intentionally
-until the database seed script exists," which stopped being true once
-Phase 3 was completed; corrected.
+migrate` already existed in the Makefile.
+
+**Test commands:**
+```bash
+make test           # runs pytest -m "not integration" (unit tests only)
+make test-integration  # runs pytest -m integration
+```
