@@ -306,6 +306,10 @@ async def _write_decision(
     active = await write_repository.active_decisions_for_concepts(
         concept_names, driver=driver
     )
+    # The new decision was already created above and linked to these
+    # concepts, so it shows up in the active list. It cannot supersede
+    # itself, so it is excluded before picking the target.
+    active = [d for d in active if d.decision_id != decision_id]
     reversed_ids: list[str] = []
     if active:
         # Only the newest active decision is superseded. A reversal phrase in

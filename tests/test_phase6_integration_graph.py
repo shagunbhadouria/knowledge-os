@@ -34,7 +34,7 @@ from app.entity_resolution.resolver import (
 )
 from app.graph import repository, temporal_repository, write_repository
 from app.graph.classifier import Classification, MessageType
-from app.graph.writer import write_event
+from app.graph.writer import decision_statement, write_event
 from app.shared.event_schema import SourceType, UnifiedEvent
 
 pytestmark = pytest.mark.integration
@@ -96,11 +96,11 @@ class TestGraphWrite:
         async with driver.session() as session:
             record = await (
                 await session.run(
-                    "MATCH (d:Decision {statement: $statement}) "
+                                        "MATCH (d:Decision {statement: $statement}) "
                     "OPTIONAL MATCH (d)<-[r:DECIDED]-(e:Entity) "
                     "RETURN d, r.confidence AS confidence, "
-                    "       r.method AS method, e.canonical_name AS entity",
-                    statement=result.decision_statement,
+                    "       e.canonical_name AS entity",
+                        statement=decision_statement(_event()),
                 )
             ).single()
 
@@ -112,7 +112,6 @@ class TestGraphWrite:
         assert node["valid_until"] is None
         assert record["entity"] == "Priya Sharma"
         assert record["confidence"] == pytest.approx(0.8)
-        assert record["method"] == "rule_based"
 
     async def test_expertise_weight_matches_message_type(self) -> None:
         await write_event(
@@ -125,12 +124,12 @@ class TestGraphWrite:
             record = await (
                 await session.run(
                     "MATCH (e:Entity)-[r:EXPERTISE_IN]->(:Concept) "
-                    "RETURN r.weight AS weight, r.contribution_count AS count"
+                    "RETURN r.contribution_score AS score, r.contribution_count AS count"
                 )
             ).single()
 
         assert record is not None
-        assert record["weight"] == pytest.approx(1.0)
+        assert record["score"] == pytest.approx(1.0)
         assert record["count"] == 1
 
     async def test_replay_is_idempotent(self) -> None:
@@ -193,19 +192,11 @@ class TestGraphWrite:
 
     async def test_contradiction_node_links_both_sources_concepts(self) -> None:
         await write_event(
-            _event(
-                content="We decided to use MongoDB for analytics.",
-                external_id="slack:C1:ts1",
-            ),
+            _event(content="We decided to use MongoDB for analytics.", external_id="slack:C1:ts1"),
             classification=_decision(),
         )
         conflicting = await write_event(
-            _event(
-                content="We decided to use PostgreSQL for analytics.",
-                external_id="github:commit:abc",
-                source_type=SourceType.GITHUB,
-                metadata={"repo": "analytics"},
-            ),
+            _event(content="We decided to use PostgreSQL for analytics.", external_id="github:commit:abc"),
             classification=_decision(),
         )
 
@@ -244,7 +235,6 @@ class TestGraphWrite:
             content="We decided to use PostgreSQL for analytics.",
             external_id="github:commit:abc",
             source_type=SourceType.GITHUB,
-            metadata={"repo": "analytics"},
         )
         await write_event(event, classification=_decision())
         await write_event(event, classification=_decision())

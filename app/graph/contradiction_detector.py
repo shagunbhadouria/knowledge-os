@@ -46,16 +46,19 @@ logger = get_logger(__name__)
 # verb prefix: in "We're using Kafka" there is no space between "we" and
 # "'re", so a verb-first pattern silently missed the most common phrasing.
 _SUBJECT = r"(?:we(?:['\u2019]re)?|the team)"
+# "decided to" is an optional prefix: production events say "We decided to
+# use X" / "We decided to move to X", and the decision marker lives in the
+# same message. The negation side matches "no longer" in the same way.
+_DECIDED = r"(?:decided to\s+)?"
 _CHOICE = re.compile(
-    rf"\b{_SUBJECT}\s+(?:now\s+)?(?:use|uses|using|moved to|moving to|"
-    r"switched to|adopted|standardised on|standardized on|run|runs)\s+"
-    r"([A-Za-z0-9][\w.+-]*)",
+    rf"\b{_SUBJECT}\s+{_DECIDED}(?:now\s+)?(?:use|uses|using|moved to|"
+    r"moving to|switched to|adopted|standardised on|standardized on|"
+    r"run|runs)\s+([A-Za-z0-9][\w.+-]*)",
     re.IGNORECASE,
 )
 _NEGATED_CHOICE = re.compile(
-    rf"\b{_SUBJECT}\s+(?:no longer use|no longer using|stopped using|"
-    r"moved away from|moving away from)\s+"
-    r"([A-Za-z0-9][\w.+-]*)",
+    rf"\b{_SUBJECT}\s+{_DECIDED}(?:no longer use|no longer using|stopped "
+    r"using|moved away from|moving away from)\s+([A-Za-z0-9][\w.+-]*)",
     re.IGNORECASE,
 )
 _OWNS = re.compile(
