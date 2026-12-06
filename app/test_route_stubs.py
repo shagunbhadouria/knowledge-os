@@ -31,9 +31,9 @@ from app.testing_support import api_client
 # (method, path, json_body) for stub endpoints that are JWT-protected
 # as of Phase 4 - an unauthenticated caller must get 401 before ever
 # reaching the "not implemented yet" logic (Blueprint 2.4 marks every
-# one of these Auth: JWT).
+# one of these Auth: JWT). POST /api/v1/query and GET
+# /api/v1/query/stream are now implemented in Phase 7 and excluded.
 _AUTHENTICATED_STUB_ENDPOINTS: list[tuple[str, str, dict[str, object] | None]] = [
-    ("post", "/api/v1/query", {"question": "why?"}),
     ("get", "/api/v1/graph/drift/postgresql", None),
     ("get", "/api/v1/experts/authentication", None),
     ("get", "/api/v1/gaps", None),
@@ -78,18 +78,11 @@ async def test_authenticated_stub_endpoint_returns_501_with_valid_token(
     assert response.json()["error"]["code"] == "NOT_IMPLEMENTED"
 
 
-def test_all_18_endpoints_are_accounted_for() -> None:
-    # +1 for /health, +1 for /query/stream (SSE, tested separately --
-    # a plain client does not stream, see test below), +3 for the
-    # routes Phase 3 made real (workspace/status, graph/nodes,
-    # graph/node/{id}, tested in app/test_graph_routes_phase3.py),
-    # +2 for the routes Phase 4 made real (auth/google, auth/refresh,
-    # tested in app/auth/test_auth.py), +4 for the routes Phase 5 made
-    # real (ingest/github/webhook, ingest/slack/webhook, ingest/files,
-    # ingest/status/{id}, tested in app/ingestion/test_ingestion.py),
-    # +1 for the route Phase 6 made real (graph/history, tested in
-    # app/graph/test_temporal_history.py).
-    assert len(_AUTHENTICATED_STUB_ENDPOINTS) + 2 + 3 + 2 + 4 + 1 == 18
+def test_all_16_endpoints_are_accounted_for() -> None:
+    # Endpoint count: 5 stubs + /health + Phase 3 routes + Phase 4 routes
+    # + Phase 5 routes + Phase 6 route. Removed: POST /query and
+    # GET /query/stream are now Phase 7 implementations.
+    assert len(_AUTHENTICATED_STUB_ENDPOINTS) + 1 + 3 + 2 + 4 + 1 == 16
 
 
 async def test_query_stream_route_requires_auth() -> None:
@@ -102,18 +95,3 @@ async def test_query_stream_route_requires_auth() -> None:
 
     assert response.status_code == 401
     assert response.json()["error"]["code"] == "UNAUTHORIZED"
-
-
-async def test_query_stream_route_returns_501_with_valid_token(
-    _fake_redis: None,
-) -> None:
-    pair = await issue_token_pair("user-1", "default", "a@b.com")
-
-    async with api_client() as client:
-        response = await client.get(
-            "/api/v1/query/stream",
-            params={"question": "why?"},
-            headers={"Authorization": f"Bearer {pair.access_token}"},
-        )
-
-    assert response.status_code == 501
