@@ -38,9 +38,20 @@ class Settings(BaseSettings):
     redis_url: str = Field(alias="REDIS_URL")
 
     # LLM providers
-    groq_api_key: str = Field(alias="GROQ_API_KEY")
-    groq_model_fast: str = Field(alias="GROQ_MODEL_FAST")
-    groq_model_smart: str = Field(alias="GROQ_MODEL_SMART")
+    #
+    # NVIDIA Nemotron via its OpenAI-compatible endpoint (Decision Log,
+    # 2026-12-06). Deliberately NOT a required field: the owner has no
+    # key yet, and Blueprint 8.1 / Rule R-95 require the app to run on
+    # the classifier's rule-based fallback when no LLM is available.
+    # `None` is the explicit "no key configured" state that
+    # app/graph/classifier.py checks before ever attempting a call.
+    nvidia_api_key: str | None = Field(default=None, alias="NVIDIA_API_KEY")
+    # Base URL and model IDs come from the environment only - no model
+    # name is hard-coded anywhere in app/ (Blueprint 7.1). Changing the
+    # model is a deploy-time env change, never a code change.
+    nvidia_base_url: str = Field(alias="NVIDIA_BASE_URL")
+    nvidia_model_fast: str = Field(alias="NVIDIA_MODEL_FAST")
+    nvidia_model_smart: str = Field(alias="NVIDIA_MODEL_SMART")
     ollama_base_url: str = Field(alias="OLLAMA_BASE_URL")
 
     # Auth
@@ -62,7 +73,13 @@ class Settings(BaseSettings):
     slack_signing_secret: str = Field(alias="SLACK_SIGNING_SECRET")
 
     # Graph / intelligence tuning
-    entity_merge_threshold: float = Field(alias="ENTITY_MERGE_THRESHOLD")
+    #
+    # ENTITY_MERGE_THRESHOLD was a Settings field from Phase 2 that no code
+    # ever read — the resolver compares against
+    # app.shared.constants.ENTITY_AUTO_MERGE_THRESHOLD. Removed in Phase 6
+    # rather than left as a second, silently divergent source for the same
+    # threshold (Rule R-33); the env var is gone from .env.example, CI and
+    # docker-compose too. Change the constant, not an env var.
     graph_expansion_hops: int = Field(alias="GRAPH_EXPANSION_HOPS")
     ktd_inactivity_days: int = Field(alias="KTD_INACTIVITY_DAYS")
 

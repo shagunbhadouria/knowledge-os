@@ -1,3 +1,9 @@
+# CPU-only PyTorch wheels (Phase 6, sentence-transformers). Declared at the
+# top of the file because requirements-file options are global: this is what
+# makes `pip install -r requirements.txt` resolve `+cpu` wheels identically
+# on the dev box, in the Docker build, and in CI. PyPI has no `+cpu` build.
+--extra-index-url https://download.pytorch.org/whl/cpu
+
 fastapi==0.139.2
 starlette==1.3.1
 uvicorn[standard]==0.34.0
@@ -72,3 +78,25 @@ slowapi==0.1.9
 pypdf==7.2.0
 python-docx==1.2.0
 ollama==0.6.5
+
+# Entity resolution Stage 2 - Phase 6 (Blueprint 2.2 / 8.1: "sentence-
+# transformers all-MiniLM-L6-v2", "loaded as singleton on server startup").
+#
+# CPU-ONLY torch, deliberately, and the index below is what makes
+# `pip install -r requirements.txt` resolve `+cpu` wheels on every machine:
+# the local dev box, the Docker build, and CI all run the identical CPU
+# wheel (the owner asked for exactly that parity). Without the extra index,
+# `torch==2.15.0+cpu` is not on PyPI and the build fails.
+#
+# Manual equivalent, if you ever install these two by hand:
+#   pip install --extra-index-url https://download.pytorch.org/whl/cpu \
+#       torch==2.15.0+cpu sentence-transformers==6.3.0
+# Then `pip install -r requirements.txt` for the rest.
+#
+# R-101: the MODEL is not pinned here on purpose - it is
+# app/shared/constants.py EMBEDDING_MODEL_NAME ("all-MiniLM-L6-v2"), and
+# changing it is a corpus-wide re-embedding migration, not a pip bump.
+# The ~90MB model is downloaded from Hugging Face on first use and cached
+# (app/entity_resolution/stage2_semantic.py); it is not vendored.
+torch==2.15.0+cpu
+sentence-transformers==6.3.0

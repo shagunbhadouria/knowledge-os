@@ -1,3 +1,358 @@
+## Fix — Neo4j 4.4 compatibility: node identity is `uid`, not `elementId` (2026-12-06)
+
+**Symptom (owner-run, not reproduced here):** the owner ran
+`tests/test_phase6_integration_graph.py` against the pinned `neo4j:4.4`
+container: 12 failed, 1 passed, 10 of them with "Unknown function
+'elementId'".
+
+**Decision:** Decision and Question nodes get an application-generated
+`uid` (uuid4 hex) at creation, with a uniqueness constraint each in
+`app/database/schema.py` (`decision_uid_unique`, `question_uid_unique`).
+Every read, match and return uses `uid`. `Contradiction` already has a
+natural identity — the deterministic `contradiction_key` it is MERGE'd on —
+so it returns that instead of an element id, and `ContradictionRecord` /
+`ContradictionFinding` no longer carry a separate `element_id`.
+
+**Why, and what was rejected:**
+- `elementId()` is a Neo4j 5 function. It does not exist in 4.4, and the
+  server image is locked at 4.4, so this is not a version to trade away.
+- `id()` exists in 4.4 but Neo4j documents its ids as **reusable after the
+  node is deleted**. `superseded_by` is a durable reference kept forever on
+  an old Decision, and a reused id would silently point at an unrelated
+  node — a wrong reversal record with no error anywhere.
+- Keeping element ids would also have leaked an internal, non-portable
+  identifier into the public API surface (the same objection the
+  `GET /graph/node/{id}` contract note in `app/graph/routes.py` already
+  records).
+- A `uid` is portable to Atlas/AuraDB, stable across restarts and dumps,
+  and uniqued by a constraint that doubles as the lookup index.
+
+**Consequence for existing data:** a Decision created before this fix has
+no `uid`, so a lookup by uid will not find it and it cannot be superseded.
+That is only true of graphs written by the uncommitted Phase 6b/6c code on
+a developer machine; no seeded or released graph has Decisions without a
+`uid` (`app/database/seeds/` MERGEs Decisions on `statement` and is
+unaffected by supersession).
+
+**Verification status:** ruff, `ruff format --check`, mypy and the
+non-integration suite pass on this change. The integration tests were
+**not** re-run by me — no Docker stack here — so this is a fix, not a
+verified pass.
+
+---
+
+## Phase 6c — Contradiction detection and the temporal read path (2026-12-06)
+
+**What exists now**
+- `app/graph/contradiction_detector.py` — the three Blueprint types
+  (`direct_factual`, `temporal`, `cross_source_ownership`), claim
+  extraction, and the type-classification rules.
+- `app/graph/contradiction_repository.py` — claim lookups, MERGE'd
+  `Contradiction` nodes, `CONTRADICTS` edges, counters.
+- `app/graph/temporal_repository.py` — Blueprint 2.3's past-state query and
+  "what changed since", moved out of the write module so writes stay writes.
+- `GET /graph/history` is now real (was a 501 stub since Phase 2): state at
+  `at`, per-label counts, and nodes closed after `at`. Auth and the closed
+  label set are enforced before any Cypher runs.
+- `tests/test_phase6_integration_graph.py` — 14 integration tests against
+  real Neo4j + MongoDB (not runnable in this environment; commands below).
+
+**Decisions (registered; veto any of these)**
+1. **A claim is a Source property** (`asserted_choice`, `asserted_owner`,
+   `asserted_at`), not a node, and not a new collection. The Blueprint fixes
+   the node types and says nothing about claims; a Source property keeps the
+   schema intact, makes "which source claimed what" one lookup, and lets a
+   contradiction cite the two Sources that disagree. Written ON CREATE only,
+   because the assertion belongs to the event and a replay must not rewrite
+   it.
+2. **Claims are extracted deterministically** from a fixed, listed set of
+   English patterns — no LLM. A contradiction is evidence a human may act
+   on, so a hallucinated conflict is worse than a missed one, and the rules
+   are testable line by line. The cost is coverage: only the phrasings in
+   `_CHOICE` / `_NEGATED_CHOICE` / `_OWNS` / `_OWNED_BY` are seen.
+3. **One claim per Source.** First choice + first owner only
+   (`extract_claims`). A message asserting three unrelated technology
+   choices would otherwise need a claims collection — a schema change this
+   phase does not make.
+4. **direct_factual vs temporal** is decided by the graph, not by wording:
+   if another source asserts a *different live* value for the same concept
+   it is direct_factual; otherwise, if the graph already retired a decision
+   naming *this same* value, it is temporal ("that changed in March", not
+   "two sources disagree"). A claim about a value that was never retired is
+   not a contradiction at all.
+5. **cross_source_ownership requires two different source types.** One
+   source disagreeing with itself is a discussion; independent systems
+   disagreeing is the failure mode the type names.
+6. **Deduplication is by deterministic key** (type + concepts + sources,
+   SHA-256) and the node is MERGE'd on it, so replay and re-detection cannot
+   create a second copy of one conflict.
+7. **`contradiction_count` increments only when a Contradiction node is
+   newly created.** It feeds the Phase 7 confidence penalty; letting replay
+   inflate it would quietly punish concepts for being ingested twice.
+8. **`CONTRADICTS` is written Contradiction -> Concept** (the Blueprint
+   allows either direction): one direction means every traversal in later
+   phases has one direction to write.
+9. **`GET /graph/history` semantics**: `node_state_at_timestamp` is a dict
+   holding `at`, `label`, `counts` and the (limited) node list; `changes_since`
+   lists nodes whose validity ended after `at`, newest first. The locked
+   response schema is unchanged.
+10. **Temporal reads moved to `app/graph/temporal_repository.py`** rather
+    than staying in `write_repository.py` (which had crossed the R-16 line
+    size and whose name says write).
+
+**What is NOT verifiable in this environment**
+- The 14 integration tests in `tests/test_phase6_integration_graph.py`:
+  **NOT RUN**. No Docker stack here (no Neo4j, no MongoDB). They are
+  written, ruff-clean and collected; the exit criteria they cover are
+  listed as unproven in the report, not as met.
+- The 45s complex-query target and any LLM latency: **NOT MEASURED** — no
+  model call exists in Phase 6 and no API key is available.
+
+**Mutation-checked (all reverted afterwards, each produced a failure):**
+removed the temporal statement-match guard, removed the created-only guard
+around the contradiction counter.
+
+---
+
+## Phase 6b — Graph writer, classifier, provenance, EXPERTISE_IN, reversals (2026-12-06)
+
+**What exists now**
+- `app/shared/llm_client.py` — NVIDIA Nemotron over httpx2's AsyncClient
+  (no new dependency), injectable client, every failure mapped to
+  `LLMUnavailableError`, R-96 logging by shape not content.
+- `app/graph/classifier.py` — the five types, rule-based FIRST (R-95),
+  then the LLM, then a logged fallback for no-key/timeout/malformed/unknown
+  label. JSON contract parsed strictly.
+- `app/graph/write_repository.py` — the Cypher: idempotent MERGEs, atomic
+  expertise `+=`, compare-and-set supersession, `nodes_valid_at`.
+- `app/graph/writer.py` — one event → Entity, Source, Concept(s),
+  MENTIONED_IN, AUTHORED, EXPERTISE_IN, Decision (with provenance), Question,
+  and `valid_until` + SUPERSEDES on reversal.
+- `app/ingestion/pipeline.py` — now runs privacy → resolution →
+  classification → graph write, and marks the event `processed` only after
+  the graph accepted it.
+
+**Decisions (registered; veto any of these)**
+1. **Where concepts come from** (Blueprint silent): `metadata["concepts"]`
+   when supplied, else the one structured topical field each source has —
+   GitHub `repo`, Slack `channel`, file `file_name`. No NER and no keyword
+   guessing in Phase 6; the fallback is coarse, deterministic and visible.
+   Phase 7 can improve it without reverse-engineering this choice.
+2. **Concept resolution** (Blueprint silent): exact case-insensitive match
+   on `name` or `aliases` only. Fuzzy concept merging without the entity
+   pipeline's confidence machinery would silently collapse "auth" into
+   "authentication" and corrupt retrieval with no review step. A new
+   surface form is stored as an alias instead.
+3. **Reversal mechanism** (Blueprint silent): a new DECISION supersedes an
+   existing active Decision only when it contains an explicit reversal
+   phrase AND an active decision exists on the same concept; only the newest
+   is closed. Silence is not a reversal — that is what contradiction
+   detection (6c) is for. `valid_until` on the old node, `status =
+   'superseded'`, `reversed_at`, `superseded_by`, and a SUPERSEDES edge.
+4. **EXPERTISE_IN weights**: DECISION 1.0, SOLUTION 0.8, CONTEXT 0.4,
+   QUESTION 0.2, NOISE 0.0, capped at 100. Incremented atomically on every
+   contribution, which is also why NOISE writes a Source but earns nothing.
+5. **"Only one graph-writing consumer under gunicorn"**: not needed and not
+   implemented. Every write is idempotent (MERGE on Source.external_id /
+   Concept.name / Entity.canonical_name) or atomic (expertise `+=` under a
+   write lock), and the writer holds no in-process state, so N workers
+   converge instead of duplicating. Supersession is a compare-and-set
+   (`WHERE valid_until IS NULL`), so two workers cannot both close the same
+   decision. No leader election, no single-writer process, no lock service.
+6. **LLM disagreement**: if the model says NOISE but the rules matched an
+   explicit decision marker, the DECISION is kept (and the disagreement
+   logged). Dropping an explicit decision is invisible data loss; keeping it
+   is a visible false positive. `method="llm"` still records who answered.
+7. **Decision provenance** stored on the node: statement, decided_at,
+   decided_by, source_url, status, valid_from/valid_until, plus the
+   classifier's method/model/confidence on the DECIDED edge and the CAUSED
+   evidence string.
+8. **Source count** increments once per Source (only when MENTIONED_IN is
+   created), not once per mention, so a redelivered event cannot inflate it.
+9. **A Question node is created immediately** with answered=false rather
+   than waiting 24h for thread-answer linking, which does not exist until
+   Phase 9's ANSWERS relationship. Stated, not silently assumed.
+
+**What is NOT verifiable in this environment**
+- Classifier accuracy against real Nemotron: **NOT VERIFIED**. No key
+  exists. Every CI test runs the no-key rule-based path; the LLM path is
+  tested against a mocked httpx2 transport only.
+- LLM latency, and the 45s complex-query target it feeds: **NOT
+  MEASURED**. Nothing in Phase 6 makes a real model call.
+
+**Mutation-checked (all reverted afterwards, each produced a failure):**
+DECISION expertise weight 1.0→0.4, reversal detection disabled, noise gate
+removed.
+
+---
+
+## Phase 6a — Entity resolution: three stages, resolver, review queue, merge undo (2026-12-06)
+
+**What exists now**
+- `app/entity_resolution/stage1_lexical.py` — hand-written Jaro-Winkler
+  (validated against Winkler's published MARTHA/MARHTA 0.9611,
+  DIXON/DICKSONX 0.8133, JONES/JOHNSON 0.8324), name normalisation,
+  token-compatibility guard, surname guard.
+- `stage2_semantic.py` — all-MiniLM-L6-v2 singleton, lazy import, batched
+  `embed_many`, `cosine`, `semantic_similarity`, `warmup()`; wired into
+  `app/main.py`'s lifespan (in a thread, non-fatal).
+- `stage3_graph.py` — shared-neighbour score (7 = saturation) and
+  concept-overlap score for the ingestion-time case.
+- `resolver.py` — candidate gate, stage composition, decision bands, the
+  auto-merge safety gate, deciding-stage attribution, `resolve_entity`.
+- `review_queue.py` — the 0.60-0.85 band, in MongoDB.
+- `merge_undo.py` + `merge_repository.py` — record-before-apply, undo,
+  alias-root traversal.
+- `tests/data/entity_pairs.py` + `tests/test_entity_resolution_adversarial.py`
+  — the 200-pair set and the per-stage measurement.
+
+**Decisions (registered; veto any of these)**
+1. **Merge threshold is 0.85, not 0.88.** The Blueprint contradicts itself
+   (7.1's env table 0.85, one line of Phase 6 prose 0.88). `constants.py`
+   is the single source and holds 0.85. `Settings.entity_merge_threshold`
+   and the `ENTITY_MERGE_THRESHOLD` env var are **removed** — grep showed
+   nothing ever read them, so they were a second, silent source for the
+   same number.
+2. **How the stages combine** (Blueprint silent):
+   `lexical_conf = JW x (token-compatible ? 1.0 : 0.5)`,
+   `confidence = 0.60*lexical + 0.40*semantic`, then
+   `+ 0.25*graph` **only if the pair is token-compatible**. Auto-merge
+   needs `confidence >= 0.85` **and** the safety gate below.
+3. **Name similarity alone never auto-merges.** The gate inside
+   `merge_allowed`: identical normalised names merge; a **surname
+   disagreement is never overridden** by any confidence or graph evidence;
+   a handle needs 7+ shared neighbours; two ordinary names need at least
+   one. This is the single most consequential decision in 6a — the
+   measured evidence for it is in the table below.
+4. **Review queue storage** (Blueprint silent): MongoDB
+   `entity_review_queue`, unique on an order-independent `pair_key`, with
+   every stage's score stored so a reviewer sees *why*. A Mongo collection
+   rather than a graph node because it is a human work queue.
+5. **Merge undo ordering**: the MongoDB merge record is written BEFORE the
+   ALIAS_OF relationship. A crash between the two leaves an undoable
+   record of a merge that did not happen (a no-op undo) instead of an
+   applied merge with no record. Enforced by a test that asserts call
+   order.
+6. **Following ALIAS_OF when writing**: `find_alias_root` walks
+   `*0..5` and returns the node with no outgoing ALIAS_OF, so chained
+   merges (A→B→C) resolve to C. Phase 6b's writer uses it before every
+   AUTHORED/EXPERTISE_IN write.
+7. **Stage 3 has two shapes** because the graph has two situations: two
+   existing Entity nodes → shared-neighbour count (the Blueprint's own
+   worked example); a brand-new handle → concept overlap with that
+   candidate's existing EXPERTISE_IN concepts (there is no second node
+   yet).
+8. **Hand-written Jaro-Winkler, no dependency.** ~40 lines of arithmetic;
+   a package would add install/audit cost for nothing.
+9. **sentence-transformers + CPU-only torch added** (owner-approved),
+   pinned `torch==2.15.0+cpu` / `sentence-transformers==6.3.0`, with the
+   PyTorch CPU index declared at the top of `requirements.txt` so local,
+   Docker and CI resolve the identical wheel. No NVIDIA client dependency
+   was added (httpx2 was already present).
+
+**Adversarial results — 200 pairs, 100 same / 100 different (measured, not tuned)**
+
+| Pipeline | True merges | False merges | False-merge rate |
+|---|---|---|---|
+| Stage 1 only (raw JW >= 0.85) | 76/100 | 58/100 | 58% |
+| Stage 1 + 2 (0.60/0.40 blend) | 52/100 | 21/100 | 21% |
+| All three (shipped) | 40/100 | 1/100 | **1%** |
+
+Same-person outcomes under the shipped resolver: 40 auto-merged, 46 sent
+for human review, 14 below the review band. The single false merge is two
+**different people with the identical name "Arjun Nair"** (7 shared
+neighbours): names alone cannot separate them and no signal in this phase
+can. Reported rather than hidden.
+
+**Recall is 40%, deliberately.** The remaining 60% are not lost: 46 go to
+the review queue. Requiring confirmation before an automatic merge is what
+takes the false-merge rate from 58% to 1%; the Blueprint's only entity
+resolution KPI is the false-merge rate, and a wrong merge is far more
+expensive than a human answering a review item.
+
+**Latency (measured, this machine, CPU)**
+- Model warmup: 32.1s (cold HF cache on first call; cached afterwards).
+- First embedding after warmup: ~80ms — under the 200ms exit criterion.
+- Single-entity resolution, 503-candidate pool, real model, Neo4j stubbed:
+  median 60.8ms, p95 69.2ms, max 74.6ms over 12 calls — under the 500ms
+  budget. Neo4j round-trip time is NOT included and must be added by you.
+
+**One test was vacuous and was fixed, not tolerated.** Mutation-testing
+`STAGE1_TOKEN_MISMATCH_PENALTY` (0.5 → 1.0) changed nothing, because the
+test asserted `raw * STAGE1_TOKEN_MISMATCH_PENALTY` — the same constant the
+code reads. Rewritten to assert the literal halving plus a relative
+comparison; the mutation now fails two tests. Mutations that each produced
+at least one failure: surname guard disabled, safety gate forced to True,
+merge applied before it was recorded.
+
+**Not verified here:** the Neo4j/MongoDB integration tests for merge undo,
+review queue and alias traversal are written and need your Docker stack
+(see `tests/test_phase6_integration_*.py` commands in the final report).
+
+---
+
+## Config — LLM provider is now NVIDIA Nemotron, not Groq (2026-12-06)
+
+Owner decision. Applies from Phase 6 onward; nothing in Phases 1-5 called
+an LLM, so no behaviour changed there.
+
+**What changed**
+- `app/config.py`: `groq_api_key` / `groq_model_fast` / `groq_model_smart`
+  removed. Added `nvidia_api_key` (optional, default `None`),
+  `nvidia_base_url`, `nvidia_model_fast`, `nvidia_model_smart` — the
+  latter three are REQUIRED env vars with no default, so no model name or
+  endpoint is hard-coded anywhere in `app/`.
+- `.env.example`, `docker-compose.yml`, `.github/workflows/ci.yml`,
+  `conftest.py`: `GROQ_*` → `NVIDIA_*`. CI and the test env set
+  `NVIDIA_API_KEY` to the empty string on purpose, so CI proves the
+  no-key startup path rather than accidentally skipping it.
+- Blueprint, Phase 6-refs only: Phase 6 deliverable text, 8.1
+  MessageTypeClassifier + the classification row of the LLM task table,
+  2.5 A10 SSRF allowlist and required-secrets list, 3.1 constants example,
+  7.1 env var table. Decision Log row added.
+
+**Why the key is optional (R-95, Blueprint 8.1)**
+The owner has no NVIDIA key yet. With `NVIDIA_API_KEY` unset the app must
+start normally and `app/graph/classifier.py` must run its rule-based
+fallback and LOG that it did (`classifier.fallback.rule_based`). Making
+the key required would have violated the Phase 2 exit criterion ("server
+refuses to start if any *required* env var is missing") by adding a
+required variable nobody can supply, and would have made the whole suite
+unrunnable. Consequence, stated plainly: **every classifier test in CI
+exercises only the rule-based path.** The Nemotron path is tested against
+a mocked HTTP client, never a live call.
+
+**Deliberately not done**
+- Blueprint 2.2's LLM Provider row, 1.5's "first token from Groq" metric,
+  7.4's setup guide, and the Phase 7-10 agent/KTD/drift model rows still
+  say Groq. They belong to later phases and are listed in the Blueprint's
+  own Decision Log row so they cannot be forgotten. Tell me if you would
+  rather I sweep the whole document now.
+- **No dependency added for the client.** The NVIDIA client uses
+  `httpx2`'s `AsyncClient`, which is already a required dependency
+  (installed for Authlib). Adding the `openai` SDK would have been the
+  other reasonable option; it buys a typed client for one POST endpoint
+  at the cost of a new dependency to pin and audit. Say the word and the
+  swap is a one-module change (`app/shared/llm_client.py`).
+
+---
+
+## Phase 5 — VERIFIED locally by the owner (2026-12-06)
+
+The project owner ran `tests/test_phase5_integration.py` against their own
+MongoDB + Redis + Neo4j stack and reported it passing. Phase 5 is
+verified, not merely "written but unrun".
+
+No counts, durations or other numbers are recorded here: none were
+supplied with the report, and this project's rules forbid inventing
+measurements. The authoritative local run is the owner's; the prior
+session's "NOT run here" caveat below is historical, not current.
+
+Reproduce with the commands listed in that section (`docker compose up -d`
+then `pytest -m integration tests/test_phase5_integration.py`).
+
+---
+
 ## Phase 5 — Ingestion Pipeline (REBUILT 2026-12-04 on top of master 2807dd4)
 
 The original Phase 5 work was never pushed and could not be recovered

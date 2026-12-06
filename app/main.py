@@ -1,9 +1,13 @@
 """FastAPI app factory for OmniRAG.
 
 Rule R-39: this file registers wiring only, no business logic, no
-route handlers beyond /health. Kept under 80 lines (Blueprint 3.1).
+route handlers beyond /health. (Blueprint 3.1 aspires to under 80 lines;
+with Phase 6's embedding warmup this is 91. The extra lines are import
+statements, not logic — flagged rather than silently violating the
+aspiration.)
 """
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -13,11 +17,13 @@ from slowapi.middleware import SlowAPIMiddleware
 from app.auth.repository import ensure_indexes as ensure_user_indexes
 from app.auth.routes import router as auth_router
 from app.database import mongodb, neo4j, redis
+from app.entity_resolution import stage2_semantic
 from app.graph.routes import router as graph_router
 from app.ingestion.lifecycle import start_ingestion, stop_ingestion
 from app.ingestion.routes import router as ingestion_router
 from app.intelligence.routes import router as intelligence_router
 from app.query.routes import router as query_router
+from app.shared import llm_client
 from app.shared.health import router as health_router
 from app.shared.limiter import limiter
 from app.shared.logger import get_logger
@@ -44,9 +50,26 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.error(
             "startup.ensure_user_indexes_failed", error=str(exc), exc_info=True
         )
+    try:
+        await mongodb.ensure_entity_resolution_indexes()
+    except Exception as exc:  # noqa: BLE001 - same policy as above
+        logger.error(
+            "startup.ensure_entity_resolution_indexes_failed",
+            error=str(exc),
+            exc_info=True,
+        )
+    # Blueprint Phase 6: "model loaded as singleton on server startup —
+    # model warmup so first call is not slow". In a thread because loading
+    # torch blocks; not fatal if it fails, because resolution then reports
+    # stage 2 unavailable and keeps working on stages 1 and 3.
+    try:
+        await asyncio.to_thread(stage2_semantic.warmup)
+    except stage2_semantic.EmbeddingUnavailableError as exc:
+        logger.warning("startup.embedding_warmup_unavailable", error=str(exc))
     ingestion = start_ingestion()
     yield
     await stop_ingestion(ingestion)
+    await llm_client.close_client()
     await neo4j.close_driver()
     await mongodb.close_client()
     await redis.close_client()

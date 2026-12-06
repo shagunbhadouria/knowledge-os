@@ -167,7 +167,7 @@ async def get_node_by_label_and_key(
 ) -> dict[str, Any] | None:
     """Fetch a single node's properties by its natural key (e.g.
     Concept.name, Entity.canonical_name, Source.external_id, or a
-    Decision/Question's generated elementId when no natural key was
+    Decision/Question's generated uid when no natural key was
     given). Backs GET /graph/node/{id} once the route decides which
     label+key an incoming id resolves to.
 

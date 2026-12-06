@@ -21,6 +21,12 @@ extend-immutable-calls = [
     "fastapi.Body",
 ]
 
+[tool.ruff.lint.per-file-ignores]
+# Tabular adversarial-test data: one pair per row is far easier to audit
+# than a wrapped record, and the rows contain no logic at all. Scoped to
+# that one data package, not to tests generally.
+"tests/data/*.py" = ["E501"]
+
 [tool.mypy]
 python_version = "3.12"
 strict = true

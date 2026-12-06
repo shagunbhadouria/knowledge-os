@@ -90,6 +90,31 @@ async def get_shared_neighbor_count(
         return record["shared_count"] if record else 0
 
 
+async def get_entity_concept_names(
+    canonical_name: str, *, driver: AsyncDriver | None = None
+) -> list[str]:
+    """Concept names this Entity is already credited with expertise in.
+
+    Stage 3's ingestion-time signal (app/entity_resolution/stage3_graph.py):
+    when a brand-new handle arrives there is no second Entity node to share
+    neighbors with, but the candidate's existing concepts are known, and
+    the incoming event's concepts are known too. Sorted for deterministic
+    test output.
+    """
+
+    driver = driver or get_driver()
+    async with driver.session() as session:
+        result = await session.run(
+            "MATCH (e:Entity {canonical_name: $canonical_name})"
+            "-[:EXPERTISE_IN]->(c:Concept) "
+            "RETURN c.name AS name ORDER BY c.name",
+            canonical_name=canonical_name,
+        )
+        records = await result.data()
+
+    return [str(r["name"]) for r in records if r["name"]]
+
+
 async def merge_entities(
     kept_canonical_name: str,
     merged_canonical_name: str,

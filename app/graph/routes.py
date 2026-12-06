@@ -11,9 +11,9 @@ is introduced later.
 Phase 3: GET /workspace/status, GET /graph/nodes, and
 GET /graph/node/{id} now call real Neo4j queries via
 app.graph.repository, per this file's own earlier docstring
-commitment ("Implemented in Phase 3"). GET /graph/history stays a
-Phase 6 stub (needs the temporal graph *writer* to exist to have real
-history) and GET /graph/drift stays a Phase 9 stub (needs Groq drift
+commitment ("Implemented in Phase 3"). GET /graph/history is now real
+(Phase 6: the temporal validity windows exist, so there is history to
+query) and GET /graph/drift stays a Phase 9 stub (needs LLM drift
 narration).
 
 Phase 4: JWT auth (require_auth dependency) and slowapi rate limiting
@@ -36,7 +36,7 @@ resolve any node with no extra query params. The required `type`
 param on get_node below deviates from that. Reason: Neo4j has no
 single global node-ID space that spans labels the way a relational
 primary key would - the alternatives were (a) use Neo4j's internal
-elementId() as node_id, which is Request:None-compliant but leaks an
+internal id() as node_id, which is Request:None-compliant but leaks an
 unstable, non-portable internal identifier into the public API (bad
 for the demo story and for Atlas/AuraDB portability), or (b) search
 across all six labels for a node_id match, which is slower (up to 6x
@@ -50,13 +50,14 @@ Decision Log.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
 from app.auth.dependencies import require_auth
 from app.auth.jwt_service import AccessTokenClaims
-from app.graph import repository
+from app.graph import repository, temporal_repository
 from app.shared.constants import (
     RATE_LIMIT_GRAPH_DRIFT,
     RATE_LIMIT_GRAPH_NODE,
@@ -187,12 +188,41 @@ async def get_node(
 @router.get("/graph/history", response_model=Envelope[GraphHistoryResponse])
 @limiter.limit(RATE_LIMIT_GRAPH_READ)
 async def node_history(
-    request: Request, response: Response, claims: _Claims
+    request: Request,
+    response: Response,
+    claims: _Claims,
+    at: datetime = Query(..., description="ISO-8601 timestamp to reconstruct"),
+    type: repository.NodeLabel = Query(
+        "Concept", description="Node label to reconstruct"
+    ),
+    limit: int = Query(50, ge=1, le=200),
 ) -> Envelope[GraphHistoryResponse]:
-    """Node state at a past timestamp plus changes since. Rate limit:
-    60/min. Implemented in Phase 6 (temporal validity windows)."""
+    """Graph state at a past timestamp plus what changed since.
 
-    raise EndpointNotImplementedError("GET /graph/history is not implemented yet.")
+    Blueprint 2.3's past-state query: `valid_from <= at AND (valid_until
+    IS NULL OR valid_until > at)`. Rate limit: 60/min.
+
+    The node list is returned inside `node_state_at_timestamp` (a dict, per
+    the locked schema) together with per-label counts; `changes_since`
+    lists nodes whose validity ended after `at`, newest first. Implemented
+    in Phase 6 (this route was a Phase 6 stub until the temporal validity
+    windows existed).
+    """
+
+    nodes = await temporal_repository.nodes_valid_at(type, at)
+    counts = await temporal_repository.counts_valid_at(at)
+    closed = await temporal_repository.nodes_closed_since(type, at, limit=limit)
+
+    data = GraphHistoryResponse(
+        node_state_at_timestamp={
+            "at": at.isoformat(),
+            "label": type,
+            "counts": counts,
+            "nodes": nodes[:limit],
+        },
+        changes_since=closed,
+    )
+    return Envelope.ok(data, request_id=request.state.request_id)
 
 
 @router.get("/graph/drift/{concept}", response_model=Envelope[DriftResponse])

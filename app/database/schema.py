@@ -33,6 +33,17 @@ logger = get_logger(__name__)
 _CONSTRAINTS: list[str] = [
     "CREATE CONSTRAINT source_external_id_unique IF NOT EXISTS "
     "FOR (s:Source) REQUIRE s.external_id IS UNIQUE",
+    # Phase 6 decision, logged in CHANGELOG: Decision and Question have no
+    # natural key, so Phase 6 gives them an application-generated `uid`.
+    # `elementId` does not exist in the pinned Neo4j 4.4, and `id()` is
+    # documented as reusable after a delete — neither can be stored in
+    # `superseded_by` or returned to API callers. A uniqueness constraint
+    # both enforces one uid per node and provides the lookup index, so no
+    # separate index statement is needed for these two.
+    "CREATE CONSTRAINT decision_uid_unique IF NOT EXISTS "
+    "FOR (d:Decision) REQUIRE d.uid IS UNIQUE",
+    "CREATE CONSTRAINT question_uid_unique IF NOT EXISTS "
+    "FOR (q:Question) REQUIRE q.uid IS UNIQUE",
 ]
 
 # Regular property indexes. Each maps directly to a row in Blueprint

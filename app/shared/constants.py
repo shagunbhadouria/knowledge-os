@@ -12,10 +12,70 @@ EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
 EMBEDDING_DIMENSIONS = 384
 
 # --- Entity resolution thresholds (Blueprint 2.3 / 8.1) ---
+# Single source of truth for these four numbers (Phase 6 decision, logged
+# in CHANGELOG). The Blueprint contradicts itself: 7.1's env table says
+# ENTITY_MERGE_THRESHOLD=0.85 and Phase 6's prose says "0.88" in one
+# place. 0.85 wins here because it is the value the env table, the seeded
+# config and the Decision Log all already agree on, and because the
+# Settings.entity_merge_threshold field that duplicated it was never read
+# by any code (verified by grep before removing it). One number, one home.
 STAGE1_LEXICAL_THRESHOLD = 0.70
 STAGE2_SEMANTIC_THRESHOLD = 0.75
 ENTITY_AUTO_MERGE_THRESHOLD = 0.85
 ENTITY_REVIEW_QUEUE_LOWER_BOUND = 0.60
+
+# --- Entity resolution stage composition (Phase 6, Blueprint silent) ---
+# How the three stages combine into one confidence. The Blueprint names the
+# stages and the 0.85/0.60 bands but never says how they add up; these
+# weights are the decision, logged in CHANGELOG with the reasoning.
+# Name evidence (stages 1+2) is the identity signal. Graph evidence
+# (stage 3) can only RAISE a plausible match, never manufacture one, so it
+# is a bounded boost applied only to token-compatible pairs - shared
+# colleagues are exactly who a surname mismatch must not merge.
+ENTITY_RESOLUTION_LEXICAL_WEIGHT = 0.60
+ENTITY_RESOLUTION_SEMANTIC_WEIGHT = 0.40
+ENTITY_RESOLUTION_GRAPH_BOOST_MAX = 0.25
+# Only this many stage-1 candidates pay for a model call + a graph read per
+# resolution. Bounds the cost of one resolution as the entity table grows.
+ENTITY_RESOLUTION_MAX_SCORED_CANDIDATES = 5
+
+# --- Stage 1 token guard (Phase 6, Blueprint silent) ---
+# Every token of the shorter name needs a partner at or above this JW to
+# count as corroboration; below it the pair is capped in the review band.
+# 0.90 is a deliberately strict bar: it accepts typos and abbreviations
+# (jon/john 0.96, kate/katie 0.94) and rejects different surnames
+# (johnson/jenkins ~0.83).
+STAGE1_TOKEN_MATCH_THRESHOLD = 0.90
+STAGE1_TOKEN_MISMATCH_PENALTY = 0.50
+
+# --- Stage 3 graph neighborhood (Phase 6, Blueprint silent) ---
+# Blueprint 2.2's own worked example is "ps2024 and Priya Sharma share 7
+# common graph neighbors" - 7 is treated as saturation (score 1.0).
+STAGE3_SHARED_NEIGHBOR_SATURATION = 7
+
+# --- Entity review queue (Phase 6, Blueprint silent) ---
+# 0.60 <= confidence < 0.85 is neither an auto-merge nor a rejection. The
+# Blueprint never says where that band is stored; decision: a MongoDB
+# collection (MONGODB_ENTITY_REVIEW_QUEUE_COLLECTION), because it is a
+# human work queue (dismissible, paginated, auditable) rather than graph
+# structure, and Neo4j has no natural node for "a merge a human hasn't
+# answered yet".
+ENTITY_REVIEW_QUEUE_STATUS_PENDING = "pending"
+ENTITY_REVIEW_QUEUE_STATUS_MERGED = "merged"
+ENTITY_REVIEW_QUEUE_STATUS_REJECTED = "rejected"
+
+# --- Merge event log (Phase 6 deliverable: reversibility) ---
+# One document per merge, in MongoDB, so undo does not depend on the
+# ALIAS_OF relationship's own (rewritten) properties.
+MONGODB_ENTITY_MERGES_COLLECTION = "entity_merges"
+MONGODB_ENTITY_REVIEW_QUEUE_COLLECTION = "entity_review_queue"
+
+# --- Embedding model warmup ---
+# Blueprint Phase 6: "model warmup so first call is not slow"; exit
+# criterion: first embedding call under 200ms. The warmup encodes this
+# fixed sentence so the tokenizer, the ONNX/torch graph and the thread pool
+# are all initialised before the first real resolution runs.
+EMBEDDING_WARMUP_TEXT = "omnirag entity resolution warmup"
 
 # --- Retrieval (Blueprint 8.2) ---
 RRF_K = 60
@@ -166,6 +226,120 @@ PRIVACY_SENSITIVE_PATTERNS = (
     r"\bAKIA[0-9A-Z]{16}\b",
     r"\bgsk_[A-Za-z0-9]{20,}",
     r"\bsk-[A-Za-z0-9]{20,}",
+)
+
+# --- LLM client (Phase 6b, Blueprint 8.1) ---
+# R-38: never inline a timeout. Classification runs on every ingested
+# message, so the timeout is also the worst-case latency this stage can add
+# to the consumer before the rule-based fallback fires.
+LLM_REQUEST_TIMEOUT_SECONDS = 15.0
+LLM_TEMPERATURE_DETERMINISTIC = 0.0
+LLM_CLASSIFIER_MAX_TOKENS = 120
+# Content length cap for classification input, matching the privacy
+# classifier's cap: a 5000-line commit message must not become a 5000-token
+# prompt on every ingest.
+MESSAGE_CLASSIFIER_MAX_CHARS = 1000
+
+# --- Five-type message classifier (Blueprint 8.1) ---
+# Rule-based fallback vocabulary. Phrase lists, not single words: "decided"
+# alone appears in "we never decided", and single-word matching is exactly
+# what made the privacy classifier's first draft drop normal engineering
+# talk (Phase 5 decision). Lowercase; matching is case-insensitive.
+CLASSIFIER_DECISION_PHRASES = (
+    "we decided",
+    "decided to",
+    "we're going with",
+    "we are going with",
+    "going with",
+    "agreed on",
+    "we agreed",
+    "we chose",
+    "we'll use",
+    "we will use",
+    "let's go with",
+    "final call",
+    "we settled on",
+    "approved the plan",
+    "decision:",
+)
+CLASSIFIER_QUESTION_PHRASES = (
+    "does anyone know",
+    "any idea",
+    "how do we",
+    "why did we",
+    "what happened to",
+    "can someone",
+    "should we",
+)
+CLASSIFIER_SOLUTION_PHRASES = (
+    "fixed by",
+    "the fix is",
+    "fixed in",
+    "resolved by",
+    "root cause was",
+    "solution:",
+    "the workaround is",
+    "this fixes",
+    "turns out the problem was",
+)
+# A message is NOISE when, after stripping URLs and whitespace, it has less
+# than this many characters or at most this many words and no marker above.
+# Blueprint 8.1: "Short, no substance -> NOISE".
+CLASSIFIER_NOISE_MIN_CHARS = 12
+CLASSIFIER_NOISE_MAX_WORDS = 2
+# Deterministic confidences for the rule layer. Deliberately well below 1.0:
+# rules are a fallback, not a measurement, and a downstream consumer should
+# be able to tell a rule hit from an LLM judgement by the number alone.
+CLASSIFIER_RULE_CONFIDENCE = {
+    "DECISION": 0.82,
+    "QUESTION": 0.80,
+    "SOLUTION": 0.78,
+    "NOISE": 0.70,
+    "CONTEXT": 0.40,
+}
+
+# --- Graph writer weights (Phase 6b, Blueprint: "weighted by message type
+# (DECISION scores highest)") ---
+# DELIBERATELY INVERTED from a naive reading of the Blueprint. A DECISION is
+# the strongest evidence that the *decider* knows the concept, but it is also
+# the rarest event, so it is weighted highest per occurrence (Blueprint
+# says so explicitly). "scores highest" refers to the weight, not the count.
+EXPERTISE_WEIGHT_DECISION = 1.0
+EXPERTISE_WEIGHT_SOLUTION = 0.8
+EXPERTISE_WEIGHT_CONTEXT = 0.4
+EXPERTISE_WEIGHT_QUESTION = 0.2
+EXPERTISE_WEIGHT_NOISE = 0.0
+EXPERTISE_SCORE_MAX = 100.0
+
+# --- Graph writer content limits (Blueprint 2.3: source.content_preview is
+# "first 200 chars") ---
+CONTENT_PREVIEW_CHARS = 200
+DECISION_STATEMENT_MAX_CHARS = 500
+
+# --- Reversal detection (Phase 6b, Blueprint silent on the mechanism) ---
+# A new DECISION only supersedes an existing active decision when it says so
+# in words. Silence is not a reversal: two decisions about the same concept
+# are a contradiction (Phase 6c), not a supersession.
+REVERSAL_PHRASES = (
+    "revert",
+    "reverted",
+    "reversing",
+    "roll back",
+    "rolling back",
+    "rolled back",
+    "go back to",
+    "going back to",
+    "no longer use",
+    "no longer using",
+    "stop using",
+    "stopped using",
+    "move away from",
+    "moving away from",
+    "moved away from",
+    "replace",
+    "replacing",
+    "supersede",
+    "supersedes",
 )
 
 # --- Redis pub/sub SSE broadcast (Blueprint 2.7 / Phase 8) ---

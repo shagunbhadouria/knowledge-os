@@ -102,16 +102,19 @@ jobs:
       NEO4J_USERNAME: neo4j
       NEO4J_PASSWORD: test-password
       REDIS_URL: redis://localhost:6379/0
-      GROQ_API_KEY: gsk_test_placeholder
-      GROQ_MODEL_FAST: llama-3.1-8b-instant
-      GROQ_MODEL_SMART: llama-3.1-70b-versatile
+      # Intentionally EMPTY: CI must exercise the no-key startup path and
+      # the rule-based classifier fallback (Blueprint 8.1 / R-95). No test
+      # makes a real Nemotron call.
+      NVIDIA_API_KEY: ""
+      NVIDIA_BASE_URL: https://integrate.api.nvidia.com/v1
+      NVIDIA_MODEL_FAST: nvidia/nemotron-3-nano-30b-a3b
+      NVIDIA_MODEL_SMART: nvidia/llama-3.1-nemotron-70b-instruct
       OLLAMA_BASE_URL: http://localhost:11434
       GOOGLE_CLIENT_ID: test.apps.googleusercontent.com
       GOOGLE_CLIENT_SECRET: test-secret
       GOOGLE_REDIRECT_URI: http://localhost:3001/api/v1/auth/google/callback
       GITHUB_WEBHOOK_SECRET: test-webhook-secret
       SLACK_SIGNING_SECRET: test-slack-secret
-      ENTITY_MERGE_THRESHOLD: "0.85"
       GRAPH_EXPANSION_HOPS: "2"
       KTD_INACTIVITY_DAYS: "14"
       FRONTEND_URL: http://localhost:3000

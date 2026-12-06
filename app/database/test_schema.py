@@ -101,7 +101,13 @@ class TestApplySchema:
         # uniqueness constraint (Source.external_id, which creates its
         # own backing index) and 1 fulltext index (Concept.name +
         # Concept.aliases) issued separately in apply_schema().
-        assert len(schema._CONSTRAINTS) == 1
+        #
+        # Phase 6 adds two more uniqueness constraints (Decision.uid,
+        # Question.uid) because those labels have no natural key and
+        # elementId does not exist in Neo4j 4.4 — see the CHANGELOG entry
+        # for that decision. They are constraints, not _INDEXES entries,
+        # since a uniqueness constraint creates its own backing index.
+        assert len(schema._CONSTRAINTS) == 3
         assert len(schema._INDEXES) == 10
 
 
