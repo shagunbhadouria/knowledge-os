@@ -53,7 +53,10 @@ from motor.motor_asyncio import (
 )
 
 from app.config import get_settings
-from app.shared.constants import EMBEDDING_DIMENSIONS
+from app.shared.constants import (
+    EMBEDDING_DIMENSIONS,
+    MONGO_SERVER_SELECTION_TIMEOUT_MS,
+)
 from app.shared.logger import get_logger
 
 logger = get_logger(__name__)
@@ -82,7 +85,10 @@ def get_client() -> _MotorClient:
     global _client
     if _client is None:
         settings = get_settings()
-        _client = AsyncIOMotorClient(settings.mongodb_uri)
+        _client = AsyncIOMotorClient(
+            settings.mongodb_uri,
+            serverSelectionTimeoutMS=MONGO_SERVER_SELECTION_TIMEOUT_MS,
+        )
         logger.info("mongodb.client_created")
     return _client
 
@@ -156,6 +162,16 @@ async def close_client() -> None:
         _client.close()
         _client = None
         logger.info("mongodb.client_closed")
+
+
+async def ensure_raw_events_indexes() -> None:
+    """Unique index on raw_events.external_id (Blueprint 2.3 / Phase 5:
+    "Duplicate GitHub event (same external_id) does not create duplicate
+    MongoDB document"). find-then-insert alone races under concurrent
+    redeliveries; this index makes exactly-once ingestion a database
+    guarantee. Idempotent. Call once on app startup."""
+
+    await get_raw_events_collection().create_index("external_id", unique=True)
 
 
 async def verify_connectivity() -> bool:

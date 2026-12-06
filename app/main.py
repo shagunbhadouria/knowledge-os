@@ -14,6 +14,7 @@ from app.auth.repository import ensure_indexes as ensure_user_indexes
 from app.auth.routes import router as auth_router
 from app.database import mongodb, neo4j, redis
 from app.graph.routes import router as graph_router
+from app.ingestion.lifecycle import start_ingestion, stop_ingestion
 from app.ingestion.routes import router as ingestion_router
 from app.intelligence.routes import router as intelligence_router
 from app.query.routes import router as query_router
@@ -32,11 +33,8 @@ logger = get_logger(__name__)
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Open DB singletons on startup, close on shutdown. Singletons
-    connect lazily (Phase 3); GET /health reports real connectivity.
-    ensure_user_indexes() is wrapped: a MongoDB outage at boot must
-    not crash the process (Blueprint 2.6). See CHANGELOG for detail."""
-
+    """Open DB singletons, start the ingestion consumer, close all on
+    shutdown. A DB outage must not crash boot (Blueprint 2.6)."""
     neo4j.get_driver()
     mongodb.get_client()
     redis.get_client()
@@ -46,7 +44,9 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.error(
             "startup.ensure_user_indexes_failed", error=str(exc), exc_info=True
         )
+    ingestion = start_ingestion()
     yield
+    await stop_ingestion(ingestion)
     await neo4j.close_driver()
     await mongodb.close_client()
     await redis.close_client()

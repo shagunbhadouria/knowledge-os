@@ -37,8 +37,12 @@ redis==5.3.1
 # not whatever happens to be installed in a given environment (a real
 # gap this session: upgrading the installed packages without updating
 # these pins left pip-audit still reporting the old vulnerabilities).
-authlib==1.8.0
-pyjwt==2.13.0
+# Phase 5 session (2026-12-04): authlib 1.8.0 -> 1.9.1 and pyjwt 2.13.0
+# -> 2.15.0 after pip-audit reported 23 advisories published since the
+# last green CI run (8 authlib, 15 pyjwt). Full unit suite re-run green on
+# the new versions before pinning.
+authlib==1.9.1
+pyjwt==2.15.0
 cryptography==50.0.1
 
 # httpx2: Authlib 1.8.0's authlib.integrations.httpx_client is now
@@ -56,3 +60,15 @@ cryptography==50.0.1
 # explicitly scheduled for removal.
 httpx2==2.12.0
 slowapi==0.1.9
+
+# File ingestion & privacy classifier - Phase 5 (Blueprint 2.2 / 3.1)
+# pypdf + python-docx: pure-Python PDF/DOCX text extraction, no Java
+# sidecar (Blueprint 2.2 File Parsing row). ollama: the official Python
+# client for the local privacy classifier (Blueprint 3.1
+# privacy_classifier.py: "via the Python Ollama client"). All three are
+# the specific libraries Blueprint 2.2 names; nothing else was added
+# (R-11). Pinned to the latest releases at the time of writing; run
+# `pip-audit -r requirements.txt` after any bump.
+pypdf==7.2.0
+python-docx==1.2.0
+ollama==0.6.5

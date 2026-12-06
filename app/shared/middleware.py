@@ -16,6 +16,9 @@ import structlog
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pymongo.errors import ConnectionFailure
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from slowapi.errors import RateLimitExceeded
 from starlette import status
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -210,6 +213,25 @@ async def _handle_unexpected_error(request: Request, exc: Exception) -> JSONResp
     )
 
 
+async def _handle_dependency_outage(request: Request, exc: Exception) -> JSONResponse:
+    """MongoDB/Redis unreachable or timed out -> 503 SERVICE_UNAVAILABLE
+    (Blueprint 2.6), not a generic 500. Only connectivity failures are
+    mapped: a duplicate-key or malformed-query error is a bug and must
+    stay a 500 so it is noticed."""
+
+    request_id = getattr(request.state, "request_id", None)
+    logger.error("request.dependency_unavailable", path=request.url.path, exc_info=True)
+    envelope = Envelope.fail(
+        "SERVICE_UNAVAILABLE",
+        "A required service is temporarily unavailable. Please retry.",
+        request_id=request_id,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content=envelope.model_dump(),
+    )
+
+
 def install_error_handlers(app: FastAPI) -> None:
     """Registers exception handlers so every error path — expected
     (OmniRAGError) or not — returns the standard envelope and never a
@@ -223,4 +245,7 @@ def install_error_handlers(app: FastAPI) -> None:
     app.exception_handler(StarletteHTTPException)(_handle_http_exception)
     app.exception_handler(RateLimitExceeded)(_handle_rate_limit_exceeded)
     app.exception_handler(OmniRAGError)(_handle_omnirag_error)
+    app.exception_handler(ConnectionFailure)(_handle_dependency_outage)
+    app.exception_handler(RedisConnectionError)(_handle_dependency_outage)
+    app.exception_handler(RedisTimeoutError)(_handle_dependency_outage)
     app.exception_handler(Exception)(_handle_unexpected_error)

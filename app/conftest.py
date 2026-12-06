@@ -23,6 +23,7 @@ import fakeredis.aioredis
 import pytest
 
 from app.database import redis as redis_module
+from app.ingestion.testing_support import FakeRawEventsCollection
 
 
 @pytest.fixture
@@ -36,3 +37,17 @@ def _fake_redis() -> Generator[None, None, None]:
     redis_module._client = fakeredis.aioredis.FakeRedis(decode_responses=True)
     yield
     redis_module._client = None
+
+
+@pytest.fixture
+def _raw_events(monkeypatch: pytest.MonkeyPatch) -> FakeRawEventsCollection:
+    """Swap the raw_events collection used by
+    app/database/mongo_repository.py for an in-memory fake (with the
+    unique external_id index emulated). Opt-in, like _fake_redis. Yields
+    the fake so tests can inspect/seed stored documents directly."""
+
+    fake = FakeRawEventsCollection()
+    monkeypatch.setattr(
+        "app.database.mongo_repository.get_raw_events_collection", lambda: fake
+    )
+    return fake
