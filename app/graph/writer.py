@@ -44,6 +44,11 @@ from neo4j import AsyncDriver
 from app.entity_resolution import merge_repository
 from app.graph import repository, write_repository
 from app.graph.classifier import Classification, MessageType
+from app.graph.contradiction_detector import (
+    ContradictionFinding,
+    detect_contradictions,
+    extract_claims,
+)
 from app.shared.constants import (
     CONTENT_PREVIEW_CHARS,
     DECISION_STATEMENT_MAX_CHARS,
@@ -82,6 +87,7 @@ class GraphWriteResult:
     reversed_decision_ids: list[str] = field(default_factory=list)
     question_id: str | None = None
     classification: Classification | None = None
+    contradictions: list[ContradictionFinding] = field(default_factory=list)
 
 
 def extract_concepts(event: UnifiedEvent) -> list[str]:
@@ -160,6 +166,7 @@ async def write_event(
     now = datetime.now(UTC)
     concept_names = extract_concepts(event)
     weight = _EXPERTISE_WEIGHTS[classification.message_type]
+    claims = extract_claims(event.content)
 
     await write_repository.upsert_entity(
         canonical_name=root,
@@ -176,6 +183,9 @@ async def write_event(
         content_preview=event.content[:CONTENT_PREVIEW_CHARS],
         ingested_at=now,
         privacy_level="internal_knowledge",
+        asserted_at=event.occurred_at,
+        asserted_choice=claims.choice or claims.negated_choice,
+        asserted_owner=claims.owner,
         driver=driver,
     )
     await write_repository.link_authored(
@@ -222,6 +232,10 @@ async def write_event(
             driver=driver,
         )
 
+    contradictions = await detect_contradictions(
+        event=event, concept_names=linked_concepts, claims=claims, driver=driver
+    )
+
     logger.info(
         "graph.write_completed",
         external_id=event.external_id,
@@ -230,6 +244,7 @@ async def write_event(
         concepts=len(linked_concepts),
         decision=decision_id is not None,
         reversed=len(reversed_ids),
+        contradictions=len(contradictions),
     )
     return GraphWriteResult(
         external_id=event.external_id,
@@ -240,6 +255,7 @@ async def write_event(
         reversed_decision_ids=reversed_ids,
         question_id=question_id,
         classification=classification,
+        contradictions=contradictions,
     )
 
 

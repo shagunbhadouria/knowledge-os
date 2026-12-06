@@ -1,3 +1,76 @@
+## Phase 6c — Contradiction detection and the temporal read path (2026-12-06)
+
+**What exists now**
+- `app/graph/contradiction_detector.py` — the three Blueprint types
+  (`direct_factual`, `temporal`, `cross_source_ownership`), claim
+  extraction, and the type-classification rules.
+- `app/graph/contradiction_repository.py` — claim lookups, MERGE'd
+  `Contradiction` nodes, `CONTRADICTS` edges, counters.
+- `app/graph/temporal_repository.py` — Blueprint 2.3's past-state query and
+  "what changed since", moved out of the write module so writes stay writes.
+- `GET /graph/history` is now real (was a 501 stub since Phase 2): state at
+  `at`, per-label counts, and nodes closed after `at`. Auth and the closed
+  label set are enforced before any Cypher runs.
+- `tests/test_phase6_integration_graph.py` — 14 integration tests against
+  real Neo4j + MongoDB (not runnable in this environment; commands below).
+
+**Decisions (registered; veto any of these)**
+1. **A claim is a Source property** (`asserted_choice`, `asserted_owner`,
+   `asserted_at`), not a node, and not a new collection. The Blueprint fixes
+   the node types and says nothing about claims; a Source property keeps the
+   schema intact, makes "which source claimed what" one lookup, and lets a
+   contradiction cite the two Sources that disagree. Written ON CREATE only,
+   because the assertion belongs to the event and a replay must not rewrite
+   it.
+2. **Claims are extracted deterministically** from a fixed, listed set of
+   English patterns — no LLM. A contradiction is evidence a human may act
+   on, so a hallucinated conflict is worse than a missed one, and the rules
+   are testable line by line. The cost is coverage: only the phrasings in
+   `_CHOICE` / `_NEGATED_CHOICE` / `_OWNS` / `_OWNED_BY` are seen.
+3. **One claim per Source.** First choice + first owner only
+   (`extract_claims`). A message asserting three unrelated technology
+   choices would otherwise need a claims collection — a schema change this
+   phase does not make.
+4. **direct_factual vs temporal** is decided by the graph, not by wording:
+   if another source asserts a *different live* value for the same concept
+   it is direct_factual; otherwise, if the graph already retired a decision
+   naming *this same* value, it is temporal ("that changed in March", not
+   "two sources disagree"). A claim about a value that was never retired is
+   not a contradiction at all.
+5. **cross_source_ownership requires two different source types.** One
+   source disagreeing with itself is a discussion; independent systems
+   disagreeing is the failure mode the type names.
+6. **Deduplication is by deterministic key** (type + concepts + sources,
+   SHA-256) and the node is MERGE'd on it, so replay and re-detection cannot
+   create a second copy of one conflict.
+7. **`contradiction_count` increments only when a Contradiction node is
+   newly created.** It feeds the Phase 7 confidence penalty; letting replay
+   inflate it would quietly punish concepts for being ingested twice.
+8. **`CONTRADICTS` is written Contradiction -> Concept** (the Blueprint
+   allows either direction): one direction means every traversal in later
+   phases has one direction to write.
+9. **`GET /graph/history` semantics**: `node_state_at_timestamp` is a dict
+   holding `at`, `label`, `counts` and the (limited) node list; `changes_since`
+   lists nodes whose validity ended after `at`, newest first. The locked
+   response schema is unchanged.
+10. **Temporal reads moved to `app/graph/temporal_repository.py`** rather
+    than staying in `write_repository.py` (which had crossed the R-16 line
+    size and whose name says write).
+
+**What is NOT verifiable in this environment**
+- The 14 integration tests in `tests/test_phase6_integration_graph.py`:
+  **NOT RUN**. No Docker stack here (no Neo4j, no MongoDB). They are
+  written, ruff-clean and collected; the exit criteria they cover are
+  listed as unproven in the report, not as met.
+- The 45s complex-query target and any LLM latency: **NOT MEASURED** — no
+  model call exists in Phase 6 and no API key is available.
+
+**Mutation-checked (all reverted afterwards, each produced a failure):**
+removed the temporal statement-match guard, removed the created-only guard
+around the contradiction counter.
+
+---
+
 ## Phase 6b — Graph writer, classifier, provenance, EXPERTISE_IN, reversals (2026-12-06)
 
 **What exists now**

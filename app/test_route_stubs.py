@@ -23,6 +23,10 @@ from app.testing_support import api_client
 # secret verified, see app/ingestion/test_ingestion.py), so no stub
 # endpoint without auth remains. Every still-a-501-stub route requires
 # JWT and lives in _AUTHENTICATED_STUB_ENDPOINTS below.
+#
+# GET /graph/history left this list in Phase 6: temporal validity
+# windows now exist, so it is implemented (app/graph/test_temporal_history.py
+# covers both its 401 and its 200 path).
 
 # (method, path, json_body) for stub endpoints that are JWT-protected
 # as of Phase 4 - an unauthenticated caller must get 401 before ever
@@ -30,7 +34,6 @@ from app.testing_support import api_client
 # one of these Auth: JWT).
 _AUTHENTICATED_STUB_ENDPOINTS: list[tuple[str, str, dict[str, object] | None]] = [
     ("post", "/api/v1/query", {"question": "why?"}),
-    ("get", "/api/v1/graph/history", None),
     ("get", "/api/v1/graph/drift/postgresql", None),
     ("get", "/api/v1/experts/authentication", None),
     ("get", "/api/v1/gaps", None),
@@ -83,8 +86,10 @@ def test_all_18_endpoints_are_accounted_for() -> None:
     # +2 for the routes Phase 4 made real (auth/google, auth/refresh,
     # tested in app/auth/test_auth.py), +4 for the routes Phase 5 made
     # real (ingest/github/webhook, ingest/slack/webhook, ingest/files,
-    # ingest/status/{id}, tested in app/ingestion/test_ingestion.py).
-    assert len(_AUTHENTICATED_STUB_ENDPOINTS) + 2 + 3 + 2 + 4 == 18
+    # ingest/status/{id}, tested in app/ingestion/test_ingestion.py),
+    # +1 for the route Phase 6 made real (graph/history, tested in
+    # app/graph/test_temporal_history.py).
+    assert len(_AUTHENTICATED_STUB_ENDPOINTS) + 2 + 3 + 2 + 4 + 1 == 18
 
 
 async def test_query_stream_route_requires_auth() -> None:

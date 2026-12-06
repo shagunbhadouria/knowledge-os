@@ -15,7 +15,9 @@ import pytest
 
 from app.entity_resolution import merge_repository
 from app.graph import repository, write_repository
+from app.graph import writer as writer_module
 from app.graph.classifier import Classification, MessageType
+from app.graph.contradiction_detector import ContradictionFinding
 from app.graph.write_repository import DecisionRecord
 from app.graph.writer import (
     decision_statement,
@@ -184,6 +186,27 @@ class TestWriteEvent:
 
         assert result.source_created is False
         assert graph.called("upsert_source") == []
+
+    async def test_contradictions_reach_the_result(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        graph = _Graph()
+        graph.install(monkeypatch)
+        finding = ContradictionFinding(
+            contradiction_type="direct_factual",
+            description="a says X, b says Y",
+            concept_names=["databases"],
+            source_ids=["slack:C1:ts1", "github:commit:abc"],
+        )
+        monkeypatch.setattr(
+            writer_module, "detect_contradictions", AsyncMock(return_value=[finding])
+        )
+
+        result = await write_event(
+            _event(), classification=_classification(MessageType.CONTEXT)
+        )
+
+        assert result.contradictions == [finding]
 
     async def test_follows_alias_root_before_writing(
         self, monkeypatch: pytest.MonkeyPatch

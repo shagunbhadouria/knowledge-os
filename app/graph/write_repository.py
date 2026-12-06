@@ -27,7 +27,6 @@ from datetime import datetime
 from neo4j import AsyncDriver
 
 from app.database.neo4j import get_driver
-from app.graph.label_registry import _COUNTABLE_LABELS
 from app.shared.constants import EXPERTISE_SCORE_MAX
 from app.shared.event_schema import SourceType
 
@@ -50,6 +49,9 @@ async def upsert_source(
     content_preview: str,
     ingested_at: datetime,
     privacy_level: str,
+    asserted_at: datetime | None = None,
+    asserted_choice: str | None = None,
+    asserted_owner: str | None = None,
     driver: AsyncDriver | None = None,
 ) -> None:
     """Create or update the Source node for one ingested event.
@@ -57,6 +59,11 @@ async def upsert_source(
     `ingested_at` is ON CREATE only: re-ingesting the same event must not
     rewrite the original ingestion time, which would corrupt every temporal
     query that uses it as the event time.
+
+    `asserted_at`, `asserted_choice` and `asserted_owner` are Phase 6c's
+    claim annotations (see app/graph/contradiction_repository.py for why a
+    claim is a Source property rather than a node). They are ON CREATE too:
+    the assertion belongs to the event, and a replay must not rewrite it.
     """
 
     driver = driver or get_driver()
@@ -66,7 +73,10 @@ async def upsert_source(
             "ON CREATE SET s.source_type = $source_type, s.url = $url, "
             "    s.author_id = $author_id, s.content_preview = $content_preview, "
             "    s.ingested_at = datetime($ingested_at), "
-            "    s.privacy_level = $privacy_level "
+            "    s.privacy_level = $privacy_level, "
+            "    s.asserted_at = datetime($asserted_at), "
+            "    s.asserted_choice = $asserted_choice, "
+            "    s.asserted_owner = $asserted_owner "
             "ON MATCH SET s.content_preview = $content_preview, "
             "    s.privacy_level = $privacy_level",
             external_id=external_id,
@@ -76,6 +86,9 @@ async def upsert_source(
             content_preview=content_preview,
             ingested_at=ingested_at.isoformat(),
             privacy_level=privacy_level,
+            asserted_at=(asserted_at or ingested_at).isoformat(),
+            asserted_choice=asserted_choice,
+            asserted_owner=asserted_owner,
         )
 
 
@@ -481,30 +494,3 @@ async def create_question(
     if record is None:  # pragma: no cover
         raise RuntimeError("Question node was not created")
     return str(record["id"])
-
-
-async def nodes_valid_at(
-    label: str, timestamp: datetime, *, driver: AsyncDriver | None = None
-) -> list[dict[str, object]]:
-    """Blueprint 2.3's past-state query, for one label.
-
-    `label` is interpolated because Cypher cannot parameterise a label; it is
-    validated against a closed set here (the same six labels as
-    app/graph/label_registry.py) so this cannot become an injection point.
-    """
-
-    if label not in _COUNTABLE_LABELS:
-        raise ValueError(f"unknown node label {label!r}")
-
-    driver = driver or get_driver()
-    async with driver.session() as session:
-        result = await session.run(
-            f"MATCH (n:{label}) "
-            "WHERE n.valid_from <= datetime($timestamp) "
-            "  AND (n.valid_until IS NULL OR n.valid_until > datetime($timestamp)) "
-            "RETURN n ORDER BY n.valid_from",
-            timestamp=timestamp.isoformat(),
-        )
-        records = await result.data()
-
-    return [dict(record["n"]) for record in records]
