@@ -11,9 +11,11 @@ services:
       NEO4J_USERNAME: ${NEO4J_USERNAME:-neo4j}
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:-omnirag_password}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      GROQ_API_KEY: ${GROQ_API_KEY:-gsk_replace_me}
-      GROQ_MODEL_FAST: ${GROQ_MODEL_FAST:-llama-3.1-8b-instant}
-      GROQ_MODEL_SMART: ${GROQ_MODEL_SMART:-llama-3.1-70b-versatile}
+      # Optional: empty means the classifier runs its rule-based fallback.
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
+      NVIDIA_BASE_URL: ${NVIDIA_BASE_URL:-https://integrate.api.nvidia.com/v1}
+      NVIDIA_MODEL_FAST: ${NVIDIA_MODEL_FAST:-nvidia/nemotron-3-nano-30b-a3b}
+      NVIDIA_MODEL_SMART: ${NVIDIA_MODEL_SMART:-nvidia/llama-3.1-nemotron-70b-instruct}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-replace-me.apps.googleusercontent.com}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-replace-me}

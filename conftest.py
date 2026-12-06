@@ -17,9 +17,12 @@ _TEST_ENV: dict[str, str] = {
     "NEO4J_USERNAME": "neo4j",
     "NEO4J_PASSWORD": "test-password",
     "REDIS_URL": "redis://localhost:6379/0",
-    "GROQ_API_KEY": "gsk_test_placeholder",
-    "GROQ_MODEL_FAST": "llama-3.1-8b-instant",
-    "GROQ_MODEL_SMART": "llama-3.1-70b-versatile",
+    # No NVIDIA_API_KEY: deliberate. The whole unit suite runs on the
+    # no-key path, so every classifier test proves the rule-based
+    # fallback (Blueprint 8.1 / R-95) works without an LLM.
+    "NVIDIA_BASE_URL": "https://integrate.api.nvidia.com/v1",
+    "NVIDIA_MODEL_FAST": "nvidia/nemotron-3-nano-30b-a3b",
+    "NVIDIA_MODEL_SMART": "nvidia/llama-3.1-nemotron-70b-instruct",
     "OLLAMA_BASE_URL": "http://localhost:11434",
     "GOOGLE_CLIENT_ID": "test.apps.googleusercontent.com",
     "GOOGLE_CLIENT_SECRET": "test-secret",

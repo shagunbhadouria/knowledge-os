@@ -1,3 +1,49 @@
+## Config — LLM provider is now NVIDIA Nemotron, not Groq (2026-12-06)
+
+Owner decision. Applies from Phase 6 onward; nothing in Phases 1-5 called
+an LLM, so no behaviour changed there.
+
+**What changed**
+- `app/config.py`: `groq_api_key` / `groq_model_fast` / `groq_model_smart`
+  removed. Added `nvidia_api_key` (optional, default `None`),
+  `nvidia_base_url`, `nvidia_model_fast`, `nvidia_model_smart` — the
+  latter three are REQUIRED env vars with no default, so no model name or
+  endpoint is hard-coded anywhere in `app/`.
+- `.env.example`, `docker-compose.yml`, `.github/workflows/ci.yml`,
+  `conftest.py`: `GROQ_*` → `NVIDIA_*`. CI and the test env set
+  `NVIDIA_API_KEY` to the empty string on purpose, so CI proves the
+  no-key startup path rather than accidentally skipping it.
+- Blueprint, Phase 6-refs only: Phase 6 deliverable text, 8.1
+  MessageTypeClassifier + the classification row of the LLM task table,
+  2.5 A10 SSRF allowlist and required-secrets list, 3.1 constants example,
+  7.1 env var table. Decision Log row added.
+
+**Why the key is optional (R-95, Blueprint 8.1)**
+The owner has no NVIDIA key yet. With `NVIDIA_API_KEY` unset the app must
+start normally and `app/graph/classifier.py` must run its rule-based
+fallback and LOG that it did (`classifier.fallback.rule_based`). Making
+the key required would have violated the Phase 2 exit criterion ("server
+refuses to start if any *required* env var is missing") by adding a
+required variable nobody can supply, and would have made the whole suite
+unrunnable. Consequence, stated plainly: **every classifier test in CI
+exercises only the rule-based path.** The Nemotron path is tested against
+a mocked HTTP client, never a live call.
+
+**Deliberately not done**
+- Blueprint 2.2's LLM Provider row, 1.5's "first token from Groq" metric,
+  7.4's setup guide, and the Phase 7-10 agent/KTD/drift model rows still
+  say Groq. They belong to later phases and are listed in the Blueprint's
+  own Decision Log row so they cannot be forgotten. Tell me if you would
+  rather I sweep the whole document now.
+- **No dependency added for the client.** The NVIDIA client uses
+  `httpx2`'s `AsyncClient`, which is already a required dependency
+  (installed for Authlib). Adding the `openai` SDK would have been the
+  other reasonable option; it buys a typed client for one POST endpoint
+  at the cost of a new dependency to pin and audit. Say the word and the
+  swap is a one-module change (`app/shared/llm_client.py`).
+
+---
+
 ## Phase 5 — VERIFIED locally by the owner (2026-12-06)
 
 The project owner ran `tests/test_phase5_integration.py` against their own
