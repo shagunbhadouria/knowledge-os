@@ -322,7 +322,7 @@ async def _write_decision(
                 decision_id=target.decision_id,
                 new_decision_id=decision_id,
                 reversed_at=event.occurred_at,
-                reason=f"reversal phrase {reversal!r} in {event.external_id}",
+                reason="reversal",
                 driver=driver,
             )
             if superseded:

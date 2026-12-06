@@ -96,11 +96,11 @@ class TestGraphWrite:
         async with driver.session() as session:
             record = await (
                 await session.run(
-                                        "MATCH (d:Decision {statement: $statement}) "
+                    "MATCH (d:Decision {statement: $statement}) "
                     "OPTIONAL MATCH (d)<-[r:DECIDED]-(e:Entity) "
                     "RETURN d, r.confidence AS confidence, "
                     "       e.canonical_name AS entity",
-                        statement=decision_statement(_event()),
+                    statement=decision_statement(_event()),
                 )
             ).single()
 
@@ -124,7 +124,8 @@ class TestGraphWrite:
             record = await (
                 await session.run(
                     "MATCH (e:Entity)-[r:EXPERTISE_IN]->(:Concept) "
-                    "RETURN r.contribution_score AS score, r.contribution_count AS count"
+                    "RETURN r.contribution_score AS score, "
+                    "       r.contribution_count AS count"
                 )
             ).single()
 
@@ -192,11 +193,17 @@ class TestGraphWrite:
 
     async def test_contradiction_node_links_both_sources_concepts(self) -> None:
         await write_event(
-            _event(content="We decided to use MongoDB for analytics.", external_id="slack:C1:ts1"),
+            _event(
+                content="We decided to use MongoDB for analytics.",
+                external_id="slack:C1:ts1",
+            ),
             classification=_decision(),
         )
         conflicting = await write_event(
-            _event(content="We decided to use PostgreSQL for analytics.", external_id="github:commit:abc"),
+            _event(
+                content="We decided to use PostgreSQL for analytics.",
+                external_id="github:commit:abc",
+            ),
             classification=_decision(),
         )
 
@@ -235,6 +242,7 @@ class TestGraphWrite:
             content="We decided to use PostgreSQL for analytics.",
             external_id="github:commit:abc",
             source_type=SourceType.GITHUB,
+            metadata={"channel": "#databases"},
         )
         await write_event(event, classification=_decision())
         await write_event(event, classification=_decision())

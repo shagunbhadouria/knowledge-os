@@ -206,7 +206,9 @@ async def ensure_entity_resolution_indexes() -> None:
     await get_entity_merges_collection().create_index("merge_id", unique=True)
     await get_entity_merges_collection().create_index([("merged_at", -1)])
     await get_entity_review_queue_collection().create_index("pair_key", unique=True)
-    await get_entity_review_queue_collection().create_index([("status", 1), ("created_at", 1)])
+    await get_entity_review_queue_collection().create_index(
+        [("status", 1), ("created_at", 1)]
+    )
 
 
 async def ensure_raw_events_indexes() -> None:
