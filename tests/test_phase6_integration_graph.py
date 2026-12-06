@@ -326,11 +326,14 @@ class TestMergeLifecycle:
         )
         assert await merge_repository.find_alias_root("Priya S.") == "Priya Sharma"
 
+        # Undoability is `undone_at is None`, not a separate boolean: one
+        # stored fact cannot disagree with itself the way a boolean plus a
+        # timestamp can.
         stored = await get_merge(merged.merge_id)
-        assert stored.undoable is True
+        assert stored.undone_at is None
 
         undone = await undo_merge(merged.merge_id)
-        assert undone.undoable is False
+        assert undone.undone_at is not None
         assert await merge_repository.find_alias_root("Priya S.") == "Priya S."
 
     async def test_review_queue_is_unique_per_pair(self) -> None:
