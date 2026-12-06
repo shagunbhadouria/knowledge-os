@@ -170,8 +170,8 @@ class TestGraphWrite:
         async with driver.session() as session:
             record = await (
                 await session.run(
-                    "MATCH (old:Decision) WHERE elementId(old) = $id "
-                    "MATCH (new:Decision) WHERE elementId(new) = $new_id "
+                    "MATCH (old:Decision {uid: $id}) "
+                    "MATCH (new:Decision {uid: $new_id}) "
                     "OPTIONAL MATCH (new)-[s:SUPERSEDES]->(old) "
                     "RETURN old.valid_until AS valid_until, old.status AS status, "
                     "       old.superseded_by AS superseded_by, s.reason AS reason",

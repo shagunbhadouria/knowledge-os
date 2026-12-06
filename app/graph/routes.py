@@ -36,7 +36,7 @@ resolve any node with no extra query params. The required `type`
 param on get_node below deviates from that. Reason: Neo4j has no
 single global node-ID space that spans labels the way a relational
 primary key would - the alternatives were (a) use Neo4j's internal
-elementId() as node_id, which is Request:None-compliant but leaks an
+internal id() as node_id, which is Request:None-compliant but leaks an
 unstable, non-portable internal identifier into the public API (bad
 for the demo story and for Atlas/AuraDB portability), or (b) search
 across all six labels for a node_id match, which is slower (up to 6x

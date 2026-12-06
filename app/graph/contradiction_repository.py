@@ -41,16 +41,25 @@ class SourceClaim:
 @dataclass(frozen=True)
 class SupersededDecision:
     """A decision whose validity window has closed — used for temporal
-    contradictions (a source asserting something the graph already retired)."""
+    contradictions (a source asserting something the graph already retired).
 
-    element_id: str
+    `decision_id` is the Decision's `uid` property (see
+    app/graph/write_repository.py create_decision for why not elementId).
+    """
+
+    decision_id: str
     statement: str
     valid_until: datetime
 
 
 @dataclass(frozen=True)
 class ContradictionRecord:
-    element_id: str
+    """A Contradiction node as it is identified from the outside.
+
+    `contradiction_key` IS the identifier — the node is MERGE'd on it, so no
+    separate element id is needed or returned.
+    """
+
     contradiction_key: str
     created: bool
 
@@ -164,7 +173,7 @@ async def retired_decisions_for_concept(
         result = await session.run(
             "MATCH (d:Decision)-[:CAUSED]->(:Concept {name: $concept_name}) "
             "WHERE d.valid_until IS NOT NULL AND d.valid_until <= datetime($at) "
-            "RETURN DISTINCT elementId(d) AS id, d.statement AS statement, "
+            "RETURN DISTINCT d.uid AS id, d.statement AS statement, "
             "       d.valid_until AS valid_until "
             "ORDER BY d.valid_until DESC",
             concept_name=concept_name,
@@ -174,7 +183,7 @@ async def retired_decisions_for_concept(
 
     return [
         SupersededDecision(
-            element_id=str(record["id"]),
+            decision_id=str(record["id"]),
             statement=str(record["statement"]),
             valid_until=record["valid_until"].to_native(),
         )
@@ -204,7 +213,7 @@ async def record_contradiction(
             "    x.fresh = true "
             "WITH x, coalesce(x.fresh, false) AS created "
             "REMOVE x.fresh "
-            "RETURN elementId(x) AS id, created",
+            "RETURN x.contradiction_key AS id, created",
             key=key,
             contradiction_type=contradiction_type,
             description=description,
@@ -227,8 +236,7 @@ async def record_contradiction(
     if record is None:  # pragma: no cover - MERGE always returns a row
         raise RuntimeError("Contradiction node was not created")
     return ContradictionRecord(
-        element_id=str(record["id"]),
-        contradiction_key=key,
+        contradiction_key=str(record["id"]),
         created=bool(record["created"]),
     )
 

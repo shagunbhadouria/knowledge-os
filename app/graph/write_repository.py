@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from uuid import uuid4
 
 from neo4j import AsyncDriver
 
@@ -33,9 +34,14 @@ from app.shared.event_schema import SourceType
 
 @dataclass(frozen=True)
 class DecisionRecord:
-    """An active Decision as reversal detection needs to see it."""
+    """An active Decision as reversal detection needs to see it.
 
-    element_id: str
+    `decision_id` is the Decision's `uid` property, not Neo4j's internal
+    element id: `elementId` does not exist in Neo4j 4.4 (the pinned
+    server) and `id()` can be reused after deletes.
+    """
+
+    decision_id: str
     statement: str
     decided_at: datetime
 
@@ -305,23 +311,30 @@ async def create_decision(
     status: str = "active",
     driver: AsyncDriver | None = None,
 ) -> str:
-    """Create a Decision node and return its elementId.
+    """Create a Decision node and return its `uid`.
 
     A Decision has no natural key (two identical statements at different
     times are two decisions), so this is CREATE, not MERGE. Idempotency for
     redelivered events comes from the Source.external_id check that the
     writer performs BEFORE calling this.
+
+    `uid` is a application-generated uuid4, not Neo4j's internal element id:
+    `elementId` is a Neo4j 5 function (absent in the pinned 4.4) and
+    `id()` is documented as reusable after deletes, so neither is a safe
+    identifier to store in `superseded_by` or return to callers. The
+    uniqueness constraint that makes uid a key is in app/database/schema.py.
     """
 
     driver = driver or get_driver()
     async with driver.session() as session:
         result = await session.run(
-            "CREATE (d:Decision {statement: $statement, "
+            "CREATE (d:Decision {uid: $uid, statement: $statement, "
             "    decided_at: datetime($decided_at), "
             "    decided_by: $decided_by, source_url: $source_url, status: $status, "
             "    reversed_at: NULL, superseded_by: NULL, "
             "    valid_from: datetime($decided_at), valid_until: NULL}) "
-            "RETURN elementId(d) AS id",
+            "RETURN d.uid AS id",
+            uid=uuid4().hex,
             statement=statement,
             decided_by=decided_by,
             source_url=source_url,
@@ -349,7 +362,7 @@ async def link_decided(
     async with driver.session() as session:
         await session.run(
             "MATCH (e:Entity {canonical_name: $entity}) "
-            "MATCH (d:Decision) WHERE elementId(d) = $decision_id "
+            "MATCH (d:Decision {uid: $decision_id}) "
             "MERGE (e)-[r:DECIDED]->(d) "
             "ON CREATE SET r.decided_at = datetime($decided_at), "
             "    r.confidence = $confidence",
@@ -379,7 +392,7 @@ async def link_decision_caused_concepts(
     driver = driver or get_driver()
     async with driver.session() as session:
         await session.run(
-            "MATCH (d:Decision) WHERE elementId(d) = $decision_id "
+            "MATCH (d:Decision {uid: $decision_id}) "
             "MATCH (c:Concept) WHERE c.name IN $concept_names "
             "MERGE (d)-[r:CAUSED]->(c) "
             "ON CREATE SET r.established_at = datetime($established_at), "
@@ -405,7 +418,7 @@ async def active_decisions_for_concepts(
         result = await session.run(
             "MATCH (d:Decision)-[:CAUSED]->(c:Concept) "
             "WHERE c.name IN $concept_names AND d.status = 'active' "
-            "RETURN DISTINCT elementId(d) AS id, d.statement AS statement, "
+            "RETURN DISTINCT d.uid AS id, d.statement AS statement, "
             "       d.decided_at AS decided_at "
             "ORDER BY d.decided_at DESC",
             concept_names=concept_names,
@@ -414,7 +427,7 @@ async def active_decisions_for_concepts(
 
     return [
         DecisionRecord(
-            element_id=str(record["id"]),
+            decision_id=str(record["id"]),
             statement=str(record["statement"]),
             decided_at=record["decided_at"].to_native(),
         )
@@ -440,9 +453,9 @@ async def supersede_decision(
     driver = driver or get_driver()
     async with driver.session() as session:
         result = await session.run(
-            "MATCH (old:Decision) WHERE elementId(old) = $decision_id "
-            "  AND old.valid_until IS NULL "
-            "MATCH (new:Decision) WHERE elementId(new) = $new_decision_id "
+            "MATCH (old:Decision {uid: $decision_id}) "
+            "  WHERE old.valid_until IS NULL "
+            "MATCH (new:Decision {uid: $new_decision_id}) "
             "SET old.valid_until = datetime($reversed_at), "
             "    old.status = 'superseded', "
             "    old.reversed_at = datetime($reversed_at), "
@@ -450,7 +463,7 @@ async def supersede_decision(
             "MERGE (new)-[r:SUPERSEDES]->(old) "
             "ON CREATE SET r.superseded_at = datetime($reversed_at), "
             "    r.reason = $reason "
-            "RETURN elementId(old) AS id",
+            "RETURN old.uid AS id",
             decision_id=decision_id,
             new_decision_id=new_decision_id,
             reversed_at=reversed_at.isoformat(),
@@ -476,15 +489,19 @@ async def create_question(
     question is created immediately with answered=false and `ask_count` 1;
     the 24-hour rule is enforced when ANSWERS linking exists. Stated rather
     than silently assumed.
+
+    Returns the new Question's `uid` for the same reason `create_decision`
+    does: elementId is Neo4j 5-only and id() is reusable.
     """
 
     driver = driver or get_driver()
     async with driver.session() as session:
         result = await session.run(
-            "CREATE (q:Question {text: $text, asked_by: $asked_by, "
+            "CREATE (q:Question {uid: $uid, text: $text, asked_by: $asked_by, "
             "    asked_at: datetime($asked_at), answered: false, "
             "    answer_source_id: NULL, ask_count: 1}) "
-            "RETURN elementId(q) AS id",
+            "RETURN q.uid AS id",
+            uid=uuid4().hex,
             text=text,
             asked_by=asked_by,
             asked_at=asked_at.isoformat(),

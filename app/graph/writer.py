@@ -270,7 +270,7 @@ async def _write_decision(
     """Create the Decision, then supersede an older one if this reverses it.
 
     Order matters: the new Decision must exist before SUPERSEDES can point
-    at it, and `superseded_by` stores the new Decision's elementId.
+    at it, and `superseded_by` stores the new Decision's uid.
     """
 
     statement = decision_statement(event)
@@ -313,19 +313,19 @@ async def _write_decision(
         # concept was retired; closing them all would silently discard
         # knowledge.
         target = active[0]
-        if target.element_id != decision_id:
+        if target.decision_id != decision_id:
             superseded = await write_repository.supersede_decision(
-                decision_id=target.element_id,
+                decision_id=target.decision_id,
                 new_decision_id=decision_id,
                 reversed_at=event.occurred_at,
                 reason=f"reversal phrase {reversal!r} in {event.external_id}",
                 driver=driver,
             )
             if superseded:
-                reversed_ids.append(target.element_id)
+                reversed_ids.append(target.decision_id)
                 logger.info(
                     "graph.decision_reversed",
-                    old_decision=target.element_id,
+                    old_decision=target.decision_id,
                     new_decision=decision_id,
                     phrase=reversal,
                 )

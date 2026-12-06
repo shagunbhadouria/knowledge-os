@@ -46,9 +46,7 @@ def _event(
 
 
 def _record(created: bool = True) -> ContradictionRecord:
-    return ContradictionRecord(
-        element_id="contradiction-1", contradiction_key="key", created=created
-    )
+    return ContradictionRecord(contradiction_key="key", created=created)
 
 
 class TestExtractClaims:
@@ -196,7 +194,7 @@ class TestTemporal:
         async def retired(**kwargs: Any) -> list[SupersededDecision]:
             return [
                 SupersededDecision(
-                    element_id="decision-old",
+                    decision_id="decision-old",
                     statement="we decided to use MongoDB for the analytics module",
                     valid_until=datetime(2026, 1, 1, tzinfo=UTC),
                 )
@@ -238,7 +236,7 @@ class TestTemporal:
         async def retired(**kwargs: Any) -> list[SupersededDecision]:
             return [
                 SupersededDecision(
-                    element_id="decision-old",
+                    decision_id="decision-old",
                     statement="we decided to use MongoDB",
                     valid_until=datetime(2026, 1, 1, tzinfo=UTC),
                 )

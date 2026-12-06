@@ -83,7 +83,6 @@ class ContradictionFinding:
     description: str
     concept_names: list[str]
     source_ids: list[str]
-    element_id: str | None = None
     created: bool = False
     key: str = ""
     extra: dict[str, str] = field(default_factory=dict)
@@ -194,7 +193,6 @@ async def _check_choice(
                 description=description,
                 concept_names=[concept],
                 source_ids=source_ids,
-                element_id=record.element_id,
                 created=record.created,
                 key=key,
             )
@@ -210,13 +208,13 @@ async def _check_choice(
             continue
         source_ids = [event.external_id]
         key = contradiction_repository.contradiction_key(
-            "temporal", [concept], [*source_ids, decision.element_id]
+            "temporal", [concept], [*source_ids, decision.decision_id]
         )
         description = (
             f"{event.external_id} asserts {concept!r} is {asserted!r} at "
             f"{at.isoformat()}, but that value was retired at "
             f"{decision.valid_until.isoformat()} (decision "
-            f"{decision.element_id})."
+            f"{decision.decision_id})."
         )
         record = await contradiction_repository.record_contradiction(
             contradiction_type="temporal",
@@ -236,7 +234,6 @@ async def _check_choice(
                 description=description,
                 concept_names=[concept],
                 source_ids=source_ids,
-                element_id=record.element_id,
                 created=record.created,
                 key=key,
             )
@@ -296,7 +293,6 @@ async def _check_ownership(
             description=description,
             concept_names=[concept],
             source_ids=source_ids,
-            element_id=record.element_id,
             created=record.created,
             key=key,
         )

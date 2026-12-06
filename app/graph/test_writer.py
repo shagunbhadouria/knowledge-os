@@ -318,7 +318,7 @@ class TestWriteEvent:
         graph.install(monkeypatch)
         graph.active_decisions = [
             DecisionRecord(
-                element_id="old-decision",
+                decision_id="old-decision",
                 statement="We decided to move to MongoDB.",
                 decided_at=datetime(2025, 1, 1, tzinfo=UTC),
             )
@@ -349,7 +349,7 @@ class TestWriteEvent:
         graph.install(monkeypatch)
         graph.active_decisions = [
             DecisionRecord(
-                element_id="old-decision",
+                decision_id="old-decision",
                 statement="We decided to move to MongoDB.",
                 decided_at=datetime(2025, 1, 1, tzinfo=UTC),
             )

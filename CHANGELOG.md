@@ -1,3 +1,46 @@
+## Fix — Neo4j 4.4 compatibility: node identity is `uid`, not `elementId` (2026-12-06)
+
+**Symptom (owner-run, not reproduced here):** the owner ran
+`tests/test_phase6_integration_graph.py` against the pinned `neo4j:4.4`
+container: 12 failed, 1 passed, 10 of them with "Unknown function
+'elementId'".
+
+**Decision:** Decision and Question nodes get an application-generated
+`uid` (uuid4 hex) at creation, with a uniqueness constraint each in
+`app/database/schema.py` (`decision_uid_unique`, `question_uid_unique`).
+Every read, match and return uses `uid`. `Contradiction` already has a
+natural identity — the deterministic `contradiction_key` it is MERGE'd on —
+so it returns that instead of an element id, and `ContradictionRecord` /
+`ContradictionFinding` no longer carry a separate `element_id`.
+
+**Why, and what was rejected:**
+- `elementId()` is a Neo4j 5 function. It does not exist in 4.4, and the
+  server image is locked at 4.4, so this is not a version to trade away.
+- `id()` exists in 4.4 but Neo4j documents its ids as **reusable after the
+  node is deleted**. `superseded_by` is a durable reference kept forever on
+  an old Decision, and a reused id would silently point at an unrelated
+  node — a wrong reversal record with no error anywhere.
+- Keeping element ids would also have leaked an internal, non-portable
+  identifier into the public API surface (the same objection the
+  `GET /graph/node/{id}` contract note in `app/graph/routes.py` already
+  records).
+- A `uid` is portable to Atlas/AuraDB, stable across restarts and dumps,
+  and uniqued by a constraint that doubles as the lookup index.
+
+**Consequence for existing data:** a Decision created before this fix has
+no `uid`, so a lookup by uid will not find it and it cannot be superseded.
+That is only true of graphs written by the uncommitted Phase 6b/6c code on
+a developer machine; no seeded or released graph has Decisions without a
+`uid` (`app/database/seeds/` MERGEs Decisions on `statement` and is
+unaffected by supersession).
+
+**Verification status:** ruff, `ruff format --check`, mypy and the
+non-integration suite pass on this change. The integration tests were
+**not** re-run by me — no Docker stack here — so this is a fix, not a
+verified pass.
+
+---
+
 ## Phase 6c — Contradiction detection and the temporal read path (2026-12-06)
 
 **What exists now**
