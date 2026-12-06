@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import pytest
 from app.database import neo4j
+from app.shared.limiter import limiter
 
 
 @pytest.fixture(autouse=True)
@@ -22,6 +23,7 @@ async def _clean_neo4j() -> None:
     """Wipe the test Neo4j database before each test so tests do not
     depend on execution order or leak MERGE'd nodes between runs."""
 
+    limiter.reset()
     driver = neo4j.get_driver()
     async with driver.session() as session:
         await session.run("MATCH (n) DETACH DELETE n")
