@@ -115,7 +115,6 @@ jobs:
       GOOGLE_REDIRECT_URI: http://localhost:3001/api/v1/auth/google/callback
       GITHUB_WEBHOOK_SECRET: test-webhook-secret
       SLACK_SIGNING_SECRET: test-slack-secret
-      ENTITY_MERGE_THRESHOLD: "0.85"
       GRAPH_EXPANSION_HOPS: "2"
       KTD_INACTIVITY_DAYS: "14"
       FRONTEND_URL: http://localhost:3000

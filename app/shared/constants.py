@@ -12,10 +12,70 @@ EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
 EMBEDDING_DIMENSIONS = 384
 
 # --- Entity resolution thresholds (Blueprint 2.3 / 8.1) ---
+# Single source of truth for these four numbers (Phase 6 decision, logged
+# in CHANGELOG). The Blueprint contradicts itself: 7.1's env table says
+# ENTITY_MERGE_THRESHOLD=0.85 and Phase 6's prose says "0.88" in one
+# place. 0.85 wins here because it is the value the env table, the seeded
+# config and the Decision Log all already agree on, and because the
+# Settings.entity_merge_threshold field that duplicated it was never read
+# by any code (verified by grep before removing it). One number, one home.
 STAGE1_LEXICAL_THRESHOLD = 0.70
 STAGE2_SEMANTIC_THRESHOLD = 0.75
 ENTITY_AUTO_MERGE_THRESHOLD = 0.85
 ENTITY_REVIEW_QUEUE_LOWER_BOUND = 0.60
+
+# --- Entity resolution stage composition (Phase 6, Blueprint silent) ---
+# How the three stages combine into one confidence. The Blueprint names the
+# stages and the 0.85/0.60 bands but never says how they add up; these
+# weights are the decision, logged in CHANGELOG with the reasoning.
+# Name evidence (stages 1+2) is the identity signal. Graph evidence
+# (stage 3) can only RAISE a plausible match, never manufacture one, so it
+# is a bounded boost applied only to token-compatible pairs - shared
+# colleagues are exactly who a surname mismatch must not merge.
+ENTITY_RESOLUTION_LEXICAL_WEIGHT = 0.60
+ENTITY_RESOLUTION_SEMANTIC_WEIGHT = 0.40
+ENTITY_RESOLUTION_GRAPH_BOOST_MAX = 0.25
+# Only this many stage-1 candidates pay for a model call + a graph read per
+# resolution. Bounds the cost of one resolution as the entity table grows.
+ENTITY_RESOLUTION_MAX_SCORED_CANDIDATES = 5
+
+# --- Stage 1 token guard (Phase 6, Blueprint silent) ---
+# Every token of the shorter name needs a partner at or above this JW to
+# count as corroboration; below it the pair is capped in the review band.
+# 0.90 is a deliberately strict bar: it accepts typos and abbreviations
+# (jon/john 0.96, kate/katie 0.94) and rejects different surnames
+# (johnson/jenkins ~0.83).
+STAGE1_TOKEN_MATCH_THRESHOLD = 0.90
+STAGE1_TOKEN_MISMATCH_PENALTY = 0.50
+
+# --- Stage 3 graph neighborhood (Phase 6, Blueprint silent) ---
+# Blueprint 2.2's own worked example is "ps2024 and Priya Sharma share 7
+# common graph neighbors" - 7 is treated as saturation (score 1.0).
+STAGE3_SHARED_NEIGHBOR_SATURATION = 7
+
+# --- Entity review queue (Phase 6, Blueprint silent) ---
+# 0.60 <= confidence < 0.85 is neither an auto-merge nor a rejection. The
+# Blueprint never says where that band is stored; decision: a MongoDB
+# collection (MONGODB_ENTITY_REVIEW_QUEUE_COLLECTION), because it is a
+# human work queue (dismissible, paginated, auditable) rather than graph
+# structure, and Neo4j has no natural node for "a merge a human hasn't
+# answered yet".
+ENTITY_REVIEW_QUEUE_STATUS_PENDING = "pending"
+ENTITY_REVIEW_QUEUE_STATUS_MERGED = "merged"
+ENTITY_REVIEW_QUEUE_STATUS_REJECTED = "rejected"
+
+# --- Merge event log (Phase 6 deliverable: reversibility) ---
+# One document per merge, in MongoDB, so undo does not depend on the
+# ALIAS_OF relationship's own (rewritten) properties.
+MONGODB_ENTITY_MERGES_COLLECTION = "entity_merges"
+MONGODB_ENTITY_REVIEW_QUEUE_COLLECTION = "entity_review_queue"
+
+# --- Embedding model warmup ---
+# Blueprint Phase 6: "model warmup so first call is not slow"; exit
+# criterion: first embedding call under 200ms. The warmup encodes this
+# fixed sentence so the tokenizer, the ONNX/torch graph and the thread pool
+# are all initialised before the first real resolution runs.
+EMBEDDING_WARMUP_TEXT = "omnirag entity resolution warmup"
 
 # --- Retrieval (Blueprint 8.2) ---
 RRF_K = 60

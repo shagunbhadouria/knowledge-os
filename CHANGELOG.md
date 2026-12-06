@@ -1,3 +1,108 @@
+## Phase 6a — Entity resolution: three stages, resolver, review queue, merge undo (2026-12-06)
+
+**What exists now**
+- `app/entity_resolution/stage1_lexical.py` — hand-written Jaro-Winkler
+  (validated against Winkler's published MARTHA/MARHTA 0.9611,
+  DIXON/DICKSONX 0.8133, JONES/JOHNSON 0.8324), name normalisation,
+  token-compatibility guard, surname guard.
+- `stage2_semantic.py` — all-MiniLM-L6-v2 singleton, lazy import, batched
+  `embed_many`, `cosine`, `semantic_similarity`, `warmup()`; wired into
+  `app/main.py`'s lifespan (in a thread, non-fatal).
+- `stage3_graph.py` — shared-neighbour score (7 = saturation) and
+  concept-overlap score for the ingestion-time case.
+- `resolver.py` — candidate gate, stage composition, decision bands, the
+  auto-merge safety gate, deciding-stage attribution, `resolve_entity`.
+- `review_queue.py` — the 0.60-0.85 band, in MongoDB.
+- `merge_undo.py` + `merge_repository.py` — record-before-apply, undo,
+  alias-root traversal.
+- `tests/data/entity_pairs.py` + `tests/test_entity_resolution_adversarial.py`
+  — the 200-pair set and the per-stage measurement.
+
+**Decisions (registered; veto any of these)**
+1. **Merge threshold is 0.85, not 0.88.** The Blueprint contradicts itself
+   (7.1's env table 0.85, one line of Phase 6 prose 0.88). `constants.py`
+   is the single source and holds 0.85. `Settings.entity_merge_threshold`
+   and the `ENTITY_MERGE_THRESHOLD` env var are **removed** — grep showed
+   nothing ever read them, so they were a second, silent source for the
+   same number.
+2. **How the stages combine** (Blueprint silent):
+   `lexical_conf = JW x (token-compatible ? 1.0 : 0.5)`,
+   `confidence = 0.60*lexical + 0.40*semantic`, then
+   `+ 0.25*graph` **only if the pair is token-compatible**. Auto-merge
+   needs `confidence >= 0.85` **and** the safety gate below.
+3. **Name similarity alone never auto-merges.** The gate inside
+   `merge_allowed`: identical normalised names merge; a **surname
+   disagreement is never overridden** by any confidence or graph evidence;
+   a handle needs 7+ shared neighbours; two ordinary names need at least
+   one. This is the single most consequential decision in 6a — the
+   measured evidence for it is in the table below.
+4. **Review queue storage** (Blueprint silent): MongoDB
+   `entity_review_queue`, unique on an order-independent `pair_key`, with
+   every stage's score stored so a reviewer sees *why*. A Mongo collection
+   rather than a graph node because it is a human work queue.
+5. **Merge undo ordering**: the MongoDB merge record is written BEFORE the
+   ALIAS_OF relationship. A crash between the two leaves an undoable
+   record of a merge that did not happen (a no-op undo) instead of an
+   applied merge with no record. Enforced by a test that asserts call
+   order.
+6. **Following ALIAS_OF when writing**: `find_alias_root` walks
+   `*0..5` and returns the node with no outgoing ALIAS_OF, so chained
+   merges (A→B→C) resolve to C. Phase 6b's writer uses it before every
+   AUTHORED/EXPERTISE_IN write.
+7. **Stage 3 has two shapes** because the graph has two situations: two
+   existing Entity nodes → shared-neighbour count (the Blueprint's own
+   worked example); a brand-new handle → concept overlap with that
+   candidate's existing EXPERTISE_IN concepts (there is no second node
+   yet).
+8. **Hand-written Jaro-Winkler, no dependency.** ~40 lines of arithmetic;
+   a package would add install/audit cost for nothing.
+9. **sentence-transformers + CPU-only torch added** (owner-approved),
+   pinned `torch==2.15.0+cpu` / `sentence-transformers==6.3.0`, with the
+   PyTorch CPU index declared at the top of `requirements.txt` so local,
+   Docker and CI resolve the identical wheel. No NVIDIA client dependency
+   was added (httpx2 was already present).
+
+**Adversarial results — 200 pairs, 100 same / 100 different (measured, not tuned)**
+
+| Pipeline | True merges | False merges | False-merge rate |
+|---|---|---|---|
+| Stage 1 only (raw JW >= 0.85) | 76/100 | 58/100 | 58% |
+| Stage 1 + 2 (0.60/0.40 blend) | 52/100 | 21/100 | 21% |
+| All three (shipped) | 40/100 | 1/100 | **1%** |
+
+Same-person outcomes under the shipped resolver: 40 auto-merged, 46 sent
+for human review, 14 below the review band. The single false merge is two
+**different people with the identical name "Arjun Nair"** (7 shared
+neighbours): names alone cannot separate them and no signal in this phase
+can. Reported rather than hidden.
+
+**Recall is 40%, deliberately.** The remaining 60% are not lost: 46 go to
+the review queue. Requiring confirmation before an automatic merge is what
+takes the false-merge rate from 58% to 1%; the Blueprint's only entity
+resolution KPI is the false-merge rate, and a wrong merge is far more
+expensive than a human answering a review item.
+
+**Latency (measured, this machine, CPU)**
+- Model warmup: 32.1s (cold HF cache on first call; cached afterwards).
+- First embedding after warmup: ~80ms — under the 200ms exit criterion.
+- Single-entity resolution, 503-candidate pool, real model, Neo4j stubbed:
+  median 60.8ms, p95 69.2ms, max 74.6ms over 12 calls — under the 500ms
+  budget. Neo4j round-trip time is NOT included and must be added by you.
+
+**One test was vacuous and was fixed, not tolerated.** Mutation-testing
+`STAGE1_TOKEN_MISMATCH_PENALTY` (0.5 → 1.0) changed nothing, because the
+test asserted `raw * STAGE1_TOKEN_MISMATCH_PENALTY` — the same constant the
+code reads. Rewritten to assert the literal halving plus a relative
+comparison; the mutation now fails two tests. Mutations that each produced
+at least one failure: surname guard disabled, safety gate forced to True,
+merge applied before it was recorded.
+
+**Not verified here:** the Neo4j/MongoDB integration tests for merge undo,
+review queue and alias traversal are written and need your Docker stack
+(see `tests/test_phase6_integration_*.py` commands in the final report).
+
+---
+
 ## Config — LLM provider is now NVIDIA Nemotron, not Groq (2026-12-06)
 
 Owner decision. Applies from Phase 6 onward; nothing in Phases 1-5 called

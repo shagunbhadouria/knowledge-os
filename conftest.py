@@ -76,7 +76,6 @@ _TEST_ENV: dict[str, str] = {
     ),
     "GITHUB_WEBHOOK_SECRET": "test-github-secret",
     "SLACK_SIGNING_SECRET": "test-slack-secret",
-    "ENTITY_MERGE_THRESHOLD": "0.85",
     "GRAPH_EXPANSION_HOPS": "2",
     "KTD_INACTIVITY_DAYS": "14",
     "FRONTEND_URL": "http://localhost:3000",

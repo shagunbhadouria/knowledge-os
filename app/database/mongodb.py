@@ -56,6 +56,8 @@ from app.config import get_settings
 from app.shared.constants import (
     EMBEDDING_DIMENSIONS,
     MONGO_SERVER_SELECTION_TIMEOUT_MS,
+    MONGODB_ENTITY_MERGES_COLLECTION,
+    MONGODB_ENTITY_REVIEW_QUEUE_COLLECTION,
 )
 from app.shared.logger import get_logger
 
@@ -142,6 +144,34 @@ def get_generated_documents_collection() -> _MotorCollection:
     return get_database()["generated_documents"]
 
 
+def get_entity_merges_collection() -> _MotorCollection:
+    """Collection: entity_merges (Phase 6, gap-fill).
+
+    Blueprint 2.3 lists three collections; this is a fourth, and like
+    `users` it is an explicit gap-fill rather than a silent addition.
+    Blueprint Phase 6 requires "every merge recorded as reversible event in
+    MongoDB, undo function restores both nodes" but never names a
+    collection, so the missing home is named here
+    (MONGODB_ENTITY_MERGES_COLLECTION). One document per merge, written
+    BEFORE the ALIAS_OF relationship so a crash between the two leaves an
+    undoable record rather than an unrecorded merge.
+    """
+
+    return get_database()[MONGODB_ENTITY_MERGES_COLLECTION]
+
+
+def get_entity_review_queue_collection() -> _MotorCollection:
+    """Collection: entity_review_queue (Phase 6, gap-fill).
+
+    Holds the 0.60-0.85 band the Blueprint defines but never stores
+    (Decision Log, Phase 6a). A MongoDB collection rather than a Neo4j node
+    because it is a human work queue - dismissible, paginated, queryable by
+    status - not graph structure.
+    """
+
+    return get_database()[MONGODB_ENTITY_REVIEW_QUEUE_COLLECTION]
+
+
 def get_users_collection() -> _MotorCollection:
     """Collection: users (Phase 4, app/auth/). Not enumerated in
     Blueprint 2.3's original three collections, but required by
@@ -162,6 +192,21 @@ async def close_client() -> None:
         _client.close()
         _client = None
         logger.info("mongodb.client_closed")
+
+
+async def ensure_entity_resolution_indexes() -> None:
+    """Indexes for the two Phase 6 collections. Idempotent.
+
+    `pair_key` is unique: a duplicate enqueue of the same candidate pair
+    must update the existing pending review, not create a second one a
+    reviewer has to answer twice. `merge_id` is unique for the same reason
+    in the opposite direction - an undo must address exactly one merge.
+    """
+
+    await get_entity_merges_collection().create_index("merge_id", unique=True)
+    await get_entity_merges_collection().create_index([("merged_at", -1)])
+    await get_entity_review_queue_collection().create_index("pair_key", unique=True)
+    await get_entity_review_queue_collection().create_index([("status", "created_at")])
 
 
 async def ensure_raw_events_indexes() -> None:

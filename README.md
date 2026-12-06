@@ -16,7 +16,7 @@ Do not change architecture, stack, phase order, or engineering rules without res
 - Document database and vector search: MongoDB + MongoDB Atlas Vector Search
 - Queue/cache/pubsub: Redis 7
 - Local LLM: Ollama `llama3`
-- LLM provider: Groq LLaMA 3.1 8B and 70B
+- LLM provider: NVIDIA Nemotron via the OpenAI-compatible API (`NVIDIA_API_KEY` optional — unset means the classifier runs its rule-based fallback)
 - Agent orchestration: LangGraph
 - Frontend: React + TypeScript + Tailwind + react-force-graph
 - Local runtime: Docker + Docker Compose
@@ -51,14 +51,24 @@ Not yet built (explicitly deferred, not neglected):
 ## Local Development
 
 1. Copy `.env.example` to `.env`.
-2. Fill required secrets and service URLs.
-3. Start the local stack:
+2. Fill required secrets and service URLs. `NVIDIA_API_KEY` may stay empty:
+   the app starts and classifies without it (rule-based fallback, Blueprint 8.1).
+3. If you run Python outside Docker, install the pinned CPU-only PyTorch that
+   entity resolution Stage 2 needs (the `--extra-index-url` is already in
+   `requirements.txt`, so this is the same wheel CI and Docker use):
+
+```bash
+pip install --extra-index-url https://download.pytorch.org/whl/cpu \
+    -r requirements-dev.txt
+```
+
+4. Start the local stack:
 
 ```bash
 make dev
 ```
 
-4. Verify the API:
+5. Verify the API:
 
 ```bash
 curl http://localhost:3001/api/v1/health

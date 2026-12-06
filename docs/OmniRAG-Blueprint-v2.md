@@ -949,7 +949,7 @@ path.
 | omnirag/app/config.py                                   | Pydantic Settings singleton — reads all env vars, validates on import via BaseSettings, raises with clear message if missing. All other modules import from here.    | R-19, R-36  |
 | omnirag/app/shared/                                     | Cross-cutting concerns used by multiple features                                                                                                                     |             |
 | omnirag/app/shared/schemas.py                           | All shared Pydantic models and types — UnifiedEvent, GraphNode, QueryResult, Citation, etc. Single source of truth.                                                  | R-33        |
-| omnirag/app/shared/constants.py                         | All named constants — ENTITY_MERGE_THRESHOLD, GRAPH_EXPANSION_HOPS, NVIDIA_MODEL_FAST, etc. No magic numbers anywhere else.                                          | R-34        |
+| omnirag/app/shared/constants.py                         | All named constants — ENTITY_AUTO_MERGE_THRESHOLD, GRAPH_EXPANSION_HOPS, NVIDIA_MODEL_FAST, etc. No magic numbers anywhere else.                                     | R-34        |
 | omnirag/app/shared/errors.py                            | Custom error classes — OmniRAGError base, ValidationError, NotFoundError, GraphEmptyError, etc. Standard error codes.                                                | R-41        |
 | omnirag/app/shared/logger.py                            | structlog logger configuration. All modules import logger from here — never configure logging twice.                                                                 | R-42        |
 | omnirag/app/shared/middleware.py                        | request-id injection, error handler, CORS, secure-headers middleware, request logging.                                                                               |             |
@@ -1028,7 +1028,7 @@ path.
 - Functions and variables: snake_case — resolve_entity(),
   merge_confidence, neo4j_session
 
-- Constants: UPPER_SNAKE_CASE in constants.py — ENTITY_MERGE_THRESHOLD,
+- Constants: UPPER_SNAKE_CASE in constants.py — ENTITY_AUTO_MERGE_THRESHOLD,
   GRAPH_EXPANSION_HOPS
 
 - FastAPI routers: snake_case filename, variable named router — router =
@@ -2168,7 +2168,7 @@ believed at any point in the past, not just today.
 | JWT_PUBLIC_KEY         | RSA public key for JWT verification                         | -----BEGIN PUBLIC KEY-----...                       | Required     |
 | GITHUB_WEBHOOK_SECRET  | HMAC secret for GitHub webhook validation                   | random-32-char-string                               | Required     |
 | SLACK_SIGNING_SECRET   | Slack signing secret for event validation                   | ...                                                 | Required     |
-| ENTITY_MERGE_THRESHOLD | Auto-merge confidence threshold for entity resolution       | 0.85                                                | Required     |
+| **REMOVED (Phase 6)**  | Auto-merge threshold is now `app/shared/constants.py` `ENTITY_AUTO_MERGE_THRESHOLD` (0.85) — a code constant, not an env var | —                                                   | Gone         |
 | GRAPH_EXPANSION_HOPS   | Number of Neo4j hops in graph expansion step                | 2                                                   | Required     |
 | KTD_INACTIVITY_DAYS    | Days of contributor inactivity before KTD trigger           | 14                                                  | Required     |
 | FRONTEND_URL           | Allowed CORS origin                                         | http://localhost:3000                               | Required     |

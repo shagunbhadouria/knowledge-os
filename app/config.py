@@ -73,7 +73,13 @@ class Settings(BaseSettings):
     slack_signing_secret: str = Field(alias="SLACK_SIGNING_SECRET")
 
     # Graph / intelligence tuning
-    entity_merge_threshold: float = Field(alias="ENTITY_MERGE_THRESHOLD")
+    #
+    # ENTITY_MERGE_THRESHOLD was a Settings field from Phase 2 that no code
+    # ever read — the resolver compares against
+    # app.shared.constants.ENTITY_AUTO_MERGE_THRESHOLD. Removed in Phase 6
+    # rather than left as a second, silently divergent source for the same
+    # threshold (Rule R-33); the env var is gone from .env.example, CI and
+    # docker-compose too. Change the constant, not an env var.
     graph_expansion_hops: int = Field(alias="GRAPH_EXPANSION_HOPS")
     ktd_inactivity_days: int = Field(alias="KTD_INACTIVITY_DAYS")
 
