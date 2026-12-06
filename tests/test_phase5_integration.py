@@ -24,7 +24,7 @@ from unittest.mock import AsyncMock
 import pytest
 from app.auth.jwt_service import issue_token_pair
 from app.config import get_settings
-from app.database import mongodb
+from app.database import mongodb, neo4j
 from app.database import redis as redis_module
 from app.database.mongo_repository import (
     find_raw_event_by_external_id,
@@ -139,13 +139,25 @@ async def test_github_push_reaches_raw_events_within_5_seconds_and_is_classified
 
     doc = await find_raw_event_by_external_id("github:commit:acme/payments:abc123")
     assert doc is not None and time.monotonic() - started < 5
-    assert doc["processing_status"] == "pending"
+    assert doc["processing_status"] == "processed"
+
+    # Phase 6 graph write: Source node must exist in Neo4j
+    driver = neo4j.get_driver()
+    async with driver.session() as session:
+        result = await session.run(
+            "MATCH (s:Source {external_id: $eid}) RETURN s.external_id",
+            eid="github:commit:acme/payments:abc123",
+        )
+        record = await result.single()
+        assert (
+            record is not None
+        ), "Source node must exist in Neo4j after Phase 6 graph write"
 
     assert await _consumer().run_once() == 1
     doc = await find_raw_event_by_external_id("github:commit:acme/payments:abc123")
     assert doc is not None
     assert doc["privacy_level"] == "internal_knowledge"  # keyword fallback default
-    assert doc["processing_status"] == "pending"  # graph write is Phase 6
+    assert doc["processing_status"] == "processed"  # graph write is Phase 6
     assert await _pending() == 0
 
 
@@ -236,9 +248,21 @@ async def test_file_upload_end_to_end_with_real_jwt_and_status() -> None:
 
     assert file_id == hashlib.sha256(pdf).hexdigest()
     assert status.status_code == 200
-    assert status.json()["data"]["status"] == "pending"
+    assert status.json()["data"]["status"] == "processed"
+    # Phase 6 graph write: Source node must exist in Neo4j
     doc = await find_raw_event_by_external_id(f"file:{file_id}:0")
     assert doc is not None and doc["privacy_level"] == "internal_knowledge"
+    # Source node must exist in Neo4j
+    driver = neo4j.get_driver()
+    async with driver.session() as session:
+        result = await session.run(
+            "MATCH (s:Source {external_id: $eid}) RETURN s.external_id",
+            eid=f"file:{file_id}:0",
+        )
+        record = await result.single()
+        assert (
+            record is not None
+        ), "Source node must exist in Neo4j after Phase 6 graph write"
     assert await _pending() == 0
 
 
