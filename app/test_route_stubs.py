@@ -19,23 +19,16 @@ from app.testing_support import api_client
 # of Phase 4 -- real Authlib/JWT implementation (see
 # app/auth/test_auth.py), no longer 501 stubs.
 #
-# Only the two webhook routes remain here: Blueprint 2.4 marks their
-# Auth column "GitHub HMAC" / "Slack signing secret", not JWT (GitHub
-# and Slack cannot send a bearer token) - see app/ingestion/routes.py's
-# module docstring. Every other still-a-501-stub route requires JWT as
-# of Phase 4 and lives in _AUTHENTICATED_STUB_ENDPOINTS below instead.
-_STUB_ENDPOINTS: list[tuple[str, str, dict[str, object] | None]] = [
-    ("post", "/api/v1/ingest/github/webhook", {}),
-    ("post", "/api/v1/ingest/slack/webhook", {}),
-]
+# As of Phase 5 the two webhook routes are real too (HMAC / signing
+# secret verified, see app/ingestion/test_ingestion.py), so no stub
+# endpoint without auth remains. Every still-a-501-stub route requires
+# JWT and lives in _AUTHENTICATED_STUB_ENDPOINTS below.
 
 # (method, path, json_body) for stub endpoints that are JWT-protected
 # as of Phase 4 - an unauthenticated caller must get 401 before ever
 # reaching the "not implemented yet" logic (Blueprint 2.4 marks every
 # one of these Auth: JWT).
 _AUTHENTICATED_STUB_ENDPOINTS: list[tuple[str, str, dict[str, object] | None]] = [
-    ("post", "/api/v1/ingest/files", None),
-    ("get", "/api/v1/ingest/status/evt-1", None),
     ("post", "/api/v1/query", {"question": "why?"}),
     ("get", "/api/v1/graph/history", None),
     ("get", "/api/v1/graph/drift/postgresql", None),
@@ -44,26 +37,6 @@ _AUTHENTICATED_STUB_ENDPOINTS: list[tuple[str, str, dict[str, object] | None]] =
     ("get", "/api/v1/documents", None),
     ("post", "/api/v1/documents/doc-1/approve", None),
 ]
-
-
-@pytest.mark.parametrize("method,path,body", _STUB_ENDPOINTS)
-async def test_every_stub_endpoint_returns_standard_501_envelope(
-    method: str, path: str, body: dict[str, object] | None
-) -> None:
-    async with api_client() as client:
-        response = (
-            await client.post(path, json=body)
-            if method == "post"
-            else await client.get(path)
-        )
-
-    assert response.status_code == 501, f"{method.upper()} {path}"
-    envelope = response.json()
-    assert envelope["success"] is False
-    assert envelope["data"] is None
-    assert envelope["error"]["code"] == "NOT_IMPLEMENTED"
-    assert envelope["meta"]["version"] == "v1"
-    assert envelope["meta"]["request_id"]
 
 
 @pytest.mark.parametrize("method,path,body", _AUTHENTICATED_STUB_ENDPOINTS)
@@ -108,8 +81,10 @@ def test_all_18_endpoints_are_accounted_for() -> None:
     # routes Phase 3 made real (workspace/status, graph/nodes,
     # graph/node/{id}, tested in app/test_graph_routes_phase3.py),
     # +2 for the routes Phase 4 made real (auth/google, auth/refresh,
-    # tested in app/auth/test_auth.py).
-    assert len(_STUB_ENDPOINTS) + len(_AUTHENTICATED_STUB_ENDPOINTS) + 2 + 3 + 2 == 18
+    # tested in app/auth/test_auth.py), +4 for the routes Phase 5 made
+    # real (ingest/github/webhook, ingest/slack/webhook, ingest/files,
+    # ingest/status/{id}, tested in app/ingestion/test_ingestion.py).
+    assert len(_AUTHENTICATED_STUB_ENDPOINTS) + 2 + 3 + 2 + 4 == 18
 
 
 async def test_query_stream_route_requires_auth() -> None:

@@ -66,6 +66,16 @@ JWT_ISSUER = "omnirag"
 # --- File uploads ---
 MAX_UPLOAD_FILE_SIZE_MB = 10
 SUPPORTED_UPLOAD_FORMATS = {"pdf", "docx"}
+BYTES_PER_MB = 1024 * 1024
+
+# --- Document chunking (Blueprint 8.2) ---
+# 400-token chunks, 50-token overlap, sentence-aware. No tokenizer is
+# loaded until Phase 6 (sentence-transformers), so tokens are estimated
+# from word count; ~1.3 tokens per English word is the usual rule of
+# thumb. Revisit if Phase 6 measures real token counts differently.
+CHUNK_SIZE_TOKENS = 400
+CHUNK_OVERLAP_TOKENS = 50
+APPROX_TOKENS_PER_WORD = 1.3
 
 # --- Community verification (Blueprint 2.3) ---
 KTD_APPROVALS_REQUIRED = 2
@@ -80,6 +90,83 @@ KTD_TOP_CONTRIBUTORS_NOTIFIED = 3
 INGESTION_STREAM_NAME = "omnirag:events"
 INGESTION_DEAD_LETTER_STREAM_NAME = "omnirag:dead"
 INGESTION_CONSUMER_GROUP = "omnirag-workers"
+# Blueprint Phase 5: "events that fail 3 times go to omnirag:dead".
+INGESTION_MAX_DELIVERY_ATTEMPTS = 3
+# A pending message idle this long is considered abandoned (crashed or
+# failed consumer) and is reclaimed with XAUTOCLAIM. MUST exceed the
+# worst-case time one consumer needs to work through a whole batch
+# (INGESTION_BATCH_SIZE x OLLAMA_PRIVACY_TIMEOUT_SECONDS = 200s), or a
+# second worker reclaims messages still queued in the first and the
+# duplicate deliveries push healthy events toward the dead-letter
+# stream. test_retry_idle_exceeds_worst_case_batch_time enforces this.
+INGESTION_RETRY_IDLE_MS = 300_000
+INGESTION_READ_BLOCK_MS = 2_000
+INGESTION_BATCH_SIZE = 10
+INGESTION_ERROR_BACKOFF_SECONDS = 2.0
+INGESTION_ERROR_MESSAGE_MAX_CHARS = 500
+INGESTION_SHUTDOWN_TIMEOUT_SECONDS = 10.0
+# Events from one webhook delivery (a push can carry thousands of
+# commits) are stored/published concurrently up to this many at a time.
+INGESTION_FANOUT_CONCURRENCY = 20
+
+# --- Backing-service timeouts (R-38) ---
+# pymongo's default server-selection timeout is 30s; GitHub abandons a
+# webhook after 10s, so a Mongo outage must fail fast with a 503.
+MONGO_SERVER_SELECTION_TIMEOUT_MS = 5_000
+
+# --- Privacy classification (Blueprint 8.1 / 5.1) ---
+OLLAMA_PRIVACY_MODEL = "llama3"
+OLLAMA_PRIVACY_TIMEOUT_SECONDS = 20.0
+PRIVACY_CLASSIFIER_MAX_CHARS = 1000
+# Non-AI fallback (Rule R-95). In production Ollama is never available
+# (Blueprint 5.1), so this layer is the ONLY classifier there - it must
+# be precise. Matching bare topic words ("password", "credit card")
+# would silently drop normal engineering talk (hashing passwords, a
+# payments service) from the graph, gutting the product. So: HR terms
+# are unambiguous phrases, PII keywords are identifiers, and
+# credentials are matched by SHAPE (assignment with a value, known
+# token prefixes), not by topic. Known residual risk: a credential or
+# PII fact written in free prose with no recognisable shape is only
+# caught by the Ollama layer, i.e. not in production.
+PRIVACY_HR_KEYWORDS = (
+    "performance review",
+    "performance improvement plan",
+    "disciplinary action",
+    "termination letter",
+    "laid off",
+    "layoffs",
+    "harassment",
+    "salary",
+    "compensation package",
+    "resignation letter",
+    "severance",
+)
+PRIVACY_SENSITIVE_KEYWORDS = (
+    "ssn",
+    "social security number",
+    "aadhaar",
+    "passport number",
+    "medical record",
+    "medical diagnosis",
+    "home address",
+)
+# Case-insensitive. 16-digit card-like, 12-digit Aadhaar-like, US
+# SSN-like, PEM private key, credential assignment (password=..., api
+# key: ...), and well-known token prefixes (GitHub, Slack, AWS, Groq,
+# OpenAI-style).
+PRIVACY_SENSITIVE_PATTERNS = (
+    r"\b(?:\d[ -]?){15}\d\b",
+    r"\b\d{4}\s\d{4}\s\d{4}\b",
+    r"\b\d{3}-\d{2}-\d{4}\b",
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+    r"\b(?:password|passwd|pwd|secret|api[_ -]?key|access[_ -]?token|auth[_ -]?token)"
+    r"\s*[:=]\s*\S{4,}",
+    r"\bghp_[A-Za-z0-9]{20,}",
+    r"\bxox[abpr]-[A-Za-z0-9-]{10,}",
+    r"\bAKIA[0-9A-Z]{16}\b",
+    r"\bgsk_[A-Za-z0-9]{20,}",
+    r"\bsk-[A-Za-z0-9]{20,}",
+)
 
 # --- Redis pub/sub SSE broadcast (Blueprint 2.7 / Phase 8) ---
 # Blueprint 2.7 names this channel descriptively ("SSE broadcast

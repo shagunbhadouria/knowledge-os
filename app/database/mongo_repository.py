@@ -24,8 +24,12 @@ of these functions do.
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Any, Literal
+
+from bson import ObjectId
+from bson.errors import InvalidId
 
 from app.database.mongodb import (
     get_embeddings_collection,
@@ -33,6 +37,7 @@ from app.database.mongodb import (
     get_raw_events_collection,
 )
 from app.shared.constants import EMBEDDING_MODEL_NAME
+from app.shared.event_schema import ProcessingState
 
 ProcessingStatus = Literal["pending", "processed", "failed", "excluded_private"]
 
@@ -48,6 +53,29 @@ async def find_raw_event_by_external_id(external_id: str) -> dict[str, Any] | No
 
     collection = get_raw_events_collection()
     return await collection.find_one({"external_id": external_id})
+
+
+async def find_raw_event_by_id(raw_event_id: str) -> dict[str, Any] | None:
+    """Look up a raw_events document by its MongoDB _id (string form).
+    Returns None for an unknown id AND for a string that is not a valid
+    ObjectId - callers treat both as 'not found'."""
+
+    try:
+        object_id = ObjectId(raw_event_id)
+    except (InvalidId, TypeError):
+        return None
+    return await get_raw_events_collection().find_one({"_id": object_id})
+
+
+async def find_raw_events_by_external_id_prefix(prefix: str) -> list[dict[str, Any]]:
+    """All raw_events whose external_id starts with `prefix` (used to
+    aggregate the chunks of one uploaded file). The prefix is escaped,
+    so user-influenced text can never act as a regex."""
+
+    cursor = get_raw_events_collection().find(
+        {"external_id": {"$regex": f"^{re.escape(prefix)}"}}
+    )
+    return [doc async for doc in cursor]
 
 
 async def insert_raw_event(
@@ -85,25 +113,35 @@ async def insert_raw_event(
 async def update_raw_event_processing_status(
     external_id: str,
     *,
-    status: ProcessingStatus,
+    status: ProcessingStatus | ProcessingState,
     neo4j_node_ids: list[str] | None = None,
     processed_at: datetime | None = None,
+    privacy_level: str | None = None,
+    error_message: str | None = None,
 ) -> bool:
-    """Update a raw_events document's processing_status (and, once
-    processing succeeds, its neo4j_node_ids/processed_at). Returns
-    True if a matching document was found and updated, False
-    otherwise — callers (Phase 5's stream consumer) use this to detect
-    a raw_events document going missing, which should never happen but
-    must not be silently swallowed if it does (Rule R-41)."""
+    """Update a raw_events document's processing_status (and, as the
+    pipeline learns them, neo4j_node_ids / processed_at / privacy_level).
+    error_message is restated on every call: set when status is
+    "failed", cleared (None) otherwise, so a requeued event never keeps
+    a stale error. Returns True if a matching document was found and
+    updated, False otherwise - callers use this to detect a raw_events
+    document going missing, which must not be silently swallowed
+    (Rule R-41)."""
 
-    collection = get_raw_events_collection()
-    update: dict[str, Any] = {"processing_status": status}
+    update: dict[str, Any] = {
+        "processing_status": str(status),
+        "error_message": error_message,
+    }
     if neo4j_node_ids is not None:
         update["neo4j_node_ids"] = neo4j_node_ids
     if processed_at is not None:
         update["processed_at"] = processed_at
+    if privacy_level is not None:
+        update["privacy_level"] = privacy_level
 
-    result = await collection.update_one({"external_id": external_id}, {"$set": update})
+    result = await get_raw_events_collection().update_one(
+        {"external_id": external_id}, {"$set": update}
+    )
     return result.matched_count > 0
 
 

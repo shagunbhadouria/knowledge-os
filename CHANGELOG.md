@@ -1,3 +1,158 @@
+## Phase 5 — Ingestion Pipeline (REBUILT 2026-12-04 on top of master 2807dd4)
+
+The original Phase 5 work was never pushed and could not be recovered
+(searched: Docker images, editor local history, all drives, WSL, git
+history, remote refs). This is a clean rebuild against the Blueprint
+Phase 5 spec, audited against master first. Phases 1-4 are unchanged
+except where listed under "Touched existing code".
+
+**What exists now**
+- `app/shared/event_schema.py` - `UnifiedEvent`, `SourceType`, `PrivacyLevel`.
+- `app/ingestion/normaliser.py` - GitHub (push fans out per commit, PR,
+  issue, PR review comment), Slack (message, reaction, thread parent),
+  file (chunked). Pure functions; stable `external_id` formats documented
+  in the module docstring (they ARE the dedup contract).
+- `chunker.py` (400-token / 50-overlap, sentence-aware),
+  `file_extractor.py` (pypdf + python-docx; extension + magic-byte +
+  size + encrypted/corrupt/empty-text validation).
+- `privacy_classifier.py` - keyword/regex layer + local Ollama layer;
+  result is the STRICTER of the two.
+- `deduplication.py`, `service.py` (Mongo insert then XADD),
+  `pipeline.py` (per-event processing), `stream_consumer.py`
+  (XREADGROUP + XAUTOCLAIM retry + dead-letter after 3), `lifecycle.py`
+  (bootstrap-with-retry, start/stop with the app), `handlers.py`.
+- `routes.py` - GitHub webhook (HMAC enforced, 202), Slack webhook
+  (signing secret enforced, bare `{challenge}` for URL verification, 202
+  envelope for events), `POST /ingest/files`, `GET /ingest/status/{id}`.
+
+**Touched existing code**
+- `mongo_repository.py`: `find_raw_event_by_id`,
+  `find_raw_events_by_external_id_prefix`; `update_raw_event_processing_status`
+  gains `privacy_level` and `error_message` (restated on every call, so a
+  requeued event never keeps a stale error).
+- `mongodb.py`: `ensure_raw_events_indexes()` - UNIQUE index on
+  `raw_events.external_id`.
+- `main.py`: lifespan starts/stops the consumer (80 lines).
+- `constants.py`: Phase 5 constants. `requirements.txt`: see below.
+- `test_route_stubs.py`: ingestion routes removed from the 501-stub lists
+  (they are real now); the 18-endpoint accounting test updated.
+
+**Decisions (Decision Register entries - veto any of these)**
+1. **Slack Bolt not used.** The Blueprint says "Slack Bolt SDK" but also
+   locks `POST /ingest/slack/webhook` with signing-secret auth, and
+   `webhook_signatures.py` (Phase 4) already verifies exactly that. Bolt
+   would add a second HTTP adapter and a dependency for no gain. Same
+   behaviour, one fewer moving part. Reversible: wrap the same handler.
+2. **Privacy = stricter(keywords, Ollama), keywords by SHAPE not topic.**
+   Blueprint 2.6 ("if classifier down, exclude everything") contradicts
+   8.1 ("keyword fallback") and 5.1 (Ollama never exists in prod).
+   Resolved per CR-03: keyword fallback, never fail open past the
+   keywords. Bare topic words ("password", "credit card") would drop
+   normal engineering talk, so credentials are matched by assignment
+   shape and known token prefixes. **Known residual risk:** a credential
+   or personal fact written in free prose, with no recognisable shape, is
+   caught only by Ollama - i.e. not in production.
+3. **Non-private events stay `pending` after Phase 5.** They have not
+   reached the graph, and `processed` would be false. Phase 6 plugs
+   entity resolution + graph write into `pipeline.py` and replays
+   pending, non-private raw events (raw_events are never deleted).
+4. `UnifiedEvent` lives in its own module: `schemas.py` is at 259/300
+   lines (R-16).
+5. `raw_events.privacy_level` holds the Blueprint 8.1 default
+   (`internal_knowledge`) until the consumer classifies; `pending` marks
+   it provisional. Added optional `error_message` field (backward
+   compatible).
+6. Privacy classification runs in the consumer for ALL sources, per the
+   locked flow in Blueprint 2.7 - not in the upload route as one Phase 5
+   test bullet implies.
+7. Failed events (queue outage or dead-lettered) are REQUEUED when the
+   sender redelivers; they are not swallowed as duplicates.
+8. `file_id` = SHA-256 of the bytes; chunk ids `file:{sha}:{i}`;
+   re-uploading identical bytes is deduplicated. Token counts are
+   estimated (1.3 tokens/word) until Phase 6 loads a real tokenizer.
+9. Only `pull_request_review_comment` is ingested for comments
+   (Blueprint: "review comments"); plain `issue_comment` is not.
+10. `ping` and unsupported GitHub events, and Slack bot/system messages,
+    get `202 {queued: false}` so the sender does not mark the webhook
+    broken.
+
+**Dependencies**
+- Added: `pypdf==7.2.0`, `python-docx==1.2.0`, `ollama==0.6.5` (the three
+  libraries Blueprint 2.2/3.1 name).
+- **Security bump, separate concern:** `pip-audit` reported 23 advisories
+  published since the last green CI run - `authlib` 1.8.0 (8) and
+  `pyjwt` 2.13.0 (15). Bumped to `authlib==1.9.1`, `pyjwt==2.15.0`; full
+  unit suite green on the new versions; both requirement files audit
+  clean. If you want this out of the Phase 5 commit, commit
+  `requirements.txt`'s two auth lines separately - CI's pip-audit step
+  fails without them regardless of Phase 5.
+
+**Verification (this sandbox)**
+- ruff, ruff format, mypy strict: clean (115 source files).
+- 286 unit tests pass (was 160): +126 new. Consumer/service/route tests
+  were also run against a REAL Redis 7.0.15 (not only fakeredis): 44
+  pass, including real XAUTOCLAIM / XPENDING / NOGROUP.
+- Mutation-checked: 7 deliberate breakages (skip HMAC, wrong DLQ
+  threshold, dedup off, no chunk overlap, LLM overriding a keyword hit,
+  never excluding private content, failed event never reset) each made a
+  test fail; code restored afterwards.
+- NOT run here (no MongoDB/Neo4j): `tests/test_phase5_integration.py`
+  (7 tests, real Mongo + Redis + Neo4j). **You must run these.**
+
+**Phase 5 exit criteria status**
+| Criterion | Status |
+|---|---|
+| Webhook acknowledged under 50ms | not measured - needs your stack |
+| GitHub push in raw_events within 5s | integration test written, unrun |
+| Privacy classifier excludes sensitive test content | unit + integration |
+| Dead-letter after 3 failed attempts | unit (real Redis) + integration |
+| Duplicate external_id creates no duplicate doc | unit + integration (8 concurrent) |
+
+**Closes Phase 4's last open item:** HMAC / Slack signature verification
+is now enforced on the real routes.
+
+**Audit pass (same day, after the first build)** - defects found by
+auditing against the Blueprint exit criteria and R-rules, all fixed:
+1. R-35: raw status strings in new code -> `ProcessingState` StrEnum.
+2. Blueprint 2.6: a Mongo outage hung ~30s (pymongo default) then
+   returned a generic 500; GitHub gives up at 10s. Now
+   `serverSelectionTimeoutMS=5000` (R-38 constant) and connectivity
+   failures (Mongo `ConnectionFailure`, Redis connection/timeout)
+   map to `503 SERVICE_UNAVAILABLE` in the shared error handlers.
+3. R-NEW: correlation_id now crosses the queue (stream field) and is
+   bound for every consumer log line, unbound after each message.
+4. R-96: Ollama calls logged (model, latency, input size, level) -
+   deliberately without prompt/response text (A09 vs R-96 resolved per
+   CR-02: privacy leak is the larger downside).
+5. Large pushes: events from one delivery now run concurrently (bounded
+   at 20) instead of sequentially; all events settle before any error is
+   raised, so no stored-but-unpublished document can be mistaken for a
+   duplicate on redelivery.
+6. Dedup is now insert-first: a new event costs ONE Mongo round trip;
+   the unique index decides, and a lookup happens only on a conflict.
+7. `INGESTION_RETRY_IDLE_MS` 30s -> 300s: it must exceed the worst-case
+   batch time (10 x 20s Ollama timeout) or a second worker reclaims
+   messages still queued in the first and healthy events drift toward
+   the dead-letter stream. Enforced by a test.
+8. One of my own tests was vacuous (compared against the constant it was
+   meant to guard) - caught by mutation testing, rewritten.
+
+**Measured webhook ack latency** (real Redis 7, simulated Mongo RTT; the
+real number depends on where the API, Mongo and Redis run):
+| Mongo RTT | 1 commit p95 | 10 commits p95 | 100 commits p95 | 2000 commits |
+|---|---|---|---|---|
+| 0ms (my code only) | 3.1ms | 4.1ms | 36ms | 340ms |
+| 5ms (same region) | 9.5ms | 10.2ms | 69ms | 770ms |
+| 40ms (remote Atlas) | 45ms | 49ms | 242ms | 4.4s |
+Redis was local in all rows; a remote Redis (Upstash) adds its own RTT.
+
+**Tech debt (R-09):** PERF-002 - the Redis stream is never trimmed;
+trim by age in Phase 10 (trimming earlier can drop entries still pending
+redelivery). `routes.py` is 124 lines vs the Blueprint's "under 80"
+aspiration (the pre-existing stub was 101).
+
+---
+
 ## Decision Log — DEBT-008 (MongoDB Atlas Vector Search, local dev) formally closed as WAIVED, not resolved
 
 User decision, this session: `mongo:7` stays permanent for local dev.
