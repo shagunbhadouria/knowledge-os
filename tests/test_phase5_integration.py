@@ -139,6 +139,11 @@ async def test_github_push_reaches_raw_events_within_5_seconds_and_is_classified
 
     doc = await find_raw_event_by_external_id("github:commit:acme/payments:abc123")
     assert doc is not None and time.monotonic() - started < 5
+
+    assert await _consumer().run_once() == 1
+
+    doc = await find_raw_event_by_external_id("github:commit:acme/payments:abc123")
+    assert doc is not None
     assert doc["processing_status"] == "processed"
 
     # Phase 6 graph write: Source node must exist in Neo4j
@@ -153,7 +158,6 @@ async def test_github_push_reaches_raw_events_within_5_seconds_and_is_classified
             record is not None
         ), "Source node must exist in Neo4j after Phase 6 graph write"
 
-    assert await _consumer().run_once() == 1
     doc = await find_raw_event_by_external_id("github:commit:acme/payments:abc123")
     assert doc is not None
     assert doc["privacy_level"] == "internal_knowledge"  # keyword fallback default
