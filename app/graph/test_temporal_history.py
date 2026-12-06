@@ -36,7 +36,9 @@ async def test_history_requires_auth() -> None:
     assert response.json()["error"]["code"] == "UNAUTHORIZED"
 
 
-async def test_history_rejects_an_unknown_label() -> None:
+async def test_history_rejects_an_unknown_label(
+    _fake_redis: None,
+) -> None:
     # The project's validation handler answers 400 (not FastAPI's default
     # 422); the label is a Literal so an unknown one never reaches Cypher.
     async with api_client() as client:
@@ -50,7 +52,9 @@ async def test_history_rejects_an_unknown_label() -> None:
     assert response.json()["error"]["code"] == "VALIDATION_ERROR"
 
 
-async def test_history_requires_a_timestamp() -> None:
+async def test_history_requires_a_timestamp(
+    _fake_redis: None,
+) -> None:
     async with api_client() as client:
         response = await client.get("/api/v1/graph/history", headers=await _headers())
 
@@ -60,6 +64,7 @@ async def test_history_requires_a_timestamp() -> None:
 
 async def test_history_returns_state_and_changes(
     monkeypatch: pytest.MonkeyPatch,
+    _fake_redis: None,
 ) -> None:
     async def nodes_valid_at(
         label: str, timestamp: datetime, **_: Any
