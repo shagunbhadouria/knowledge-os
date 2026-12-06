@@ -30,6 +30,8 @@ from fastapi.responses import StreamingResponse
 from app.auth.dependencies import require_auth
 from app.auth.jwt_service import AccessTokenClaims
 from app.retrieval import retrieve_and_fuse
+from app.retrieval.confidence_scorer import score_from_retrieval
+from app.retrieval.hallucination_guard import guard_answer
 from app.shared.constants import RATE_LIMIT_QUERY
 from app.shared.limiter import limiter
 from app.shared.schemas import Citation, Envelope, QueryRequest, QueryResponse
@@ -97,8 +99,14 @@ async def query(
             if answer_parts
             else "No specific concepts found."
         )
-        top_score = fused[0].get("fused_score", 0.5) if fused else 0.5
-        confidence = round(min(1.0, top_score), 3)
+
+        # Phase 7b: hallucination guard — cross-reference claims against
+        # the retrieved source nodes before returning.
+        guard_result = guard_answer(answer, fused)
+        answer = guard_result["filtered_answer"]
+
+        # Phase 7b: graph-derived confidence scoring.
+        confidence = score_from_retrieval(fused)
     else:
         # Complex query — Phase 8 will route to LangGraph agent pipeline
         answer = (
