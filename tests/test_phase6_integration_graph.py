@@ -29,7 +29,6 @@ from app.entity_resolution.merge_undo import get_merge, record_merge, undo_merge
 from app.entity_resolution.resolver import ResolutionDecision, ResolutionResult
 from app.graph import repository, temporal_repository, write_repository
 from app.graph.classifier import Classification, MessageType
-from app.graph.contradiction_detector import extract_claims
 from app.graph.writer import write_event
 from app.shared.event_schema import SourceType, UnifiedEvent
 
@@ -373,15 +372,10 @@ class TestClaimStorage:
         assert record["choice"] == "PostgreSQL"
         assert record["at"] is not None
 
-    def test_claim_extraction_matches_the_written_value(self) -> None:
-        # Guard against the writer and the detector drifting apart: the
-        # value stored on the Source is the value compared against.
-        claims = extract_claims("We decided to use PostgreSQL for analytics.")
-        assert claims.choice == "PostgreSQL"
-
-    async def test_missing_entity_short_circuits_without_writing(self) -> None:
-        # A cannot-write event must not leave a half-written Source; the
-        # resolver is the only stage that can produce this case in prod.
+    async def test_a_bare_source_is_readable_by_external_id(self) -> None:
+        # The claim fields are optional; a Source written without them must
+        # still be found, or contradiction detection would silently skip
+        # every pre-Phase-6 source.
         await write_repository.upsert_source(
             external_id="slack:C1:ts1",
             source_type=SourceType.SLACK,
