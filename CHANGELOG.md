@@ -1,3 +1,19 @@
+## Phase 5 — VERIFIED locally by the owner (2026-12-06)
+
+The project owner ran `tests/test_phase5_integration.py` against their own
+MongoDB + Redis + Neo4j stack and reported it passing. Phase 5 is
+verified, not merely "written but unrun".
+
+No counts, durations or other numbers are recorded here: none were
+supplied with the report, and this project's rules forbid inventing
+measurements. The authoritative local run is the owner's; the prior
+session's "NOT run here" caveat below is historical, not current.
+
+Reproduce with the commands listed in that section (`docker compose up -d`
+then `pytest -m integration tests/test_phase5_integration.py`).
+
+---
+
 ## Phase 5 — Ingestion Pipeline (REBUILT 2026-12-04 on top of master 2807dd4)
 
 The original Phase 5 work was never pushed and could not be recovered
