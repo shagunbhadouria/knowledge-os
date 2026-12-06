@@ -23,6 +23,7 @@ from app.ingestion.lifecycle import start_ingestion, stop_ingestion
 from app.ingestion.routes import router as ingestion_router
 from app.intelligence.routes import router as intelligence_router
 from app.query.routes import router as query_router
+from app.shared import llm_client
 from app.shared.health import router as health_router
 from app.shared.limiter import limiter
 from app.shared.logger import get_logger
@@ -68,6 +69,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     ingestion = start_ingestion()
     yield
     await stop_ingestion(ingestion)
+    await llm_client.close_client()
     await neo4j.close_driver()
     await mongodb.close_client()
     await redis.close_client()

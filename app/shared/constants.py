@@ -228,6 +228,120 @@ PRIVACY_SENSITIVE_PATTERNS = (
     r"\bsk-[A-Za-z0-9]{20,}",
 )
 
+# --- LLM client (Phase 6b, Blueprint 8.1) ---
+# R-38: never inline a timeout. Classification runs on every ingested
+# message, so the timeout is also the worst-case latency this stage can add
+# to the consumer before the rule-based fallback fires.
+LLM_REQUEST_TIMEOUT_SECONDS = 15.0
+LLM_TEMPERATURE_DETERMINISTIC = 0.0
+LLM_CLASSIFIER_MAX_TOKENS = 120
+# Content length cap for classification input, matching the privacy
+# classifier's cap: a 5000-line commit message must not become a 5000-token
+# prompt on every ingest.
+MESSAGE_CLASSIFIER_MAX_CHARS = 1000
+
+# --- Five-type message classifier (Blueprint 8.1) ---
+# Rule-based fallback vocabulary. Phrase lists, not single words: "decided"
+# alone appears in "we never decided", and single-word matching is exactly
+# what made the privacy classifier's first draft drop normal engineering
+# talk (Phase 5 decision). Lowercase; matching is case-insensitive.
+CLASSIFIER_DECISION_PHRASES = (
+    "we decided",
+    "decided to",
+    "we're going with",
+    "we are going with",
+    "going with",
+    "agreed on",
+    "we agreed",
+    "we chose",
+    "we'll use",
+    "we will use",
+    "let's go with",
+    "final call",
+    "we settled on",
+    "approved the plan",
+    "decision:",
+)
+CLASSIFIER_QUESTION_PHRASES = (
+    "does anyone know",
+    "any idea",
+    "how do we",
+    "why did we",
+    "what happened to",
+    "can someone",
+    "should we",
+)
+CLASSIFIER_SOLUTION_PHRASES = (
+    "fixed by",
+    "the fix is",
+    "fixed in",
+    "resolved by",
+    "root cause was",
+    "solution:",
+    "the workaround is",
+    "this fixes",
+    "turns out the problem was",
+)
+# A message is NOISE when, after stripping URLs and whitespace, it has less
+# than this many characters or at most this many words and no marker above.
+# Blueprint 8.1: "Short, no substance -> NOISE".
+CLASSIFIER_NOISE_MIN_CHARS = 12
+CLASSIFIER_NOISE_MAX_WORDS = 2
+# Deterministic confidences for the rule layer. Deliberately well below 1.0:
+# rules are a fallback, not a measurement, and a downstream consumer should
+# be able to tell a rule hit from an LLM judgement by the number alone.
+CLASSIFIER_RULE_CONFIDENCE = {
+    "DECISION": 0.82,
+    "QUESTION": 0.80,
+    "SOLUTION": 0.78,
+    "NOISE": 0.70,
+    "CONTEXT": 0.40,
+}
+
+# --- Graph writer weights (Phase 6b, Blueprint: "weighted by message type
+# (DECISION scores highest)") ---
+# DELIBERATELY INVERTED from a naive reading of the Blueprint. A DECISION is
+# the strongest evidence that the *decider* knows the concept, but it is also
+# the rarest event, so it is weighted highest per occurrence (Blueprint
+# says so explicitly). "scores highest" refers to the weight, not the count.
+EXPERTISE_WEIGHT_DECISION = 1.0
+EXPERTISE_WEIGHT_SOLUTION = 0.8
+EXPERTISE_WEIGHT_CONTEXT = 0.4
+EXPERTISE_WEIGHT_QUESTION = 0.2
+EXPERTISE_WEIGHT_NOISE = 0.0
+EXPERTISE_SCORE_MAX = 100.0
+
+# --- Graph writer content limits (Blueprint 2.3: source.content_preview is
+# "first 200 chars") ---
+CONTENT_PREVIEW_CHARS = 200
+DECISION_STATEMENT_MAX_CHARS = 500
+
+# --- Reversal detection (Phase 6b, Blueprint silent on the mechanism) ---
+# A new DECISION only supersedes an existing active decision when it says so
+# in words. Silence is not a reversal: two decisions about the same concept
+# are a contradiction (Phase 6c), not a supersession.
+REVERSAL_PHRASES = (
+    "revert",
+    "reverted",
+    "reversing",
+    "roll back",
+    "rolling back",
+    "rolled back",
+    "go back to",
+    "going back to",
+    "no longer use",
+    "no longer using",
+    "stop using",
+    "stopped using",
+    "move away from",
+    "moving away from",
+    "moved away from",
+    "replace",
+    "replacing",
+    "supersede",
+    "supersedes",
+)
+
 # --- Redis pub/sub SSE broadcast (Blueprint 2.7 / Phase 8) ---
 # Blueprint 2.7 names this channel descriptively ("SSE broadcast
 # channel", "agent_status pub/sub events") but never assigns it a

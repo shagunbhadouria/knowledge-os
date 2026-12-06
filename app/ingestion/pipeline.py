@@ -1,52 +1,116 @@
-"""Per-event processing run by the stream consumer (Blueprint 2.7
-steps 6-7, Phase 5 scope).
+"""Per-event processing run by the stream consumer (Blueprint 2.7).
 
-Phase 5 stops after privacy classification. Entity resolution and the
-Neo4j write (steps 8-12) are Phase 6: they plug in here, between the
-privacy gate and the final status update, as additional stages. Until
-then a non-private event keeps processing_status "pending" - it has NOT
-reached the graph, and reporting "processed" would be a lie. raw_events
-are never deleted, so Phase 6 can replay every pending, non-private
-event (Blueprint 2.3).
+Phase 5 stopped after privacy classification. Phase 6 plugs the graph in
+here, exactly where this module's own Phase 5 docstring said it would be:
+after the privacy gate, before the final status update.
 
-Idempotent by design (Phase 5 note): the consumer may deliver the same
-message twice after a crash before XACK. Re-running this function on an
-event produces the same result.
+Order is deliberate and locked by Blueprint 2.7:
+    privacy -> entity resolution -> classification -> graph write
+Privacy first because sensitive content must never reach the graph or an
+external classifier. Entity resolution before the write because the write
+needs to know which canonical Entity owns the AUTHORED/EXPERTISE_IN edges.
+Classification before the write because the message type decides which
+nodes are created (Decision, Question) and how much expertise it earns.
+
+Idempotent by design: the consumer may deliver the same message twice after
+a crash before XACK. Re-running on a processed event short-circuits on the
+status check; re-running after a partial failure is safe because the graph
+write is idempotent on Source.external_id (Phase 6b).
+
+Neo4j failures are NOT swallowed. They propagate so the consumer retries and
+eventually dead-letters (R-88), and the event stays out of "processed"
+instead of being silently lost.
 """
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from enum import StrEnum
+
+from pydantic import ValidationError
 
 from app.database.mongo_repository import (
     find_raw_event_by_id,
     update_raw_event_processing_status,
 )
+from app.entity_resolution import review_queue
+from app.entity_resolution.resolver import ResolutionDecision, resolve_entity
+from app.graph.classifier import Classification, classify_message
+from app.graph.writer import GraphWriteResult, extract_concepts, write_event
 from app.ingestion.privacy_classifier import EXCLUDED_PRIVACY_LEVELS, classify_privacy
 from app.shared.errors import NotFoundError
-from app.shared.event_schema import ProcessingState
+from app.shared.event_schema import ProcessingState, UnifiedEvent
 from app.shared.logger import get_logger
 
 logger = get_logger(__name__)
-
 
 _FINISHED_STATES = frozenset(
     {ProcessingState.PROCESSED, ProcessingState.EXCLUDED_PRIVATE}
 )
 
+ClassifierFn = Callable[[UnifiedEvent], Awaitable[Classification]]
+AuthorResolverFn = Callable[[UnifiedEvent], Awaitable[str | None]]
+GraphWriterFn = Callable[
+    [UnifiedEvent, Classification, str | None], Awaitable[GraphWriteResult]
+]
+
 
 class ProcessingOutcome(StrEnum):
     EXCLUDED_PRIVATE = "excluded_private"
     CLASSIFIED = "classified"
+    PROCESSED = "processed"
     ALREADY_DONE = "already_done"
 
 
-async def process_raw_event(raw_event_id: str) -> ProcessingOutcome:
-    """Classify one raw event's privacy and record the result.
+async def _default_classify(event: UnifiedEvent) -> Classification:
+    return await classify_message(event.content, source_type=event.source_type)
 
-    Raises NotFoundError if the raw_events document is missing (must
-    not be silently swallowed, R-41) - the consumer retries, then
-    dead-letters it.
+
+async def _default_resolve_author(event: UnifiedEvent) -> str | None:
+    """Resolve the author to a canonical Entity name.
+
+    AUTO_MERGE returns the canonical name. A REVIEW-band result is queued for
+    a human and the author string is used unchanged for now — creating a
+    provisional Entity rather than guessing, which is the whole point of the
+    review band. No author means no identity to resolve.
+    """
+
+    if not event.author:
+        return None
+
+    resolution = await resolve_entity(
+        event.author, event_concepts=extract_concepts(event)
+    )
+    if resolution.decision is ResolutionDecision.AUTO_MERGE:
+        return resolution.matched_canonical_name or event.author
+    if resolution.decision is ResolutionDecision.REVIEW:
+        await review_queue.enqueue(resolution)
+    return event.author
+
+
+async def _default_write(
+    event: UnifiedEvent, classification: Classification, canonical_entity: str | None
+) -> GraphWriteResult:
+    return await write_event(
+        event, classification=classification, canonical_entity=canonical_entity
+    )
+
+
+async def process_raw_event(
+    raw_event_id: str,
+    *,
+    classify: ClassifierFn | None = None,
+    resolve_author: AuthorResolverFn | None = None,
+    write: GraphWriterFn | None = None,
+) -> ProcessingOutcome:
+    """Classify privacy, resolve identity, classify, write the graph.
+
+    The three injectable stages exist for tests (no Neo4j, no model, no
+    network in the unit suite); production always passes None and gets the
+    real implementations.
+
+    Raises NotFoundError if the raw_events document is missing (must not be
+    silently swallowed, R-41) - the consumer retries, then dead-letters it.
     """
 
     doc = await find_raw_event_by_id(raw_event_id)
@@ -69,8 +133,32 @@ async def process_raw_event(raw_event_id: str) -> ProcessingOutcome:
         logger.info("ingest.excluded_private", external_id=external_id, level=level)
         return ProcessingOutcome.EXCLUDED_PRIVATE
 
+    try:
+        event = UnifiedEvent.model_validate(doc["normalized_event"])
+    except ValidationError as exc:
+        # A document that cannot be reconstructed cannot be written to the
+        # graph. Reported, not silently marked processed: the raw event is
+        # preserved and can be replayed after the shape is fixed.
+        logger.error(
+            "ingest.event_reconstruction_failed",
+            external_id=external_id,
+            error=str(exc),
+        )
+        return ProcessingOutcome.CLASSIFIED
+
+    classification = await (classify or _default_classify)(event)
+    canonical_entity = await (resolve_author or _default_resolve_author)(event)
+    result = await (write or _default_write)(event, classification, canonical_entity)
+
     await update_raw_event_processing_status(
-        external_id, status=ProcessingState.PENDING, privacy_level=level.value
+        external_id, status=ProcessingState.PROCESSED, privacy_level=level.value
     )
-    logger.info("ingest.classified", external_id=external_id, level=level)
-    return ProcessingOutcome.CLASSIFIED
+    logger.info(
+        "ingest.processed",
+        external_id=external_id,
+        level=level,
+        message_type=classification.message_type,
+        method=classification.method,
+        source_created=result.source_created,
+    )
+    return ProcessingOutcome.PROCESSED

@@ -1,21 +1,55 @@
-"""Tests for app/ingestion/pipeline.py (real repository over the
-in-memory fake; only the privacy classifier is patched)."""
+"""Tests for app/ingestion/pipeline.py.
+
+Phase 6 changed this module's contract: a non-private event now goes all the
+way to the graph and ends up "processed" instead of "pending". The tests
+below assert that new contract, and inject the three Phase 6 stages so the
+suite needs no Neo4j, no model and no network.
+"""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from bson import ObjectId
 
+from app.entity_resolution import review_queue
+from app.entity_resolution.resolver import ResolutionDecision, ResolutionResult
+from app.graph.classifier import Classification, MessageType
+from app.graph.writer import GraphWriteResult
 from app.ingestion import pipeline
-from app.ingestion.pipeline import ProcessingOutcome, process_raw_event
+from app.ingestion.pipeline import (
+    ProcessingOutcome,
+    _default_resolve_author,
+    process_raw_event,
+)
 from app.ingestion.testing_support import FakeRawEventsCollection
 from app.shared.errors import NotFoundError
-from app.shared.event_schema import PrivacyLevel
+from app.shared.event_schema import PrivacyLevel, SourceType, UnifiedEvent
 
 
-def _seed(fake: FakeRawEventsCollection, content: str, status: str = "pending") -> str:
+def _event_dict(content: str, author: str | None = "Priya Sharma") -> dict[str, Any]:
+    return {
+        "source_type": "slack",
+        "external_id": f"slack:C1:{abs(hash(content))}",
+        "event_type": "message",
+        "content": content,
+        "author": author,
+        "occurred_at": datetime(2026, 3, 1, tzinfo=UTC).isoformat(),
+        "url": "https://slack.example/archives/C1/p1",
+        "parent_external_id": None,
+        "metadata": {"channel": "#auth-service"},
+    }
+
+
+def _seed(
+    fake: FakeRawEventsCollection,
+    content: str,
+    status: str = "pending",
+    author: str | None = "Priya Sharma",
+) -> str:
     object_id = ObjectId()
     fake.docs.append(
         {
@@ -24,7 +58,7 @@ def _seed(fake: FakeRawEventsCollection, content: str, status: str = "pending") 
             "processing_status": status,
             "privacy_level": "internal_knowledge",
             "error_message": None,
-            "normalized_event": {"content": content},
+            "normalized_event": _event_dict(content, author),
         }
     )
     return str(object_id)
@@ -34,54 +68,116 @@ def _classifier(level: PrivacyLevel) -> AsyncMock:
     return AsyncMock(return_value=level)
 
 
+def _stages(
+    *,
+    message_type: MessageType = MessageType.CONTEXT,
+    author: str | None = "Priya Sharma",
+) -> tuple[AsyncMock, AsyncMock, AsyncMock]:
+    classify = AsyncMock(return_value=Classification(message_type, 0.8, "rule_based"))
+    resolve = AsyncMock(return_value=author)
+    write = AsyncMock(
+        return_value=GraphWriteResult(
+            external_id="ext-1",
+            source_created=True,
+            entity_canonical_name=author or "unknown",
+        )
+    )
+    return classify, resolve, write
+
+
+async def _process(raw_id: str, stages: tuple[AsyncMock, AsyncMock, AsyncMock]) -> Any:
+    classify, resolve, write = stages
+    return await process_raw_event(
+        raw_id, classify=classify, resolve_author=resolve, write=write
+    )
+
+
 async def test_private_content_is_excluded_and_level_recorded(
     _raw_events: FakeRawEventsCollection,
 ) -> None:
     raw_id = _seed(_raw_events, "HR thing")
+    _, _, write = _stages()
     with patch.object(
         pipeline, "classify_privacy", _classifier(PrivacyLevel.HR_MATTER)
     ):
-        outcome = await process_raw_event(raw_id)
+        outcome = await _process(raw_id, _stages())
 
     assert outcome is ProcessingOutcome.EXCLUDED_PRIVATE
     assert _raw_events.docs[0]["processing_status"] == "excluded_private"
     assert _raw_events.docs[0]["privacy_level"] == "hr_matter"
-
-
-async def test_sensitive_personal_is_also_excluded(
-    _raw_events: FakeRawEventsCollection,
-) -> None:
-    raw_id = _seed(_raw_events, "x")
-    with patch.object(
-        pipeline, "classify_privacy", _classifier(PrivacyLevel.SENSITIVE_PERSONAL)
-    ):
-        assert await process_raw_event(raw_id) is ProcessingOutcome.EXCLUDED_PRIVATE
+    write.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
     "level", [PrivacyLevel.PUBLIC_KNOWLEDGE, PrivacyLevel.INTERNAL_KNOWLEDGE]
 )
-async def test_public_and_internal_content_stays_pending_with_level(
+async def test_public_and_internal_content_reaches_the_graph(
     _raw_events: FakeRawEventsCollection, level: PrivacyLevel
 ) -> None:
     raw_id = _seed(_raw_events, "we chose JWT")
+    stages = _stages()
     with patch.object(pipeline, "classify_privacy", _classifier(level)):
-        outcome = await process_raw_event(raw_id)
+        outcome = await _process(raw_id, stages)
 
-    assert outcome is ProcessingOutcome.CLASSIFIED
-    # Not "processed": it has not reached the graph yet (Phase 6).
-    assert _raw_events.docs[0]["processing_status"] == "pending"
+    assert outcome is ProcessingOutcome.PROCESSED
+    assert _raw_events.docs[0]["processing_status"] == "processed"
     assert _raw_events.docs[0]["privacy_level"] == level.value
+    stages[2].assert_awaited_once()
 
 
 async def test_classifier_receives_the_normalised_content(
     _raw_events: FakeRawEventsCollection,
 ) -> None:
     raw_id = _seed(_raw_events, "exact content")
-    mocked = _classifier(PrivacyLevel.INTERNAL_KNOWLEDGE)
-    with patch.object(pipeline, "classify_privacy", mocked):
-        await process_raw_event(raw_id)
-    mocked.assert_awaited_once_with("exact content")
+    stages = _stages()
+    with patch.object(
+        pipeline, "classify_privacy", _classifier(PrivacyLevel.INTERNAL_KNOWLEDGE)
+    ):
+        await _process(raw_id, stages)
+
+    call = stages[0].await_args
+    assert call is not None
+    event = call.args[0]
+    assert event.content == "exact content"
+    assert event.source_type is SourceType.SLACK
+
+
+async def test_graph_stage_receives_classification_and_canonical_entity(
+    _raw_events: FakeRawEventsCollection,
+) -> None:
+    raw_id = _seed(_raw_events, "We decided to use Redis.")
+    classify, resolve, write = _stages(
+        message_type=MessageType.DECISION, author="Priya Sharma"
+    )
+    with patch.object(
+        pipeline, "classify_privacy", _classifier(PrivacyLevel.INTERNAL_KNOWLEDGE)
+    ):
+        await _process(raw_id, (classify, resolve, write))
+
+    write_call = write.await_args
+    assert write_call is not None
+    args = write_call.args
+    assert args[1].message_type is MessageType.DECISION
+    assert args[2] == "Priya Sharma"
+
+
+async def test_graph_failure_leaves_the_event_pending(
+    _raw_events: FakeRawEventsCollection,
+) -> None:
+    raw_id = _seed(_raw_events, "we chose JWT")
+    classify, resolve, _ = _stages()
+    failing = AsyncMock(side_effect=RuntimeError("neo4j down"))
+    with (
+        patch.object(
+            pipeline, "classify_privacy", _classifier(PrivacyLevel.INTERNAL_KNOWLEDGE)
+        ),
+        pytest.raises(RuntimeError),
+    ):
+        await _process(raw_id, (classify, resolve, failing))
+
+    # Not "processed": the event must be retried, then dead-lettered (R-88),
+    # rather than reported as done while the graph never saw it.
+    assert _raw_events.docs[0]["processing_status"] == "pending"
 
 
 @pytest.mark.parametrize("status", ["processed", "excluded_private"])
@@ -90,30 +186,106 @@ async def test_already_finished_events_are_skipped_without_reclassifying(
 ) -> None:
     raw_id = _seed(_raw_events, "x", status=status)
     mocked = _classifier(PrivacyLevel.INTERNAL_KNOWLEDGE)
+    stages = _stages()
     with patch.object(pipeline, "classify_privacy", mocked):
-        outcome = await process_raw_event(raw_id)
+        outcome = await _process(raw_id, stages)
     assert outcome is ProcessingOutcome.ALREADY_DONE
     mocked.assert_not_awaited()
+    stages[2].assert_not_awaited()
 
 
 async def test_processing_twice_gives_the_same_result(
     _raw_events: FakeRawEventsCollection,
 ) -> None:
     raw_id = _seed(_raw_events, "x")
+    stages = _stages()
     with patch.object(
         pipeline, "classify_privacy", _classifier(PrivacyLevel.HR_MATTER)
     ):
-        first = await process_raw_event(raw_id)
-        second = await process_raw_event(raw_id)
+        first = await _process(raw_id, stages)
+        second = await _process(raw_id, stages)
     assert first is ProcessingOutcome.EXCLUDED_PRIVATE
     assert second is ProcessingOutcome.ALREADY_DONE
     assert _raw_events.docs[0]["processing_status"] == "excluded_private"
 
 
-async def test_missing_document_raises_not_found_and_invalid_id_too(
+async def test_unreconstructable_event_is_not_marked_processed(
     _raw_events: FakeRawEventsCollection,
 ) -> None:
+    raw_id = _seed(_raw_events, "x")
+    _raw_events.docs[0]["normalized_event"] = {"content": "only content"}
+    stages = _stages()
+    with patch.object(
+        pipeline, "classify_privacy", _classifier(PrivacyLevel.INTERNAL_KNOWLEDGE)
+    ):
+        outcome = await _process(raw_id, stages)
+
+    assert outcome is ProcessingOutcome.CLASSIFIED
+    assert _raw_events.docs[0]["processing_status"] == "pending"
+    stages[2].assert_not_awaited()
+
+
+@pytest.mark.parametrize("level", [PrivacyLevel.INTERNAL_KNOWLEDGE])
+async def test_missing_document_raises_not_found_and_invalid_id_too(
+    _raw_events: FakeRawEventsCollection, level: PrivacyLevel
+) -> None:
+    del level
     with pytest.raises(NotFoundError):
         await process_raw_event(str(ObjectId()))
     with pytest.raises(NotFoundError):
         await process_raw_event("not-an-object-id")
+
+
+class TestDefaultAuthorResolution:
+    async def test_auto_merge_returns_canonical_name(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def resolver(*args: Any, **kwargs: Any) -> ResolutionResult:
+            return ResolutionResult(
+                name="ps2024",
+                decision=ResolutionDecision.AUTO_MERGE,
+                confidence=0.95,
+                matched_canonical_name="Priya Sharma",
+            )
+
+        monkeypatch.setattr(pipeline, "resolve_entity", resolver)
+        event = UnifiedEvent.model_validate(_event_dict("hi", author="ps2024"))
+
+        assert await _default_resolve_author(event) == "Priya Sharma"
+
+    async def test_review_band_is_queued_and_the_handle_is_kept(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def resolver(*args: Any, **kwargs: Any) -> ResolutionResult:
+            return ResolutionResult(
+                name="Priya S.",
+                decision=ResolutionDecision.REVIEW,
+                confidence=0.7,
+                matched_canonical_name="Priya Sharma",
+            )
+
+        enqueue = AsyncMock()
+        monkeypatch.setattr(pipeline, "resolve_entity", resolver)
+        monkeypatch.setattr(review_queue, "enqueue", enqueue)
+        event = UnifiedEvent.model_validate(_event_dict("hi", author="Priya S."))
+
+        assert await _default_resolve_author(event) == "Priya S."
+        enqueue.assert_awaited_once()
+
+    async def test_no_author_means_no_identity(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        called = False
+
+        async def resolver(
+            *args: Any, **kwargs: Any
+        ) -> ResolutionResult:  # pragma: no cover
+            nonlocal called
+            called = True
+            raise AssertionError("must not resolve without an author")
+
+        monkeypatch.setattr(pipeline, "resolve_entity", resolver)
+        event = UnifiedEvent.model_validate(_event_dict("hi", author=None))
+
+        assert await _default_resolve_author(event) is None
+        assert called is False

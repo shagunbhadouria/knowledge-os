@@ -1,3 +1,75 @@
+## Phase 6b — Graph writer, classifier, provenance, EXPERTISE_IN, reversals (2026-12-06)
+
+**What exists now**
+- `app/shared/llm_client.py` — NVIDIA Nemotron over httpx2's AsyncClient
+  (no new dependency), injectable client, every failure mapped to
+  `LLMUnavailableError`, R-96 logging by shape not content.
+- `app/graph/classifier.py` — the five types, rule-based FIRST (R-95),
+  then the LLM, then a logged fallback for no-key/timeout/malformed/unknown
+  label. JSON contract parsed strictly.
+- `app/graph/write_repository.py` — the Cypher: idempotent MERGEs, atomic
+  expertise `+=`, compare-and-set supersession, `nodes_valid_at`.
+- `app/graph/writer.py` — one event → Entity, Source, Concept(s),
+  MENTIONED_IN, AUTHORED, EXPERTISE_IN, Decision (with provenance), Question,
+  and `valid_until` + SUPERSEDES on reversal.
+- `app/ingestion/pipeline.py` — now runs privacy → resolution →
+  classification → graph write, and marks the event `processed` only after
+  the graph accepted it.
+
+**Decisions (registered; veto any of these)**
+1. **Where concepts come from** (Blueprint silent): `metadata["concepts"]`
+   when supplied, else the one structured topical field each source has —
+   GitHub `repo`, Slack `channel`, file `file_name`. No NER and no keyword
+   guessing in Phase 6; the fallback is coarse, deterministic and visible.
+   Phase 7 can improve it without reverse-engineering this choice.
+2. **Concept resolution** (Blueprint silent): exact case-insensitive match
+   on `name` or `aliases` only. Fuzzy concept merging without the entity
+   pipeline's confidence machinery would silently collapse "auth" into
+   "authentication" and corrupt retrieval with no review step. A new
+   surface form is stored as an alias instead.
+3. **Reversal mechanism** (Blueprint silent): a new DECISION supersedes an
+   existing active Decision only when it contains an explicit reversal
+   phrase AND an active decision exists on the same concept; only the newest
+   is closed. Silence is not a reversal — that is what contradiction
+   detection (6c) is for. `valid_until` on the old node, `status =
+   'superseded'`, `reversed_at`, `superseded_by`, and a SUPERSEDES edge.
+4. **EXPERTISE_IN weights**: DECISION 1.0, SOLUTION 0.8, CONTEXT 0.4,
+   QUESTION 0.2, NOISE 0.0, capped at 100. Incremented atomically on every
+   contribution, which is also why NOISE writes a Source but earns nothing.
+5. **"Only one graph-writing consumer under gunicorn"**: not needed and not
+   implemented. Every write is idempotent (MERGE on Source.external_id /
+   Concept.name / Entity.canonical_name) or atomic (expertise `+=` under a
+   write lock), and the writer holds no in-process state, so N workers
+   converge instead of duplicating. Supersession is a compare-and-set
+   (`WHERE valid_until IS NULL`), so two workers cannot both close the same
+   decision. No leader election, no single-writer process, no lock service.
+6. **LLM disagreement**: if the model says NOISE but the rules matched an
+   explicit decision marker, the DECISION is kept (and the disagreement
+   logged). Dropping an explicit decision is invisible data loss; keeping it
+   is a visible false positive. `method="llm"` still records who answered.
+7. **Decision provenance** stored on the node: statement, decided_at,
+   decided_by, source_url, status, valid_from/valid_until, plus the
+   classifier's method/model/confidence on the DECIDED edge and the CAUSED
+   evidence string.
+8. **Source count** increments once per Source (only when MENTIONED_IN is
+   created), not once per mention, so a redelivered event cannot inflate it.
+9. **A Question node is created immediately** with answered=false rather
+   than waiting 24h for thread-answer linking, which does not exist until
+   Phase 9's ANSWERS relationship. Stated, not silently assumed.
+
+**What is NOT verifiable in this environment**
+- Classifier accuracy against real Nemotron: **NOT VERIFIED**. No key
+  exists. Every CI test runs the no-key rule-based path; the LLM path is
+  tested against a mocked httpx2 transport only.
+- LLM latency, and the 45s complex-query target it feeds: **NOT
+  MEASURED**. Nothing in Phase 6 makes a real model call.
+
+**Mutation-checked (all reverted afterwards, each produced a failure):**
+DECISION expertise weight 1.0→0.4, reversal detection disabled, noise gate
+removed.
+
+---
+
 ## Phase 6a — Entity resolution: three stages, resolver, review queue, merge undo (2026-12-06)
 
 **What exists now**
