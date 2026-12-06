@@ -91,7 +91,7 @@ async def conflicting_choice_sources(
     driver = driver or get_driver()
     async with driver.session() as session:
         result = await session.run(
-            "MATCH (s:Source)-[:MENTIONED_IN]->(:Concept {name: $concept_name}) "
+            "MATCH (:Concept {name: $concept_name})-[:MENTIONED_IN]->(s:Source) "
             "WHERE s.external_id <> $exclude_external_id "
             "  AND s.asserted_choice IS NOT NULL "
             "  AND toLower(s.asserted_choice) <> toLower($choice) "
@@ -134,7 +134,7 @@ async def conflicting_owner_sources(
     driver = driver or get_driver()
     async with driver.session() as session:
         result = await session.run(
-            "MATCH (s:Source)-[:MENTIONED_IN]->(:Concept {name: $concept_name}) "
+            "MATCH (:Concept {name: $concept_name})-[:MENTIONED_IN]->(s:Source) "
             "WHERE s.external_id <> $exclude_external_id "
             "  AND s.asserted_owner IS NOT NULL "
             "  AND toLower(s.asserted_owner) <> toLower($owner) "
