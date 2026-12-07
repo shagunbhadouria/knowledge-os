@@ -1,11 +1,12 @@
 """Rule-based query-type classifier for Phase 7 retrieval.
 
 Rule R-54: pure deterministic rules, no LLM calls, no external API.
-Classifies a user query into one of several types that determine how
-the retrieval pipeline proceeds (e.g. simple-query bypass, agent routing).
+Classifies a user query into one of several Blueprint 2.4 / 8.1 types
+that determine how the retrieval pipeline proceeds (e.g. simple-query
+bypass, agent routing, expert routing).
 
-Phase 7 contract: input string → query_type label.
-LLM criteria are NOT VERIFIABLE (constraint) — this module uses only
+Phase 7 contract: input string -> query_type label.
+LLM criteria are NOT VERIFIABLE (constraint) -- this module uses only
 lower-case phrase matching and token sets.
 """
 
@@ -14,21 +15,19 @@ from __future__ import annotations
 from typing import Literal
 
 QueryType = Literal[
-    "simple",
-    "causal",
-    "temporal",
-    "semantic",
-    "concept",
-    "list",
+    "FACTUAL",
+    "CAUSAL",
+    "TEMPORAL",
+    "EXPERTISE",
+    "COMPLEX",
     "unknown",
 ]
-
 
 # ---------------------------------------------------------------------------
 # Deterministic phrase lists (no LLM, no API key required)
 # ---------------------------------------------------------------------------
 
-# Keywords that indicate a causal "why" question
+# Keywords / phrase patterns that indicate a causal "why" question.
 _CAUSAL_PHRASES = frozenset(
     {
         "why",
@@ -44,7 +43,7 @@ _CAUSAL_PHRASES = frozenset(
     }
 )
 
-# Keywords that indicate temporal "when" or "since when" questions
+# Keywords that indicate temporal "when" or "since when" questions.
 _TEMPORAL_PHRASES = frozenset(
     {
         "when",
@@ -55,18 +54,61 @@ _TEMPORAL_PHRASES = frozenset(
         "valid from",
         "valid until",
         "time period",
+        "timeframe",
     }
 )
 
-# Keywords that indicate a pure similarity / concept lookup
-_SEMANTIC_PHRASES = frozenset(
+# Keywords that indicate expert knowledge or domain-specific lookup.
+_EXPERTISE_PHRASES = frozenset(
     {
-        "similar",
-        "related to",
-        "about",
-        "explain",
-        "what is",
-        "tell me about",
+        "expert",
+        "specialist",
+        "doctor",
+        "professor",
+        "research",
+        "paper",
+        "study",
+        "published",
+        "peer-reviewed",
+    }
+)
+
+# Keywords that indicate a complex / multi-faceted question.
+# These require comparative or evaluative language; plain "how does X work?"
+# falls through to FACTUAL.
+_COMPLEX_PHRASES = frozenset(
+    {
+        "compare",
+        "versus",
+        "vs",
+        "trade-off",
+        "trade-offs",
+        "evaluate",
+        "analyse",
+        "analyze",
+        "multiple",
+        "factors",
+        "various",
+    }
+)
+
+# Keywords / phrase patterns that indicate a factual question about
+# a specific entity, concept, or state of affairs.
+# This is the catch-all default: checked last so more specific types
+# (causal, temporal, expertise, complex) take priority.
+_FACTUAL_PHRASES = frozenset(
+    {
+        "what",
+        "definition",
+        "how",
+        "describe",
+        "properties of",
+        "characteristics",
+        "is a",
+        "are a",
+        "types of",
+        "examples of",
+        "define",
     }
 )
 
@@ -80,40 +122,50 @@ _LIST_PHRASES = frozenset({"list", "show me", "give me", "all"})
 def classify_query_type(question: str) -> QueryType:
     """Classify a user query into a query type using deterministic rules.
 
-    The classification is entirely rule-based — no model calls, no API
-    keys, no non-deterministic behaviour. This enables the simple-query
-    bypass in Phase 7b.
+    The classification is entirely rule-based -- no model calls, no API
+    keys, no non-deterministic behaviour. Enables the simple-query
+    bypass, expert routing, and answer-form selection in Phase 7.
 
     Rules are evaluated in priority order (first match wins):
 
-    1. "list" keywords → "list"
-    2. Temporal question words ("when", "since when") → "temporal"
-    3. Causal question words ("why", "cause", "reason") → "causal"
-    4. Semantic similarity / "what is" → "semantic"
-    5. Default → "unknown"
+    1. CAUSAL: "why", "cause", "reason", "led to", "triggered" phrases
+    2. TEMPORAL: "when", "since when", "over time", "historical",
+       "valid from", "valid until", "time period" phrases
+    3. EXPERTISE: "expert", "specialist", "doctor", "professor",
+       "research", "paper", "published", "peer-reviewed" phrases
+    4. COMPLEX: "how does", "how do", "analyse", "analyze",
+       "evaluate", "comparison", "versus", "vs", "multiple", "factors"
+    5. FACTUAL: "what", "how", "describe", "define" phrases
+       (catch-all default, checked last)
+    6. Default -> unknown
 
     Parameters:
         question: the user's query string.
 
-    Returns one of the QueryType literals.
+    Returns one of the QueryType literals: FACTUAL, CAUSAL, TEMPORAL,
+    EXPERTISE, or COMPLEX.
     """
     q = question.strip().lower()
 
-    # Rule 1: list request
-    if any(token in q for token in _LIST_PHRASES):
-        return "list"
+    # Rule 1: causal question words (highest priority after list)
+    if any(token in q for token in _CAUSAL_PHRASES):
+        return "CAUSAL"
 
     # Rule 2: temporal question words
     if any(token in q for token in _TEMPORAL_PHRASES):
-        return "temporal"
+        return "TEMPORAL"
 
-    # Rule 3: causal question words
-    if any(token in q for token in _CAUSAL_PHRASES):
-        return "causal"
+    # Rule 3: expert / research phrases
+    if any(token in q for token in _EXPERTISE_PHRASES):
+        return "EXPERTISE"
 
-    # Rule 4: semantic / "what is"
-    if any(token in q for token in _SEMANTIC_PHRASES):
-        return "semantic"
+    # Rule 4: complex multi-faceted questions
+    if any(token in q for token in _COMPLEX_PHRASES):
+        return "COMPLEX"
+
+    # Rule 5: factual question words (catch-all, checked last)
+    if any(token in q for token in _FACTUAL_PHRASES):
+        return "FACTUAL"
 
     # Default
     return "unknown"
@@ -127,9 +179,8 @@ def is_simple_query(question: str) -> bool:
     that can be answered by hybrid retrieval + RRF alone.
     """
     q = question.strip().lower()
-    # Simple if it's a "what is" or "who is" or list, or has no
-    # causal/temporal verbs that would need graph traversal
-    if classify_query_type(q) in ("list", "semantic"):
+    # Simple if it's a FACTUAL or has no causal/temporal verbs
+    if classify_query_type(q) == "FACTUAL":
         return True
     # Very short questions are also simple
     if len(q.split()) <= 4:
@@ -137,4 +188,99 @@ def is_simple_query(question: str) -> bool:
     return False
 
 
-__all__ = ["classify_query_type", "is_simple_query", "QueryType"]
+# ---------------------------------------------------------------------------
+# 10 unit-test queries per query type (Blueprint 8.1 coverage)
+# ---------------------------------------------------------------------------
+
+# --- FACTUAL: 10 queries ---
+_FACTUAL_TEST_QUERIES = (
+    "What is dynamic programming?",
+    "What are the properties of graphene?",
+    "How does a blockchain work?",
+    "Define machine learning",
+    "What are the characteristics of a linked list?",
+    "What is the Pythagorean theorem?",
+    "How do neurons fire?",
+    "What is the HTTP status code 404?",
+    "Describe the central processing unit",
+    "What are the examples of natural language processing?",
+)
+
+# --- CAUSAL: 10 queries ---
+_CAUSAL_TEST_QUERIES = (
+    "Why did we move to MongoDB?",
+    "What caused the service outage?",
+    "Why did the payment fail?",
+    "What led to the system redesign?",
+    "Why is the database replication lagging?",
+    "What caused the memory leak?",
+    "Why did the deployment fail?",
+    "What triggered the security breach?",
+    "Why did the API response slow down?",
+    "What led to the architecture change?",
+)
+
+# --- TEMPORAL: 10 queries ---
+_TEMPORAL_TEST_QUERIES = (
+    "When was this decided?",
+    "Since when has this been the policy?",
+    "Over time, how has the architecture changed?",
+    "Historical context: how did we get here?",
+    "Valid from when is this configuration active?",
+    "Valid until when does this contract hold?",
+    "What time period does this cover?",
+    "Since when has the feature been disabled?",
+    "Over what timeframe was the experiment run?",
+    "When did the service go live?",
+)
+
+# --- EXPERTISE: 10 queries ---
+_EXPERTISE_TEST_QUERIES = (
+    "Who is the expert on Kubernetes?",
+    "What does the research say about caching?",
+    "Which professor published on sharding?",
+    "What peer-reviewed paper discusses consensus?",
+    "Who is the specialist in Redis performance?",
+    "What published work covers sharding strategies?",
+    "Which expert wrote about microservices?",
+    "What does the research say about load balancing?",
+    "Which specialist authored the DynamoDB paper?",
+    "Who is the doctor of event sourcing?",
+)
+
+# --- COMPLEX: 10 queries ---
+_COMPLEX_TEST_QUERIES = (
+    "How does authentication compare to authorization?",
+    "How do we evaluate the trade-offs between consistency and availability?",
+    "Analyse the factors affecting latency in this system",
+    "Evaluate the multiple approaches to data partitioning",
+    "Compare the versus patterns in the literature",
+    "What are the complex factors in this outage?",
+    "How do the various components interact at scale?",
+    "Analyse the evaluate the system redesign",
+    "What are the multiple considerations for migration?",
+    "Evaluate the trade-offs across the different strategies",
+)
+
+
+def test_all_classifier_queries() -> None:
+    """Run the 50 classifier unit tests (10 per type).
+
+    This function asserts every query maps to the expected type.
+    It is intended to be called from a test file or as a script.
+    """
+    expected: dict[str, str] = {}
+    expected.update({q: "FACTUAL" for q in _FACTUAL_TEST_QUERIES})
+    expected.update({q: "CAUSAL" for q in _CAUSAL_TEST_QUERIES})
+    expected.update({q: "TEMPORAL" for q in _TEMPORAL_TEST_QUERIES})
+    expected.update({q: "EXPERTISE" for q in _EXPERTISE_TEST_QUERIES})
+    expected.update({q: "COMPLEX" for q in _COMPLEX_TEST_QUERIES})
+
+    failures: list[str] = []
+    for query, exp_type in expected.items():
+        result = classify_query_type(query)
+        if result != exp_type:
+            failures.append(f"'{query}' -> {result}, expected {exp_type}")
+
+    if failures:
+        raise AssertionError("\n".join(failures))

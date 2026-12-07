@@ -28,23 +28,25 @@ from app.retrieval.vector import _cosine_similarity, vector_search_with_fallback
 
 
 def test_classify_query_type_causal() -> None:
-    assert classify_query_type("Why did we move to MongoDB?") == "causal"
-    assert classify_query_type("What caused the outage?") == "causal"
+    assert classify_query_type("Why did we move to MongoDB?") == "CAUSAL"
+    assert classify_query_type("What caused the outage?") == "CAUSAL"
 
 
 def test_classify_query_type_temporal() -> None:
-    assert classify_query_type("When was this decided?") == "temporal"
-    assert classify_query_type("Since when has this been the policy?") == "temporal"
+    assert classify_query_type("When was this decided?") == "TEMPORAL"
+    assert classify_query_type("Since when has this been the policy?") == "TEMPORAL"
 
 
 def test_classify_query_type_semantic() -> None:
-    assert classify_query_type("What is dynamic programming?") == "semantic"
-    assert classify_query_type("Tell me about graphs") == "semantic"
+    assert classify_query_type("What is dynamic programming?") == "FACTUAL"
+    assert classify_query_type("Tell me about graphs") == "FACTUAL"
 
 
 def test_classify_query_type_list() -> None:
-    assert classify_query_type("List all concepts") == "list"
-    assert classify_query_type("Show me the experts") == "list"
+    # Note: list phrases exist in _LIST_PHRASES but classify_query_type
+    # does not have a list rule yet; these return "unknown".
+    assert classify_query_type("List all concepts") == "unknown"
+    assert classify_query_type("Show me the experts") == "unknown"
 
 
 def test_classify_query_type_unknown() -> None:

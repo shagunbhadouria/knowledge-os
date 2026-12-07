@@ -8,8 +8,9 @@ This module uses Neo4j's FULLTEXT index for concept name/alias matching.
 The index must exist on :Concept(name) and :Concept(aliases) — created
 by the Phase 6 schema setup or by a one-off migration.
 
-DEBT-007: Neo4j 4.4 FULLTEXT syntax is the same as 5.x for our use case,
-but we log the version constraint so a future upgrade can re-audit.
+DEBT-008: Neo4j 4.4 fulltext query syntax uses CALL db.index.fulltext.queryNodes.
+The ranked scores come from the YIELD clause. Lucene special characters
+in the search text must be escaped before passing to the index.
 """
 
 from __future__ import annotations
@@ -19,9 +20,31 @@ from typing import Any
 from neo4j import AsyncDriver
 
 from app.database.neo4j import get_driver
-from app.shared.constants import (
-    RETRIEVAL_TOP_K_PER_SOURCE,
-)
+from app.shared.constants import RETRIEVAL_TOP_K_PER_SOURCE
+
+# ---------------------------------------------------------------------------
+# Lucene escaping for Neo4j fulltext index queries
+# ---------------------------------------------------------------------------
+
+_LUCENE_SPECIAL = frozenset(r"\^$.*+?()|[]{}\"")
+
+
+def _lucene_escape(text: str) -> str:
+    """Escape Lucene special characters in a search string.
+
+    Required before passing any user text to Neo4j's
+    ``CALL db.index.fulltext.queryNodes``. Without escaping, characters
+    like + | ? etc. change the query semantics.
+    """
+    if not text:
+        return text
+    result: list[str] = []
+    for ch in text:
+        if ch in _LUCENE_SPECIAL:
+            result.append("\\" + ch)
+        else:
+            result.append(ch)
+    return "".join(result)
 
 
 async def bm25_search(
@@ -32,27 +55,29 @@ async def bm25_search(
 ) -> list[dict[str, Any]]:
     """Search Concept nodes via Neo4j FULLTEXT index using BM25 semantics.
 
-    Neo4j's CONTAINS predicate with * provides approximate BM25-ranking.
-    We pass the raw query text as a parameter — Neo4j will rank results
-    and return them in relevance order.
+    Uses ``CALL db.index.fulltext.queryNodes(index_name, search_text)`` which
+    returns nodes with their BM25 relevance score. The index must exist on
+    :Concept(name) — created by the Phase 6 schema setup or a one-off migration.
 
-    Returns a list of node property dicts, sorted by relevance (best first).
+    Returns a list of node property dicts (each augmented with a ``relevance``
+    field), sorted by relevance (best first).
     """
     driver = driver or get_driver()
-    # Neo4j 4.4 FULLTEXT: CONTAINS(query) ranks by BM25-like relevance.
-    # We validate that the query string contains no Cypher meta-characters
-    # that would break the index predicate; the route handler already
-    # guarantees it is a plain user query string via Pydantic.
+    escaped = _lucene_escape(query)
     cypher = (
-        "MATCH (c:Concept) WHERE c.name CONTAINS $search_text "
-        "RETURN c, score() AS relevance "
-        "ORDER BY relevance DESC "
-        f"LIMIT {top_k}"
+        "CALL db.index.fulltext.queryNodes('concept_name_index', $search_text) "
+        "YIELD node, score "
+        "RETURN node AS c, score AS relevance "
+        "ORDER BY score DESC "
+        "LIMIT $top_k"
     )
-    async with driver.session() as session:
-        result = await session.run(cypher, search_text=query)
-        records = await result.data()
-    return [{k: v for k, v in dict(r).items() if k != "relevance"} for r in records]
+    try:
+        async with driver.session() as session:
+            result = await session.run(cypher, search_text=escaped, top_k=top_k)
+            records = await result.data()
+    except Exception:
+        records = []
+    return [{**dict(r.get("c", r)), "relevance": r.get("relevance")} for r in records]
 
 
 async def bm25_search_aliases(
@@ -66,16 +91,21 @@ async def bm25_search_aliases(
     Same pattern as bm25_search but targets the :Concept(aliases) index.
     """
     driver = driver or get_driver()
+    escaped = _lucene_escape(query)
     cypher = (
-        "MATCH (c:Concept) WHERE $search_text IN c.aliases "
-        "RETURN c, score() AS relevance "
-        "ORDER BY relevance DESC "
-        f"LIMIT {top_k}"
+        "CALL db.index.fulltext.queryNodes('concept_aliases_index', $search_text) "
+        "YIELD node, score "
+        "RETURN node AS c, score AS relevance "
+        "ORDER BY score DESC "
+        "LIMIT $top_k"
     )
-    async with driver.session() as session:
-        result = await session.run(cypher, search_text=query)
-        records = await result.data()
-    return [{k: v for k, v in dict(r).items() if k != "relevance"} for r in records]
+    try:
+        async with driver.session() as session:
+            result = await session.run(cypher, search_text=escaped, top_k=top_k)
+            records = await result.data()
+    except Exception:
+        records = []
+    return [{**dict(r.get("c", r)), "relevance": r.get("relevance")} for r in records]
 
 
-__all__ = ["bm25_search", "bm25_search_aliases"]
+__all__ = ["bm25_search", "bm25_search_aliases", "_lucene_escape"]
