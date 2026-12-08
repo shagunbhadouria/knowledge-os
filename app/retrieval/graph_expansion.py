@@ -1,6 +1,6 @@
 """Neo4j graph expansion from top retrieval results.
 
-Rule R-54: parameterised Cypher only. No elementId() (Neo4j 4.4 compat).
+Rule R-54: parameterised Cypher only. Node identity is uid (Neo4j 4.4 compat).
 This module expands a set of seed concept names by traversing 1-2 hops
 through the knowledge graph, collecting connected concepts and relationships.
 
@@ -33,7 +33,7 @@ async def expand_graph(
         hops: number of graph hops to traverse (1 or 2).
         max_results: cap on returned connected nodes.
 
-    Neo4j 4.4 compat: uses standard MATCH traversal; no elementId().
+    Neo4j 4.4 compat: uses standard MATCH traversal; node identity is uid.
     """
     if not seed_concept_names:
         return []

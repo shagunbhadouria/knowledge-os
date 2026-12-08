@@ -20,7 +20,6 @@ QueryType = Literal[
     "TEMPORAL",
     "EXPERTISE",
     "COMPLEX",
-    "unknown",
 ]
 
 # ---------------------------------------------------------------------------
@@ -137,7 +136,7 @@ def classify_query_type(question: str) -> QueryType:
        "evaluate", "comparison", "versus", "vs", "multiple", "factors"
     5. FACTUAL: "what", "how", "describe", "define" phrases
        (catch-all default, checked last)
-    6. Default -> unknown
+    6. Default -> FACTUAL (catch-all)
 
     Parameters:
         question: the user's query string.
@@ -167,8 +166,8 @@ def classify_query_type(question: str) -> QueryType:
     if any(token in q for token in _FACTUAL_PHRASES):
         return "FACTUAL"
 
-    # Default
-    return "unknown"
+    # Default: FACTUAL catch-all (no unknown return)
+    return "FACTUAL"
 
 
 def is_simple_query(question: str) -> bool:

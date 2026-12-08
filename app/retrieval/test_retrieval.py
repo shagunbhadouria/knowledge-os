@@ -43,14 +43,14 @@ def test_classify_query_type_semantic() -> None:
 
 
 def test_classify_query_type_list() -> None:
-    # Note: list phrases exist in _LIST_PHRASES but classify_query_type
-    # does not have a list rule yet; these return "unknown".
-    assert classify_query_type("List all concepts") == "unknown"
-    assert classify_query_type("Show me the experts") == "unknown"
+    # List phrases have no dedicated rule; queries fall through to the
+    # FACTUAL default (the "unknown" return has been removed).
+    assert classify_query_type("List all concepts") == "FACTUAL"
+    assert classify_query_type("Show me the experts") == "EXPERTISE"
 
 
 def test_classify_query_type_unknown() -> None:
-    assert classify_query_type("hello world") == "unknown"
+    assert classify_query_type("hello world") == "FACTUAL"
 
 
 def test_is_simple_query() -> None:

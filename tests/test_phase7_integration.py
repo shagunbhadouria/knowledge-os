@@ -24,7 +24,6 @@ from app.retrieval.temporal_filter import filter_temporal, temporal_score_adjust
 
 
 @pytest.mark.integration
-@pytest.mark.needs_neo4j
 async def test_bm25_search_real():
     """BM25 search via Neo4j fulltext index against real data."""
     results = await bm25_search("dynamic programming", top_k=5)
@@ -32,7 +31,6 @@ async def test_bm25_search_real():
 
 
 @pytest.mark.integration
-@pytest.mark.needs_neo4j
 async def test_bm25_search_aliases_real():
     """BM25 search on aliases index."""
     results = await bm25_search_aliases("graph", top_k=5)
@@ -45,7 +43,6 @@ async def test_bm25_search_aliases_real():
 
 
 @pytest.mark.integration
-@pytest.mark.needs_neo4j
 async def test_expand_graph_real():
     """1-2 hop graph expansion from seed concepts."""
     results = await expand_graph(["concept_name"], hops=2, max_results=50)
@@ -186,7 +183,7 @@ async def test_retrieve_and_fuse_unit():
         apply_temporal=False,
         now=datetime.now(UTC),
     )
-    assert result["query_type"] in ("FACTUAL", "semantic", "unknown")
+    assert result["query_type"] == "FACTUAL"
     assert isinstance(result["fused_results"], list)
     assert isinstance(result["simple_query"], bool)
 
