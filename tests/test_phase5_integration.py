@@ -154,9 +154,9 @@ async def test_github_push_reaches_raw_events_within_5_seconds_and_is_classified
             eid="github:commit:acme/payments:abc123",
         )
         record = await result.single()
-        assert record is not None, (
-            "Source node must exist in Neo4j after Phase 6 graph write"
-        )
+        assert (
+            record is not None
+        ), "Source node must exist in Neo4j after Phase 6 graph write"
 
     doc = await find_raw_event_by_external_id("github:commit:acme/payments:abc123")
     assert doc is not None
@@ -264,9 +264,9 @@ async def test_file_upload_end_to_end_with_real_jwt_and_status() -> None:
             eid=f"file:{file_id}:0",
         )
         record = await result.single()
-        assert record is not None, (
-            "Source node must exist in Neo4j after Phase 6 graph write"
-        )
+        assert (
+            record is not None
+        ), "Source node must exist in Neo4j after Phase 6 graph write"
     assert await _pending() == 0
 
 
