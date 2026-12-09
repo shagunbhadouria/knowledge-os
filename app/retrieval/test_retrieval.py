@@ -68,6 +68,9 @@ def test_classify_query_type_case_sensitivity() -> None:
 def test_is_simple_query() -> None:
     assert is_simple_query("What is PostgreSQL?") is True
     assert is_simple_query("List all concepts") is True
+    # "Since when?" is TEMPORAL. is_simple_query()'s contract is
+    # FACTUAL-only: causal/temporal/expertise/complex queries always go
+    # through the Phase 8 agent pipeline.
     assert is_simple_query("Since when?") is False
 
 

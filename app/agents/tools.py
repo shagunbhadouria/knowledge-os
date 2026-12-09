@@ -8,14 +8,10 @@ result carries the node ids it touched (Rule R-07: no silent stubs).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from neo4j import AsyncDriver
-
-from app.graph.repository import (
-    DecisionRepository,
-    get_decision_by_id,
-)
 
 # ---------------------------------------------------------------------------
 # Tool I/O types (Rule R-07: honest labels, always)
@@ -70,15 +66,23 @@ def find_causal_chain(
     decision_id: str,
     *,
     driver: AsyncDriver,
+    repository: Any = None,
 ) -> ToolResult:
     """Find the causal chain stemming from a Decision node.
 
     Returns the sequence of CAUSED edges and Concept nodes reachable
     from the given Decision, enabling the CausalInferenceSpecialist
-    to traverse "why" paths.
+    to traverse "why" paths. The decision is read through the injected
+    repository - app/agents issues no Cypher (R-48).
     """
     try:
-        decision = get_decision_by_id(decision_id, driver=driver)
+        if repository is None:
+            return {
+                "success": False,
+                "error": "repository is required to look up a decision",
+                "node_ids": [],
+            }
+        decision = repository.get_decision_by_id(decision_id)
         if not decision:
             return {
                 "success": False,
@@ -114,7 +118,7 @@ def find_causal_chain(
 def get_decision_history(
     *,
     driver: AsyncDriver,
-    repository: DecisionRepository,
+    repository: Any,
 ) -> ToolResult:
     """Retrieve the history of recent Decisions in the knowledge graph.
 
@@ -161,7 +165,7 @@ def get_decision_history(
 def find_expert(
     concept_name: str,
     *,
-    repository: Any,  # EntityRepository or similar
+    repository: Any = None,  # EntityRepository or similar
 ) -> ToolResult:
     """Find the expert / specialist for a given concept.
 
@@ -170,6 +174,12 @@ def find_expert(
     right human or LLM expert.
     """
     try:
+        if repository is None:
+            return {
+                "success": False,
+                "error": "repository is required to look up experts",
+                "node_ids": [],
+            }
         experts = repository.find_experts_for_concept(concept_name)
         node_ids: list[str] = [e.get("id") for e in experts if e.get("id")]
         return {
@@ -190,30 +200,36 @@ def find_expert(
 # ---------------------------------------------------------------------------
 
 
-def detect_contradictions(
-    event_text: str,
+async def detect_contradictions(
+    event: Any,
     *,
     concept_names: list[str],
-    driver: AsyncDriver,
+    claims: Any,
+    driver: AsyncDriver | None = None,
 ) -> ToolResult:
-    """Detect contradictions between the event text and known concepts.
+    """Detect contradictions between an event's claims and the graph.
 
-    Returns any contradictions found, along with the node ids involved,
-    so the agent can strip untraceable claims (HallucinationGuard logic).
+    Thin async wrapper over app.graph.contradiction_detector - the
+    detector owns the Cypher; app/agents issues none (R-48). Returns the
+    findings plus the node ids involved so untraceable claims can be
+    stripped by the HallucinationGuard.
     """
     try:
         from app.graph.contradiction_detector import detect_contradictions as _dc
 
-        findings = _dc(
-            event_text=event_text,
+        findings = await _dc(
+            event=event,
             concept_names=concept_names,
+            claims=claims,
             driver=driver,
         )
         node_ids: list[str] = []
         for f in findings:
-            for node_ref in f.get("referenced_node_ids", []):
-                if node_ref not in node_ids:
-                    node_ids.append(node_ref)
+            refs = getattr(f, "referenced_node_ids", None) or []
+            for node_ref in refs:
+                node_ref_s = str(node_ref)
+                if node_ref_s not in node_ids:
+                    node_ids.append(node_ref_s)
 
         return {
             "success": True,
@@ -274,7 +290,7 @@ def get_temporal_state(
 # Tool registry — maps tool name to callable for validation/dispatch.
 # ---------------------------------------------------------------------------
 
-TOOL_REGISTRY: dict[str, callable] = {
+TOOL_REGISTRY: dict[str, Callable[..., Any]] = {
     "search_knowledge_graph": search_knowledge_graph,
     "find_causal_chain": find_causal_chain,
     "get_decision_history": get_decision_history,

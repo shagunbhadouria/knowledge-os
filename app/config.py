@@ -31,11 +31,31 @@ class Settings(BaseSettings):
     )
 
     # Databases
-    mongodb_uri: str = Field(alias="MONGODB_URI")
-    neo4j_uri: str = Field(alias="NEO4J_URI")
-    neo4j_username: str = Field(alias="NEO4J_USERNAME")
-    neo4j_password: str = Field(alias="NEO4J_PASSWORD")
-    redis_url: str = Field(alias="REDIS_URL")
+    # Defaults match conftest.py unit-suite localhost placeholders so a
+    # bare `import app.config` (before conftest.py runs) never tries to
+    # resolve the Docker-internal hostnames from .env/.env.example.
+    # Env vars override these in every real path (production, docker-
+    # compose, integration tests, CI).
+    mongodb_uri: str = Field(
+        default="mongodb://localhost:27017/omnirag_test",
+        alias="MONGODB_URI",
+    )
+    neo4j_uri: str = Field(
+        default="bolt://localhost:7687",
+        alias="NEO4J_URI",
+    )
+    neo4j_username: str = Field(
+        default="neo4j",
+        alias="NEO4J_USERNAME",
+    )
+    neo4j_password: str = Field(
+        default="test-password",
+        alias="NEO4J_PASSWORD",
+    )
+    redis_url: str = Field(
+        default="redis://localhost:6379/0",
+        alias="REDIS_URL",
+    )
 
     # LLM providers
     #

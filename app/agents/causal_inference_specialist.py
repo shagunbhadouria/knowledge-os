@@ -9,8 +9,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from neo4j import AsyncDriver
-
 from app.agents.tools import find_causal_chain
 
 # ---------------------------------------------------------------------------
@@ -20,7 +18,7 @@ from app.agents.tools import find_causal_chain
 NO_DECISION_KEYWORDS_ERROR = "No decision-related keywords found"
 
 
-def _find_causal_chain(decision_id: str, driver: AsyncDriver) -> dict[str, Any]:
+def _find_causal_chain(decision_id: str, driver: Any = None) -> dict[str, Any]:
     """Find the causal chain stemming from a Decision node.
 
     Returns the CAUSED edges and Concept nodes reachable from the Decision,

@@ -64,7 +64,7 @@ def _map_nvidia_error(error: Exception) -> str:
 def call_nvidia(
     prompt: str,
     *,
-    model: str = "",  # type: ignore[assignment]  # settings.nvidia_model_fast,
+    model: str = "",
     temperature: float = 0.0,
     stream: bool = False,
 ) -> tuple[LlmResult, str | None]:
@@ -96,7 +96,7 @@ def call_nvidia(
 def call_ollama(
     prompt: str,
     *,
-    model: str = "",  # type: ignore[assignment]  # settings.ollama_base_url,
+    model: str = "",
     temperature: float = 0.0,
     stream: bool = False,
 ) -> tuple[LlmResult, str | None]:
@@ -155,7 +155,7 @@ def call_llm(
     *,
     temperature: float = 0.0,
     stream: bool = False,
-    provider: Provider | None = None,
+    provider: str | None = None,
 ) -> tuple[LlmResult, str | None]:
     """Route the LLM call through the fallback chain.
 
@@ -169,7 +169,11 @@ def call_llm(
         # In this phase, we just cycle through all three since we have no real keys
         import random
 
-        _providers = [Provider.NVIDIA, Provider.OLLAMA, Provider.DETERMINISTIC]
+        _providers: list[str] = [
+            Provider.NVIDIA,
+            Provider.OLLAMA,
+            Provider.DETERMINISTIC,
+        ]
         provider = random.choice(_providers)
 
     if provider == Provider.NVIDIA:
@@ -199,7 +203,7 @@ def call_llm_stream(
     *,
     temperature: float = 0.0,
     stream: bool = True,
-    provider: Provider | None = None,
+    provider: str | None = None,
 ) -> Any:
     """Stream LLM tokens. Not fully implemented for this phase —
     yields partial chunks as they arrive, or a single final chunk.

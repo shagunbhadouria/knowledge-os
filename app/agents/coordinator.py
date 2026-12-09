@@ -49,25 +49,26 @@ MAX_REFLECTION_LOOPS = 3  # bounded reflection-loop constant
 # ---------------------------------------------------------------------------
 
 
-def build_agent_graph() -> StateGraph:
+def build_agent_graph() -> Any:
     """Build and return the LangGraph StateGraph for the agent pipeline.
 
     The graph has 5 nodes wired in the DEFAULT_PIPELINE order, with
     conditional edges for routing and reflection.
+
+    Returned as Any: LangGraph's StateGraph is generic over a TypedDict
+    state type, while this pipeline carries a plain dict[str, Any]
+    (QueryState). Pinning a concrete StateT here would force the whole
+    pipeline onto a TypedDict and change its public shape; Any keeps the
+    documented dict contract instead.
     """
 
-    graph = StateGraph(dict)
+    graph: Any = StateGraph(dict)
 
     # Add the 5 pipeline nodes as pure functions
-    # type: ignore[misc]
     graph.add_node("query_intent", query_intent)
-    # type: ignore[misc]
     graph.add_node("retrieve", retrieve)
-    # type: ignore[misc]
     graph.add_node("specialist_dispatch", specialist_dispatch)
-    # type: ignore[misc]
     graph.add_node("synthesize", synthesize)
-    # type: ignore[misc]
     graph.add_node("reflection", reflection)
 
     # Set the entry point
@@ -176,9 +177,9 @@ def _publish_agent_status(state: dict[str, Any], question: str) -> None:
     confidence = state.get("confidence", 0.0)
     answer = state.get("answer")
 
-    from datetime import datetime
+    from datetime import UTC, datetime
 
-    timestamp = datetime.now(datetime.UTC).isoformat()
+    timestamp = datetime.now(UTC).isoformat()
 
     {
         "event": "agent_status",

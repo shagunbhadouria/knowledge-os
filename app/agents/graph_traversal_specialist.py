@@ -14,8 +14,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from neo4j import AsyncDriver
-
 from app.agents.tools import find_expert
 
 # ---------------------------------------------------------------------------
@@ -25,7 +23,7 @@ from app.agents.tools import find_expert
 
 def _traverse_temporal(
     query: str,
-    driver: AsyncDriver,
+    driver: Any = None,
 ) -> dict[str, Any]:
     """Traverse the graph to answer temporal validity questions.
 
@@ -69,7 +67,8 @@ def _traverse_temporal(
 
 def _traverse_expertise(
     query: str,
-    driver: AsyncDriver,
+    driver: Any = None,
+    repository: Any = None,
 ) -> dict[str, Any]:
     """Traverse the graph to find expert/specialist information.
 
@@ -97,7 +96,9 @@ def _traverse_expertise(
 
         # Use the find_expert tool if we have a concept name
         if concept_name:
-            expert_result = find_expert(concept_name=concept_name)
+            expert_result = find_expert(
+                concept_name=concept_name, repository=repository
+            )
             if expert_result.get("success", False):
                 results = expert_result.get("experts", [])
             else:
@@ -154,7 +155,9 @@ def run(state: dict[str, Any], /) -> dict[str, Any]:
     if qt == "TEMPORAL" or _is_temporal_query(query):
         result = _traverse_temporal(query, state.get("driver"))
     elif qt == "EXPERTISE" or _is_expertise_query(query):
-        result = _traverse_expertise(query, state.get("driver"))
+        result = _traverse_expertise(
+            query, state.get("driver"), state.get("repository")
+        )
     else:
         # Default: general graph traversal
         result = _traverse_temporal(query, state.get("driver"))

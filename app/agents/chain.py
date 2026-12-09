@@ -21,10 +21,14 @@ from app.agents.state import (
 # ---------------------------------------------------------------------------
 
 
-def query_intent(state: dict[str, Any], /, *, query: str) -> dict[str, Any]:
+def query_intent(
+    state: dict[str, Any], /, *, query: str | None = None
+) -> dict[str, Any]:
     """Classify the query type and set it in the state.
 
-    If query_type is already set, this node is a no-op.
+    If query_type is already set, this node is a no-op. `query` is an
+    optional explicit override; it otherwise comes from the state, so the
+    node is safe to call with the state alone (LangGraph node contract).
     """
     state = dict(state)
     qt = state.get("query_type")
@@ -32,7 +36,7 @@ def query_intent(state: dict[str, Any], /, *, query: str) -> dict[str, Any]:
         # Lazy import to avoid circular deps at module load time
         from app.retrieval.classifier import classify_query_type
 
-        qt = classify_query_type(query)
+        qt = classify_query_type(query or state.get("query", ""))
         state["query_type"] = qt
     return state
 
@@ -77,16 +81,18 @@ def specialist_dispatch(state: dict[str, Any], /) -> dict[str, Any]:
     state = dict(state)
     qt = state.get("query_type", "FACTUAL")
 
-    # Import specialists lazily
+    # Import specialists lazily. EXPERTISE is NOT a 4th specialist:
+    # GraphTraversalSpecialist handles it via its expertise mode (see its
+    # module docstring). expert_routing_specialist.py was deleted in Phase 8.
     from app.agents.causal_inference_specialist import run as run_causal
-    from app.agents.expert_routing_specialist import run as run_expert
     from app.agents.graph_traversal_specialist import run as run_graph
+    from app.agents.state import StateTransform
     from app.agents.synthesis_specialist import run as run_synthesis
 
-    specialist_map: dict[str, callable] = {
+    specialist_map: dict[str, StateTransform | None] = {
         "CAUSAL": run_causal,
         "TEMPORAL": run_graph,
-        "EXPERTISE": run_expert,
+        "EXPERTISE": run_graph,
         "COMPLEX": run_synthesis,
         "FACTUAL": None,  # no specialist needed
     }

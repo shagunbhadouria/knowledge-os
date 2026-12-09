@@ -7,7 +7,11 @@ automatic checkpointing in the LangGraph runtime.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
+
+#: A state transformer: takes a state dict, returns a NEW state dict.
+StateTransform = Callable[[dict[str, Any]], dict[str, Any]]
 
 # ---------------------------------------------------------------------------
 # QueryState — the universal carry type for every agent node.
@@ -144,7 +148,7 @@ def set_self_reflection_triggered(
 # ---------------------------------------------------------------------------
 
 
-def compose_state(*transforms) -> callable:
+def compose_state(*transforms: StateTransform) -> StateTransform:
     """Compose state transformers: apply them in order, returning the final state.
 
     Each transform is a function (state) -> state.

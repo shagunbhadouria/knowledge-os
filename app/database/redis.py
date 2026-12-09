@@ -52,6 +52,8 @@ async def close_client() -> None:
 
     global _client
     if _client is not None:
+        # redis-py's asyncio Redis.aclose() exists at runtime but is missing
+        # from its own type surface - narrow ignore on this one call.
         await _client.aclose()
         _client = None
         logger.info("redis.client_closed")

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from app.agents.coordinator import (
@@ -206,7 +206,7 @@ def _publish_agent_status(state: dict[str, Any], question: str) -> None:
         "reflection_loops": reflection_loops,
         "confidence": confidence,
         "answer": answer,
-        "timestamp": datetime.now(datetime.timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
     }
     del _event  # placeholder for future Redis publish
 
@@ -221,7 +221,7 @@ def _publish_agent_status(state: dict[str, Any], question: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def process_query_hybrid(
+async def process_query_hybrid(
     question: str,
     *,
     bm25_top_k: int = 10,
@@ -247,7 +247,7 @@ def process_query_hybrid(
         Retrieval result dict with fused results, query_type, etc.
     """
 
-    result = retrieve_and_fuse(
+    result = await retrieve_and_fuse(
         question,
         bm25_top_k=bm25_top_k,
         vector_top_k=vector_top_k,
@@ -263,7 +263,9 @@ def process_query_hybrid(
 # ---------------------------------------------------------------------------
 
 
-def process_query(
+# Async because the hybrid path awaits retrieve_and_fuse; the agent path is
+# synchronous but is returned from this coroutine unchanged.
+async def process_query(
     question: str,
     *,
     use_agent_pipeline: bool | None = None,
@@ -301,5 +303,4 @@ def process_query(
 
     if use_agent_pipeline:
         return process_query_agent_pipeline(question, query_type=query_type)
-    else:
-        return process_query_hybrid(question, query_type=query_type)
+    return await process_query_hybrid(question)

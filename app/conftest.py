@@ -22,7 +22,6 @@ from collections.abc import Generator
 import fakeredis.aioredis
 import pytest
 
-from app.database import redis as redis_module
 from app.ingestion.testing_support import FakeRawEventsCollection
 
 
@@ -33,6 +32,8 @@ def _fake_redis() -> Generator[None, None, None]:
     it to None (the same reset-to-None pattern
     app/database/test_database.py already uses for its own
     real-Redis tests, applied here to a fake client instead)."""
+
+    from app.database import redis as redis_module
 
     redis_module._client = fakeredis.aioredis.FakeRedis(decode_responses=True)
     yield
