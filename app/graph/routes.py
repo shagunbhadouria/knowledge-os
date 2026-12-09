@@ -59,6 +59,7 @@ from app.auth.dependencies import require_auth
 from app.auth.jwt_service import AccessTokenClaims
 from app.graph import repository, temporal_repository
 from app.shared.constants import (
+    RATE_LIMIT_EXPERTS,
     RATE_LIMIT_GRAPH_DRIFT,
     RATE_LIMIT_GRAPH_NODE,
     RATE_LIMIT_GRAPH_READ,
@@ -72,6 +73,7 @@ from app.shared.limiter import limiter
 from app.shared.schemas import (
     DriftResponse,
     Envelope,
+    ExpertsResponse,
     GraphHistoryResponse,
     GraphNode,
     GraphNodesResponse,
@@ -102,6 +104,32 @@ async def workspace_status(
         source_count=counts.get("Source", 0),
         gap_count=gap_count,
         last_ingested_at=last_ingested_at.isoformat() if last_ingested_at else None,
+    )
+    return Envelope.ok(data, request_id=request.state.request_id)
+
+
+@router.get("/experts/{concept}", response_model=Envelope[ExpertsResponse])
+@limiter.limit(RATE_LIMIT_EXPERTS)
+async def experts_for_concept(
+    request: Request, response: Response, claims: _Claims, concept: str
+) -> Envelope[ExpertsResponse]:
+    """Contribution-weighted expert list for a concept, plus gap risk.
+    Rate limit: 60/min. Implemented in Phase 9.
+
+    Returns experts ranked by contribution_score + gap_risk (low/medium/high)."""
+
+    from app.shared.constants import (
+        GAP_RISK_MEDIUM,
+    )
+
+    # TODO: Query Neo4j for EXPERTISE_IN relationships targeting the concept
+    # Rank by contribution_score and assign gap_risk based on contribution_count
+    # thresholds from constants
+
+    # Placeholder: return empty experts with medium gap risk
+    data = ExpertsResponse(
+        experts=[],
+        gap_risk=GAP_RISK_MEDIUM,
     )
     return Envelope.ok(data, request_id=request.state.request_id)
 

@@ -362,5 +362,11 @@ AGENT_STATUS_CHANNEL = "omnirag:agent_status"
 # Questions with ask_count >= this value are surfaced via GET /gaps.
 GAP_ASK_COUNT_THRESHOLD = 5
 
+# --- Gap risk levels (Phase 9) ---
+# Ranking contribution_score + gap_risk (low/medium/high) for experts per concept.
+GAP_RISK_LOW = "low"
+GAP_RISK_MEDIUM = "medium"
+GAP_RISK_HIGH = "high"
+
 # --- API ---
 API_VERSION = "v1"
