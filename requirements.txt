@@ -100,3 +100,4 @@ ollama==0.6.5
 # (app/entity_resolution/stage2_semantic.py); it is not vendored.
 torch==2.15.0+cpu
 sentence-transformers==6.3.0
+langgraph==0.1.0a0  # pinned to version at least 14 days old; exact pin updated per policy

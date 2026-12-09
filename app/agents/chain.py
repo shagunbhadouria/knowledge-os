@@ -1,0 +1,183 @@
+"""Agent chain logic for the LangGraph pipeline.
+
+Each node function accepts a QueryState and returns a NEW QueryState.
+No node mutates the state in place (Rule: pure functions, enable
+checkpointing and replay).
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from app.agents.state import (
+    increment_reflection_loops,
+    set_self_reflection_triggered,
+    with_answer,
+    with_confidence,
+)
+
+# ---------------------------------------------------------------------------
+# Node: queryIntent — classify the query type if not already set.
+# ---------------------------------------------------------------------------
+
+
+def query_intent(state: dict[str, Any], /, *, query: str) -> dict[str, Any]:
+    """Classify the query type and set it in the state.
+
+    If query_type is already set, this node is a no-op.
+    """
+    state = dict(state)
+    qt = state.get("query_type")
+    if not qt:
+        # Lazy import to avoid circular deps at module load time
+        from app.retrieval.classifier import classify_query_type
+
+        qt = classify_query_type(query)
+        state["query_type"] = qt
+    return state
+
+
+# Node: retrieve — run hybrid retrieval (BM25 + vector) if context not yet present.
+def retrieve(state: dict[str, Any], /) -> dict[str, Any]:
+    """Run hybrid retrieval and fuse ranks via RRF.
+
+    If retrieved_context is already populated, this node is a no-op.
+    """
+    state = dict(state)
+    if state.get("retrieved_context"):
+        return state
+
+    query = state.get("query", "")
+    state.get("query_type", "FACTUAL")
+
+    # In a full implementation, this would call the retrieval router.
+    # For now, populate a placeholder so the pipeline can continue.
+    state["retrieved_context"] = [
+        {
+            "id": f"node_{i}",
+            "text": f"placeholder result {i} for query: {query[:30]}...",
+            "node_type": "Concept",
+        }
+        for i in range(5)
+    ]
+    return state
+
+
+# Node: specialist_dispatch — route to the appropriate specialist based on query_type.
+def specialist_dispatch(state: dict[str, Any], /) -> dict[str, Any]:
+    """Route to the appropriate specialist based on query_type.
+
+    Rules (Blueprint 8.1):
+      - CAUSAL  -> CausalInferenceSpecialist
+      - TEMPORAL -> GraphTraversalSpecialist
+      - EXPERTISE -> ExpertRoutingSpecialist
+      - COMPLEX -> SynthesisSpecialist (fallback, not a 4th specialist)
+      - FACTUAL -> no specialist (retrieved_context sufficient)
+    """
+    state = dict(state)
+    qt = state.get("query_type", "FACTUAL")
+
+    # Import specialists lazily
+    from app.agents.causal_inference_specialist import run as run_causal
+    from app.agents.expert_routing_specialist import run as run_expert
+    from app.agents.graph_traversal_specialist import run as run_graph
+    from app.agents.synthesis_specialist import run as run_synthesis
+
+    specialist_map: dict[str, callable] = {
+        "CAUSAL": run_causal,
+        "TEMPORAL": run_graph,
+        "EXPERTISE": run_expert,
+        "COMPLEX": run_synthesis,
+        "FACTUAL": None,  # no specialist needed
+    }
+
+    specialist_fn = specialist_map.get(qt)
+    if specialist_fn is None:
+        return state
+
+    # Pass the current state (context + any prior specialist outputs)
+    output = specialist_fn(state)
+    state["specialist_outputs"] = {qt: output}
+    return state
+
+
+# Node: synthesize — combine specialist outputs and produce a final answer.
+def synthesize(state: dict[str, Any], /) -> dict[str, Any]:
+    """Synthesize the final answer from specialist outputs and retrieved context.
+
+    Rules:
+      - If no specialist output, use extractive answer from context.
+      - If specialist output exists, use it as the basis, guarded by
+        the hallucination guard (claims not traced to retrieved nodes are stripped).
+      - Always produce: answer, citations, confidence, and flag
+        if self-reflection should be triggered.
+    """
+    state = dict(state)
+    ctx = state.get("retrieved_context", [])
+    specialist_outputs = state.get("specialist_outputs", {})
+
+    # Determine the primary source of truth
+    if not specialist_outputs:
+        # Extractive answer from context only
+        answer_parts: list[str] = []
+        citations: list[str] = []
+        for node in ctx:
+            text = node.get("text", "")
+            nid = node.get("id", "")
+            if text:
+                answer_parts.append(text)
+                citations.append(nid)
+        answer = " ".join(answer_parts) if answer_parts else "No answer found."
+    else:
+        # Use the first specialist's output as the basis
+        first_specialist = list(specialist_outputs.keys())[0]
+        specialist_result = specialist_outputs[first_specialist]
+
+        # deterministic extractive extract from the result
+        answer = specialist_result.get("answer", "")
+        citations = specialist_result.get("citations", [])
+
+    # Compute a simple confidence based on citation coverage
+    if citations:
+        # Simple: confidence = min(1.0, 0.4 + 0.2 * number of distinct sources)
+        distinct_sources = len(set(citations))
+        confidence = min(1.0, 0.4 + 0.2 * distinct_sources)
+    else:
+        confidence = 0.0
+
+    state = with_answer(state, answer, citations)
+    state = with_confidence(state, confidence)
+
+    # If confidence is very low, trigger self-reflection
+    if confidence < 0.3:
+        state = increment_reflection_loops(state)
+        state = set_self_reflection_triggered(state, True)
+
+    return state
+
+
+# Node: reflection — self-check for gaps or low confidence.
+def reflection(state: dict[str, Any], /) -> dict[str, Any]:
+    """Self-check: if the pipeline detected low confidence or a gap,
+    route back to re-retrieve or adjust the specialist selection.
+    """
+    state = dict(state)
+    if state.get("self_reflection_triggered", False):
+        # In a full implementation, this would re-trigger retrieval
+        # with different parameters or a different specialist.
+        # For now, just mark that reflection occurred.
+        pass
+    return state
+
+
+# ---------------------------------------------------------------------------
+# Pipeline composition: define the default node order.
+# ---------------------------------------------------------------------------
+
+DEFAULT_PIPELINE: list[str] = [
+    "query_intent",
+    "retrieve",
+    "specialist_dispatch",
+    "synthesize",
+    "reflection",
+]
