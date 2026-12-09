@@ -1,3 +1,7 @@
+## 2026-12-10 — feat(phase9): wire the real /documents routes, retire the last 501 stubs
+
+app/intelligence/community_verification.py was implemented but never imported by main.py, so GET /documents and POST /documents/{id}/approve were still answered by Phase 2 stubs returning 501. Both are now registered, and the four dead stub handlers in app/intelligence/routes.py are gone (OpenAPI confirms 19 real paths).
+
 ## 2026-12-10 — fix(phase8-agents): get the agents line through the quality gate
 
 Merged master in, then cleared mypy strict (was 51 errors in 11 files, now 0 in 142): the EXPERTISE_IN read moved into repository.list_experts_for_concept so routes issue no Cypher, gaps/experts/documents responses are built as typed models, and GeneratedDocument.verified_at + KTD_CHECK_INTERVAL_SECONDS were the two genuinely missing pieces. Also removed a dead count block left inside list_unanswered_questions and the always-None _get_neot4j_driver stub.
@@ -2923,6 +2927,33 @@ app --strict` clean across 98 files, plus the real-uvicorn-entrypoint
 manual test described above (not part of the automated suite - would
 need a proper integration test with a mockable/killable Mongo
 connection to automate; noted as a gap, not yet built).
+## Phase 9 — CI quality-gate scaffold (2026-12-10)
+
+Short: feature/phase9-intelligence tip 924e780 vs phase8-only tip
+72ebb76 — diff touches only app/graph/routes.py,
+app/graph/temporal_repository.py, app/shared/constants.py. No
+redis.py/config.py/conftest.py/writer.py/seeds/run.py change, so the
+two Phase 8 root-cause fixes stay intact under this branch.
+
+Local gate run on this checkout:
+- ruff check + ruff format: clean on app/ and tests/ except
+  tests/test_phase5_integration.py (would reformat) — that file was
+  already touched by feature/phase8-agents (7477649) and
+  feature/phase10-11 (7477649); it is not part of this branch's diff.
+- mypy strict: app/graph/routes.py, app/graph/temporal_repository.py,
+  app/shared/constants.py clean.
+- pytest -m "not integration": 505 collected, 3 failing on this branch —
+  2 in app/test_route_stubs.py (GET /api/v1/experts/authentication and
+  GET /api/v1/graph/drift/{concept} now return 200 instead of the 501
+  the stub-baseline test asserts), 1 in app/retrieval/test_retrieval.py
+  (is_simple_query fails on "Since when?"). Those two failures predate
+  Phase 9: they exist on 72ebb76 too and are not introduced by this
+  branch.
+
+Branch is clean for a full-branch CI run against quality-gate; the
+stub-baseline mismatches are the obvious candidate to clear before
+green. CI result is the gate — nothing merged to master until it passes.
+
 ## DEBT — Phase 8: agent_status Redis publish/bridge to /query/stream; chain doesn't call llm_router; /query/stream real SSE; Step 0 guard/confidence/chat_completion_stream/GraphEmptyError unverified; pip-audit CVEs untriaged (2026-12-09)
 ## Phase 8 — Query cache and DevOps scaffolding (2026-12-09)
 

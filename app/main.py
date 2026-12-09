@@ -21,6 +21,9 @@ from app.entity_resolution import stage2_semantic
 from app.graph.routes import router as graph_router
 from app.ingestion.lifecycle import start_ingestion, stop_ingestion
 from app.ingestion.routes import router as ingestion_router
+from app.intelligence.community_verification import (
+    router as generated_documents_router,
+)
 from app.intelligence.routes import router as intelligence_router
 from app.query.routes import router as query_router
 from app.shared import llm_client
@@ -98,6 +101,7 @@ def create_app() -> FastAPI:
     app.include_router(ingestion_router)
     app.include_router(query_router)
     app.include_router(graph_router)
+    app.include_router(generated_documents_router)
     app.include_router(intelligence_router)
 
     return app

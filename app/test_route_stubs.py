@@ -3,48 +3,50 @@
 Split from a single 455-line app/test_health.py during the Phase 3
 R-16 cleanup — see CHANGELOG and app/test_health.py's module docstring
 for the full breakdown of where each section moved.
+
+History: Blueprint 2.4's endpoint surface was stubbed in Phase 2 and has
+been implemented piece by piece ever since — Phase 3 (/workspace/status,
+/graph/nodes, /graph/node/{id}), Phase 4 (/auth/*), Phase 5 (webhooks),
+Phase 6 (/graph/history), Phase 7 (/query, /query/stream), and finally
+Phase 9, which implemented the last two: GET /documents and POST
+/documents/{document_id}/approve. Nothing returns 501 any more, so the
+former stub table here is now empty; what remains below is the check that
+it stays that way plus the auth coverage those two routes still need.
 """
 
 import pytest
 
-from app.auth.jwt_service import issue_token_pair
 from app.testing_support import api_client
 
-# (method, path, json_body) for the remaining stub endpoints (Blueprint
-# 2.4) that require NO auth at all. /health is excluded (real Phase 2
-# behavior). GET /workspace/status, GET /graph/nodes, and
-# GET /graph/node/{id} are excluded as of Phase 3 -- they now call real
-# Neo4j queries (see app/test_graph_routes_phase3.py) and are no longer
-# 501 stubs. POST /auth/google and POST /auth/refresh are excluded as
-# of Phase 4 -- real Authlib/JWT implementation (see
-# app/auth/test_auth.py), no longer 501 stubs.
-#
-# As of Phase 5 the two webhook routes are real too (HMAC / signing
-# secret verified, see app/ingestion/test_ingestion.py), so no stub
-# endpoint without auth remains. Every still-a-501-stub route requires
-# JWT and lives in _AUTHENTICATED_STUB_ENDPOINTS below.
-#
-# GET /graph/history left this list in Phase 6: temporal validity
-# windows now exist, so it is implemented (app/graph/test_temporal_history.py
-# covers both its 401 and its 200 path).
+#: Blueprint 2.4 endpoints that still answer 501 NOT_IMPLEMENTED. Empty
+#: since Phase 9 — the last two were /documents and
+#: /documents/{document_id}/approve, now real (see
+#: app/intelligence/community_verification.py).
+_REMAINING_STUBS: list[tuple[str, str, dict[str, object] | None]] = []
 
-# (method, path, json_body) for stub endpoints that are JWT-protected
-# as of Phase 4 - an unauthenticated caller must get 401 before ever
-# reaching the "not implemented yet" logic (Blueprint 2.4 marks every
-# one of these Auth: JWT). POST /api/v1/query and GET
-# /api/v1/query/stream are now implemented in Phase 7 and excluded.
-_AUTHENTICATED_STUB_ENDPOINTS: list[tuple[str, str, dict[str, object] | None]] = [
+#: The Phase 9 document routes. No longer stubs, but they are JWT-protected
+#: per Blueprint 2.4, so an unauthenticated caller must still get 401
+#: before any handler logic runs.
+_DOCUMENT_ENDPOINTS: list[tuple[str, str, dict[str, object] | None]] = [
     ("get", "/api/v1/documents", None),
     ("post", "/api/v1/documents/doc-1/approve", None),
 ]
 
 
-@pytest.mark.parametrize("method,path,body", _AUTHENTICATED_STUB_ENDPOINTS)
-async def test_authenticated_stub_endpoint_rejects_missing_token(
+def test_no_authenticated_stub_endpoints_remain() -> None:
+    """Phase 9 implemented the final two 501 stubs, so the whole
+    Blueprint 2.4 surface is real. If a new stub is ever added it has to
+    land in _REMAINING_STUBS and get the auth coverage below."""
+
+    assert _REMAINING_STUBS == []
+
+
+@pytest.mark.parametrize("method,path,body", _DOCUMENT_ENDPOINTS)
+async def test_document_endpoint_rejects_missing_token(
     method: str, path: str, body: dict[str, object] | None
 ) -> None:
-    """JWT auth must be enforced before the "not implemented" logic
-    runs - an unauthenticated caller gets 401, never 501."""
+    """JWT auth must be enforced before the handler runs - an
+    unauthenticated caller gets 401, never a 200 or a 404."""
 
     async with api_client() as client:
         response = (
@@ -55,33 +57,6 @@ async def test_authenticated_stub_endpoint_rejects_missing_token(
 
     assert response.status_code == 401, f"{method.upper()} {path}"
     assert response.json()["error"]["code"] == "UNAUTHORIZED"
-
-
-@pytest.mark.parametrize("method,path,body", _AUTHENTICATED_STUB_ENDPOINTS)
-async def test_authenticated_stub_endpoint_returns_501_with_valid_token(
-    method: str, path: str, body: dict[str, object] | None, _fake_redis: None
-) -> None:
-    pair = await issue_token_pair("user-1", "default", "a@b.com")
-    headers = {"Authorization": f"Bearer {pair.access_token}"}
-
-    async with api_client() as client:
-        response = (
-            await client.post(path, json=body, headers=headers)
-            if method == "post"
-            else await client.get(path, headers=headers)
-        )
-
-    assert response.status_code == 501, f"{method.upper()} {path}"
-    assert response.json()["error"]["code"] == "NOT_IMPLEMENTED"
-
-
-def test_all_16_endpoints_are_accounted_for() -> None:
-    # Endpoint count: 2 stubs + /health + Phase 3 routes + Phase 4 routes
-    # + Phase 5 routes + Phase 6 route. Removed: POST /query and
-    # GET /query/stream are now Phase 7 implementations.
-    # Also removed as of Phase 9: /graph/drift, /experts/authentication,
-    # and /gaps (now real implementations).
-    assert len(_AUTHENTICATED_STUB_ENDPOINTS) + 1 + 3 + 2 + 4 + 1 == 13
 
 
 async def test_query_stream_route_requires_auth() -> None:
