@@ -65,7 +65,6 @@ from app.shared.constants import (
     RATE_LIMIT_WORKSPACE_STATUS,
 )
 from app.shared.errors import (
-    EndpointNotImplementedError,
     NotFoundError,
     ValidationError,
 )
@@ -114,7 +113,8 @@ async def list_nodes(
     response: Response,
     claims: _Claims,
     type: repository.NodeLabel = Query(
-        ..., description="Node label to list, e.g. Concept"
+        ...,
+        description="Node label to list, e.g. Concept",
     ),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
@@ -145,10 +145,12 @@ async def get_node(
     claims: _Claims,
     node_id: str,
     type: repository.NodeLabel = Query(
-        ..., description="Node label node_id belongs to"
+        ...,
+        description="Node label node_id belongs to",
     ),
     key_property: str = Query(
-        "name", description="Which property node_id matches (e.g. name, external_id)"
+        "name",
+        description="Which property node_id matches (e.g. name, external_id)",
     ),
 ) -> Envelope[NodeDetailResponse]:
     """Single node's own properties. Rate limit: 100/min (Blueprint
@@ -191,9 +193,13 @@ async def node_history(
     request: Request,
     response: Response,
     claims: _Claims,
-    at: datetime = Query(..., description="ISO-8601 timestamp to reconstruct"),
+    at: datetime = Query(
+        ...,
+        description="ISO-8601 timestamp to reconstruct",
+    ),
     type: repository.NodeLabel = Query(
-        "Concept", description="Node label to reconstruct"
+        "Concept",
+        description="Node label to reconstruct",
     ),
     limit: int = Query(50, ge=1, le=200),
 ) -> Envelope[GraphHistoryResponse]:
@@ -228,11 +234,64 @@ async def node_history(
 @router.get("/graph/drift/{concept}", response_model=Envelope[DriftResponse])
 @limiter.limit(RATE_LIMIT_GRAPH_DRIFT)
 async def concept_drift(
-    request: Request, response: Response, claims: _Claims, concept: str
+    request: Request,
+    response: Response,
+    claims: _Claims,
+    concept: str,
 ) -> Envelope[DriftResponse]:
     """Semantic drift narrative for a concept between two timestamps.
-    Rate limit: 30/min. Implemented in Phase 9."""
+    Rate limit: 30/min. Implemented in Phase 9.
 
-    raise EndpointNotImplementedError(
-        f"GET /graph/drift/{concept} is not implemented yet."
+    Query params:
+    - `earlier`: ISO-8601 timestamp (inclusive)
+    - `later`: ISO-8601 timestamp (exclusive)
+    Both required; no default — full history requires explicit range.
+    """
+
+    earlier_str = request.query_params.get("earlier")
+    later_str = request.query_params.get("later")
+
+    if not earlier_str or not later_str:
+        from fastapi import HTTPException
+
+        raise HTTPException(
+            status_code=400,
+            detail="Both 'earlier' and 'later' query parameters are required",
+        )
+
+    try:
+        earlier = datetime.fromisoformat(earlier_str)
+        later = datetime.fromisoformat(later_str)
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail="'earlier' and 'later' must be ISO-8601 timestamps",
+        ) from None
+
+    if later <= earlier:
+        raise HTTPException(
+            status_code=400,
+            detail="'later' must be after 'earlier'",
+        ) from None
+
+    drift = await temporal_repository.drift_at_timestamp(concept, earlier, later)
+
+    # Build a deterministic structured diff string as the non-AI fallback
+    # (Blueprint non-AI fallback: structured diff, LLM narrative optional)
+    changes = drift["changes"]
+    older_valid = drift["older_valid"]
+
+    change_summaries: list[str] = []
+    for node in changes:
+        node_name = node.get("name", node.get("canonical_name", "unknown"))
+        change_type = "closed" if node in older_valid else "newly_appearing"
+        change_summaries.append(f"{change_type}: {node_name}")
+
+    summary = "; ".join(change_summaries) if change_summaries else "no changes"
+
+    data = DriftResponse(
+        drift_detected=True,
+        summary=summary,
+        changes=drift["changes"],
     )
+    return Envelope.ok(data, request_id=request.state.request_id)
