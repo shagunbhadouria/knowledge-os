@@ -24,7 +24,7 @@ Do not change architecture, stack, phase order, or engineering rules without res
 
 ## Current Status
 
-Phases 1–6 are complete. Phase 7 (hybrid retrieval) is next.
+Phases 1–7 are complete. Phase 8 (observability + AI component inventory) is next.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full per-phase detail, decisions,
 and verification status.

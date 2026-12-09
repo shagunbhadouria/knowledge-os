@@ -151,7 +151,7 @@ SOURCES: list[dict[str, Any]] = [
         "url": "https://github.com/example/omnirag/pull/147",
         "author_id": "Priya Sharma",
         "content_preview": (
-            "Switch events service from PostgreSQL to MongoDB " "for schema flexibility"
+            "Switch events service from PostgreSQL to MongoDB for schema flexibility"
         ),
         "ingested_at": _T1.isoformat(),
         "privacy_level": "internal_knowledge",
@@ -162,7 +162,7 @@ SOURCES: list[dict[str, Any]] = [
         "url": None,
         "author_id": "Arjun Mehta",
         "content_preview": (
-            "Going with JWT for auth, session cookies won't scale " "across services"
+            "Going with JWT for auth, session cookies won't scale across services"
         ),
         "ingested_at": _T0.isoformat(),
         "privacy_level": "internal_knowledge",
@@ -193,7 +193,7 @@ SOURCES: list[dict[str, Any]] = [
         "url": None,
         "author_id": "Priya Sharma",
         "content_preview": (
-            "MongoDB migration is done, PostgreSQL instance can be " "decommissioned"
+            "MongoDB migration is done, PostgreSQL instance can be decommissioned"
         ),
         "ingested_at": _T2.isoformat(),
         "privacy_level": "internal_knowledge",

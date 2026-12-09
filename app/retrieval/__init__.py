@@ -73,7 +73,8 @@ async def retrieve_and_fuse(
 
     # Apply temporal filtering for types that support it
     temporal_applied = False
-    if apply_temporal and qtype in ("causal", "temporal", "semantic"):
+    # qtype from classify_query_type is uppercase; ensure lowercase comparison
+    if apply_temporal and qtype.lower() in ("causal", "temporal", "semantic"):
         fused = filter_temporal(fused, now=now)
         fused = temporal_score_adjustment(fused, now=now)
         temporal_applied = True

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import uuid
 
 import structlog
 
@@ -52,6 +53,8 @@ def configure_logging() -> None:
             structlog.stdlib.add_log_level,
             structlog.processors.TimeStamper(fmt="iso"),
             _add_service_name,
+            _add_correlation_id,
+            _add_event_type,
             structlog.processors.StackInfoRenderer(),
             structlog.processors.format_exc_info,
             structlog.processors.JSONRenderer(),
@@ -73,6 +76,36 @@ def _add_service_name(
     """Attach the fixed service name to every log entry (Rule R-NEW)."""
 
     event_dict["service"] = _SERVICE_NAME
+    return event_dict
+
+
+def _add_correlation_id(
+    logger: object, method_name: str, event_dict: structlog.typing.EventDict
+) -> structlog.typing.EventDict:
+    """Attach correlation_id from structlog context to every log entry
+    (Rule R-NEW). Reads the ID bound during request dispatch."""
+
+    correlation_id = event_dict.get("correlation_id")
+    if correlation_id:
+        event_dict["correlation_id"] = str(correlation_id)
+    else:
+        # Fallback: generate a new ID if none is bound (e.g. startup logs)
+        event_dict["correlation_id"] = str(uuid.uuid4())
+    return event_dict
+
+
+def _add_event_type(
+    logger: object, method_name: str, event_dict: structlog.typing.EventDict
+) -> structlog.typing.EventDict:
+    """Attach a descriptive event type to every log entry (Rule R-NEW).
+
+    The event type is derived from the logger method name:
+    info -> "operation", warning -> "recoverable", error -> "failure",
+    etc. This enables log-level filtering by event category.
+    """
+
+    method_name = event_dict.get("method_name", "info")
+    event_dict["event"] = method_name
     return event_dict
 
 

@@ -78,8 +78,7 @@ _INDEXES: list[str] = [
     "FOR (d:Decision) ON (d.valid_from)",
     "CREATE INDEX decision_valid_until_idx IF NOT EXISTS "
     "FOR (d:Decision) ON (d.valid_until)",
-    "CREATE INDEX entity_valid_from_idx IF NOT EXISTS "
-    "FOR (e:Entity) ON (e.valid_from)",
+    "CREATE INDEX entity_valid_from_idx IF NOT EXISTS FOR (e:Entity) ON (e.valid_from)",
 ]
 
 # Fulltext index. Blueprint 2.3: "FULLTEXT on Concept.name +

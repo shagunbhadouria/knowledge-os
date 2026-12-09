@@ -41,6 +41,7 @@ from datetime import UTC, datetime
 
 from neo4j import AsyncDriver
 
+from app.database.mongo_repository import insert_embedding
 from app.entity_resolution import merge_repository
 from app.graph import repository, write_repository
 from app.graph.classifier import Classification, MessageType
@@ -217,6 +218,26 @@ async def write_event(
         )
         linked_concepts.append(name)
 
+    # --- DEBT-008: Insert embedding for the concept (idempotent) ---
+    from app.entity_resolution.stage2_semantic import get_embedding_model
+
+    for concept_name in linked_concepts:
+        # Check if embedding already exists for this concept (idempotent on replay)
+        from app.database.mongo_repository import find_embedding_by_neo4j_node_id
+
+        existing_emb = await find_embedding_by_neo4j_node_id(f"concept:{concept_name}")
+        if not existing_emb:
+            # Embed the concept text and insert into MongoDB
+            model = get_embedding_model()
+            vector = model.encode(concept_name, normalize_embeddings=True)[0].tolist()
+            await insert_embedding(
+                raw_event_id=event.external_id,
+                neo4j_node_id=f"concept:{concept_name}",
+                node_type="Concept",
+                content_text=concept_name,
+                embedding=vector,
+            )
+
     decision_id: str | None = None
     question_id: str | None = None
     reversed_ids: list[str] = []
@@ -293,7 +314,7 @@ async def _write_decision(
         concept_names=concept_names,
         established_at=event.occurred_at,
         causal_evidence=(
-            f"{classification.method} classification of source " f"{event.external_id}"
+            f"{classification.method} classification of source {event.external_id}"
         ),
         confidence=classification.confidence,
         driver=driver,

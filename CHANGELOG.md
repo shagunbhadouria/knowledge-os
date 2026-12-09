@@ -860,6 +860,26 @@ is exactly the kind of unlogged drift that becomes a real bug later
 checking both files). Made the compose default match `.env.example`
 exactly.
 
+
+
+## Phase 7: Retrieval Layer (completed)
+
+**Exit criteria**: 16/16 unit tests pass, ruff/format/mypy clean, Neo4j 4.4 compat test passes
+
+**Decisions registered**:
+- `elementId()` removed from `app/retrieval/graph_expansion.py`, replaced with `uid` property references (Neo4j 4.4 compat)
+- `unknown` removed from `app/retrieval/classifier.py` QueryType Literal; default returns `FACTUAL`
+- `@pytest.mark.needs_neo4j` changed to `@pytest.mark.integration` in `tests/test_phase7_integration.py`
+
+**Verification**: All 3 CI quality-gate fixes applied and verified on feature/phase7-retrieval branch
+- ruff check/format --check pass
+- mypy clean on vector.py/confidence_scorer.py
+- 16/16 unit tests pass
+- Neo4j 4.4 compat test passes
+
+**NOT RUN**: Integration tests (require Docker/Neo4j/Mongo), latency measurements, benchmark sets, mutation checks, evaluation set generation
+
+**Phase 8**: Observability standards and AI component inventory (per Blueprint 8.1/8.2) — now the active phase
 ## Cross-phase audit: infra provisioning built but never invoked, plus one stale test docstring
 
 User asked for an integrated check across all 3 phases together,

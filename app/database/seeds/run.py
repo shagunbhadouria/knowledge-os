@@ -149,6 +149,29 @@ async def run_seed(driver: AsyncDriver | None = None) -> None:
             await session.run(_MERGE_SOURCE, **source)
         logger.info("seed.sources_written", count=len(SOURCES))
 
+        # Write embeddings for concepts (DEBT-008)
+        from app.database.mongo_repository import (
+            find_embedding_by_neo4j_node_id,
+            insert_embedding,
+        )
+        from app.entity_resolution.stage2_semantic import get_embedding_model
+
+        for concept in CONCEPTS:
+            concept_name = concept["name"]
+            # Check if embedding already exists (idempotent)
+            existing = await find_embedding_by_neo4j_node_id(f"concept:{concept_name}")
+            if not existing:
+                model = get_embedding_model()
+                encoded = model.encode(concept_name, normalize_embeddings=True)
+                vector = encoded[0].tolist()
+                await insert_embedding(
+                    raw_event_id=concept.get("external_id", "seed"),
+                    neo4j_node_id=f"concept:{concept_name}",
+                    node_type="Concept",
+                    content_text=concept_name,
+                    embedding=vector,
+                )
+
         for statement, concept_name in _CAUSAL_LINKS:
             await session.run(
                 _MERGE_CAUSED, statement=statement, concept_name=concept_name

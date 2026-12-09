@@ -8,7 +8,7 @@ data contracts only.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any, Generic, Literal, TypeVar
+from typing import Any, Literal, TypeVar
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
@@ -45,7 +45,7 @@ class Meta(BaseModel):
     timestamp: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
 
 
-class Envelope(BaseModel, Generic[DataT]):
+class Envelope[DataT](BaseModel):
     """Standard API response envelope (Blueprint 2.4, Rule R-28).
 
     Every endpoint returns exactly this shape:

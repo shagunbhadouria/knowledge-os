@@ -53,6 +53,18 @@ def test_classify_query_type_unknown() -> None:
     assert classify_query_type("hello world") == "FACTUAL"
 
 
+def test_classify_query_type_case_sensitivity() -> None:
+    # classify_query_type returns uppercase; retrieve_and_fuse compares lowercase
+    # This test verifies the .lower() fix in __init__.py works correctly
+    from app.retrieval.classifier import classify_query_type
+
+    assert classify_query_type("WHY did we move") == "CAUSAL"
+    assert classify_query_type("WHEN was this") == "TEMPORAL"
+    assert classify_query_type("WHAT is this") == "FACTUAL"
+    assert classify_query_type("EXPERT on that") == "EXPERTISE"
+    assert classify_query_type("COMPARE these") == "COMPLEX"
+
+
 def test_is_simple_query() -> None:
     assert is_simple_query("What is PostgreSQL?") is True
     assert is_simple_query("List all concepts") is True

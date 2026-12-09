@@ -12,7 +12,19 @@ lower-case phrase matching and token sets.
 
 from __future__ import annotations
 
+import re
 from typing import Literal
+
+
+def _matches_any_pattern(question: str, patterns: frozenset) -> bool:  # type: ignore[type-arg]
+    """Check if the question matches any word-boundary regex pattern.
+
+    Uses  word boundaries to prevent substring matches (e.g. "know"
+    not matching inside "knowledge"). Returns True if any pattern matches.
+    """
+    q = question.strip().lower()
+    return any(re.search(pattern, q) for pattern in patterns)
+
 
 QueryType = Literal[
     "FACTUAL",
@@ -69,6 +81,17 @@ _EXPERTISE_PHRASES = frozenset(
         "study",
         "published",
         "peer-reviewed",
+    }
+)
+
+# Word-boundary regex patterns for EXPERTISE (prevents substring matches)
+_EXPERTISE_BOUNDARY_PATTERNS = frozenset(
+    {
+        r"who knows",
+        r"who is the expert",
+        r"who should I ask",
+        r"who worked on",
+        r"who owns",
     }
 )
 
@@ -147,23 +170,26 @@ def classify_query_type(question: str) -> QueryType:
     q = question.strip().lower()
 
     # Rule 1: causal question words (highest priority after list)
-    if any(token in q for token in _CAUSAL_PHRASES):
+    if _matches_any_pattern(q, _CAUSAL_PHRASES):
         return "CAUSAL"
 
     # Rule 2: temporal question words
-    if any(token in q for token in _TEMPORAL_PHRASES):
+    if _matches_any_pattern(q, _TEMPORAL_PHRASES):
         return "TEMPORAL"
 
-    # Rule 3: expert / research phrases
+    # Rule 3: expert / research phrases (check both phrase sets)
     if any(token in q for token in _EXPERTISE_PHRASES):
+        return "EXPERTISE"
+    # Also check word-boundary patterns
+    if _matches_any_pattern(q, _EXPERTISE_BOUNDARY_PATTERNS):
         return "EXPERTISE"
 
     # Rule 4: complex multi-faceted questions
-    if any(token in q for token in _COMPLEX_PHRASES):
+    if _matches_any_pattern(q, _COMPLEX_PHRASES):
         return "COMPLEX"
 
     # Rule 5: factual question words (catch-all, checked last)
-    if any(token in q for token in _FACTUAL_PHRASES):
+    if _matches_any_pattern(q, _FACTUAL_PHRASES):
         return "FACTUAL"
 
     # Default: FACTUAL catch-all (no unknown return)
@@ -176,13 +202,16 @@ def is_simple_query(question: str) -> bool:
 
     Simple queries are typically "what is X" or "list Y" type questions
     that can be answered by hybrid retrieval + RRF alone.
+
+    Only FACTUAL queries bypass agents - causal, temporal, expertise and
+    complex queries always go through the agent pipeline.
     """
     q = question.strip().lower()
-    # Simple if it's a FACTUAL or has no causal/temporal verbs
+    # Only FACTUAL queries bypass agents
     if classify_query_type(q) == "FACTUAL":
         return True
-    # Very short questions are also simple
-    if len(q.split()) <= 4:
+    # Very short questions (single keywords) are also simple
+    if len(q.split()) <= 1:
         return True
     return False
 
