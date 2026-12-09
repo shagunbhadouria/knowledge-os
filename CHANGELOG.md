@@ -1,3 +1,7 @@
+## 2026-12-10 — feat(phase9): wire the real /documents routes, retire the last 501 stubs
+
+app/intelligence/community_verification.py was implemented but never imported by main.py, so GET /documents and POST /documents/{id}/approve were still answered by Phase 2 stubs returning 501. Both are now registered, and the four dead stub handlers in app/intelligence/routes.py are gone (OpenAPI confirms 19 real paths).
+
 ## 2026-12-10 — fix(phase8-agents): get the agents line through the quality gate
 
 Merged master in, then cleared mypy strict (was 51 errors in 11 files, now 0 in 142): the EXPERTISE_IN read moved into repository.list_experts_for_concept so routes issue no Cypher, gaps/experts/documents responses are built as typed models, and GeneratedDocument.verified_at + KTD_CHECK_INTERVAL_SECONDS were the two genuinely missing pieces. Also removed a dead count block left inside list_unanswered_questions and the always-None _get_neot4j_driver stub.
