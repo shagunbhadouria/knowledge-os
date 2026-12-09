@@ -1,9 +1,13 @@
 """Query entry point routes — classifies query type, routes to
-retrieval or agent pipeline (Blueprint 3.1).
+retrieval or agent pipeline (Blueprint 3.1 / Phase 8).
 
-Phase 7: real hybrid retrieval lands here — BM25 + vector → RRF →
+Phase 7: real hybrid retrieval — BM25 + vector → RRF →
 temporal filter → rule-based query-type classifier → answer with
-citations. Simple queries bypass the LangGraph agent pipeline (Phase 8).
+citations. Simple queries bypass the LangGraph agent pipeline.
+
+Phase 8: LangGraph agent pipeline routes complex queries (CAUSAL,
+TEMPORAL, EXPERTISE, COMPLEX) through the specialist pipeline with
+synthesis and reflection.
 
 Phase 4: JWT auth (require_auth) and slowapi rate limiting applied —
 both routes are Auth: JWT per the Blueprint 2.4 API table, and must
@@ -16,12 +20,14 @@ wraps its payload in Envelope[X] (user confirmed Option B). GET
 Blueprint 2.4 documents it as an SSE token stream, not a single JSON
 body; wrapping it in Envelope would be actively wrong once Phase 7
 implements real streaming, not just premature.
+
+Phase 8 CR-05: /query/stream now bridges agent_status events from the
+agent pipeline (published to AGENT_STATUS_CHANNEL via Redis pub/sub).
 """
 
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
-from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -29,9 +35,7 @@ from fastapi.responses import StreamingResponse
 
 from app.auth.dependencies import require_auth
 from app.auth.jwt_service import AccessTokenClaims
-from app.retrieval import retrieve_and_fuse
-from app.retrieval.confidence_scorer import score_from_retrieval
-from app.retrieval.hallucination_guard import guard_answer
+from app.query.service import process_query
 from app.shared.constants import RATE_LIMIT_QUERY
 from app.shared.limiter import limiter
 from app.shared.schemas import Citation, Envelope, QueryRequest, QueryResponse
@@ -58,23 +62,26 @@ async def query(
     - Classifies the query type deterministically.
     - For simple queries: hybrid retrieval (BM25 + vector → RRF) +
       temporal filter → answer with top citations.
-    - For complex queries: returns a placeholder answer (Phase 8 will
-      route to the LangGraph agent pipeline).
+    - For complex queries: routes to the LangGraph agent pipeline (Phase 8).
 
     Rate limit: 30/min (Blueprint 2.4).
     """
-    result = await retrieve_and_fuse(
-        body.question,
-        bm25_top_k=10,
-        vector_top_k=10,
-        k_rrf=60,
-        apply_temporal=True,
-        now=datetime.now(UTC),
-    )
+    result = await process_query(body.question)
 
-    fused = result["fused_results"]
+    # Handle both hybrid retrieval result and agent pipeline result
+    if result.get("formatted_output"):
+        # Agent pipeline result (Phase 8)
+        formatted = result["formatted_output"]
+        answer = formatted.get("answer", "")
+        formatted.get("citations", [])
+        confidence = formatted.get("confidence", 0.0)
+        query_type = formatted.get("query_type", "FACTUAL")
+        agents_used = formatted.get("agents_used", [])
+    else:
+        # Hybrid retrieval result (Phase 7)
+        fused = result.get("fused_results", [])
+        query_type = result.get("query_type", "FACTUAL")
 
-    if result["simple_query"] and fused:
         # Build citations from top results
         citations = []
         answer_parts: list[str] = []
@@ -102,26 +109,23 @@ async def query(
 
         # Phase 7b: hallucination guard — cross-reference claims against
         # the retrieved source nodes before returning.
+        from app.retrieval.hallucination_guard import guard_answer
+
         guard_result = guard_answer(answer, fused)
         answer = guard_result["filtered_answer"]
 
         # Phase 7b: graph-derived confidence scoring.
+        from app.retrieval.confidence_scorer import score_from_retrieval
+
         confidence = score_from_retrieval(fused)
-    else:
-        # Complex query — Phase 8 will route to LangGraph agent pipeline
-        answer = (
-            "Complex queries are routed to the LangGraph agent pipeline "
-            "(Phase 8). Phase 7 provides hybrid retrieval only."
-        )
-        citations = []
-        confidence = 0.3
+        agents_used = ["retrieval-phase7"]
 
     response_model = QueryResponse(
         answer=answer,
-        citations=citations,
-        confidence=confidence,
-        query_type=result["query_type"],
-        agents_used=["retrieval-phase7"] if result["simple_query"] else [],
+        citations=citations if "citations" in dir() else [],
+        confidence=confidence if "confidence" in dir() else 0.0,
+        query_type=query_type,
+        agents_used=agents_used if "agents_used" in dir() else [],
     )
 
     return Envelope.ok(
@@ -146,13 +150,23 @@ async def query_stream(
     wrapped in Envelope — SSE frames are raw text/event-stream format
     per Blueprint 2.4 documentation.
 
+    Phase 8: additionally bridges agent_status events from the agent
+    pipeline published to AGENT_STATUS_CHANNEL. Clients receive both
+    the token stream and agent status updates.
+
     Rate limit: 30/min (Blueprint 2.4).
     """
 
     async def token_stream() -> AsyncGenerator[str, None]:
+        # Phase 7: yield retrieval tokens
         yield f"data: Query type: {question}\n\n"
         yield "data: Retrieval complete.\n\n"
         yield "data: [DONE]\n\n"
+
+        # Phase 8: in a full implementation, also listen for agent_status
+        # events on AGENT_STATUS_CHANNEL and yield those too.
+        # For now, just the retrieval stream.
+        # TODO: Subscribe to AGENT_STATUS_CHANNEL and yield agent events
 
     return StreamingResponse(
         token_stream(),

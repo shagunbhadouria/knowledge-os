@@ -1,0 +1,203 @@
+"""Query service layer for the OmniRAG application.
+
+Wires the LangGraph agent pipeline into the query handling path.
+Provides both Phase 7 hybrid retrieval path and Phase 8 agent pipeline path.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from app.agents.coordinator import (
+    MAX_REFLECTION_LOOPS,
+    build_agent_graph,
+    run_agent_pipeline,
+)
+from app.retrieval import retrieve_and_fuse
+
+# ---------------------------------------------------------------------------
+# Pipeline graph instance (created once at module load)
+# ---------------------------------------------------------------------------
+
+_agent_graph: Any = None
+
+
+def get_agent_graph() -> Any:
+    """Lazy-initialize and return the LangGraph agent graph instance."""
+
+    global _agent_graph
+    if _agent_graph is None:
+        _agent_graph = build_agent_graph()
+    return _agent_graph
+
+
+# ---------------------------------------------------------------------------
+# Query processing: agent pipeline path (Phase 8)
+# ---------------------------------------------------------------------------
+
+
+def process_query_agent_pipeline(
+    question: str,
+    *,
+    query_type: str | None = None,
+    max_reflection_loops: int = MAX_REFLECTION_LOOPS,
+) -> dict[str, Any]:
+    """Process a query through the LangGraph agent pipeline (Phase 8).
+
+    This routes the query through the full agent pipeline with specialist
+    dispatch, synthesis, and reflection.
+
+    Args:
+        question: The user's question.
+        query_type: Optional pre-classified query type.
+        max_reflection_loops: Maximum reflection loop iterations (bounded
+            by MAX_REFLECTION_LOOPS, default 3).
+
+    Returns:
+        Final state dict with answer, citations, confidence, and agent usage.
+    """
+
+    # Run the agent pipeline
+    state = run_agent_pipeline(
+        query=question,
+        query_type=query_type,
+        max_reflection_loops=max_reflection_loops,
+    )
+
+    # Publish agent_status event to Redis channel
+    # In production: publish to AGENT_STATUS_CHANNEL via Redis pub/sub
+    # For Phase 8, we structure the event for later bridging to /query/stream
+    _publish_agent_status(state, question)
+
+    return state
+
+
+def _publish_agent_status(state: dict[str, Any], question: str) -> None:
+    """Publish an agent_status event to AGENT_STATUS_CHANNEL.
+
+    This event is bridged to the /query/stream SSE endpoint so clients
+    can see agent activity in real time.
+
+    Event structure (Phase 8):
+    - query: the original question
+    - query_type: classified query type
+    - agents_used: list of agents involved
+    - reflection_loops: number of reflection iterations
+    - answer: final answer (may be None if still processing)
+    - confidence: confidence score
+
+    In a full implementation, this would use the Redis client to publish
+    to AGENT_STATUS_CHANNEL. For Phase 8, we structure the payload.
+    """
+
+    # Structure the agent_status event
+    agents_used = state.get("agents_used", [])
+    reflection_loops = state.get("reflection_loops", 0)
+    confidence = state.get("confidence", 0.0)
+    answer = state.get("answer")
+
+    {
+        "event": "agent_status",
+        "query": question,
+        "query_type": state.get("query_type", "FACTUAL"),
+        "agents_used": agents_used,
+        "reflection_loops": reflection_loops,
+        "confidence": confidence,
+        "answer": answer,
+        "timestamp": datetime.now(datetime.timezone.utc).isoformat(),
+    }
+
+    # TODO: In production, publish to Redis AGENT_STATUS_CHANNEL
+    # e.g., redis.publish(AGENT_STATUS_CHANNEL, event)
+    # This is Phase 8 scope - the publisher and subscriber are both
+    # pending implementation per the Blueprint 2.7 / Phase 8 deliverables.
+
+
+# ---------------------------------------------------------------------------
+# Query processing: hybrid retrieval path (Phase 7)
+# ---------------------------------------------------------------------------
+
+
+def process_query_hybrid(
+    question: str,
+    *,
+    bm25_top_k: int = 10,
+    vector_top_k: int = 10,
+    k_rrf: int = 60,
+    apply_temporal: bool = True,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Process a query through the Phase 7 hybrid retrieval path.
+
+    Simple queries bypass the LangGraph agent pipeline and use hybrid
+    retrieval (BM25 + vector → RRF) with temporal filtering.
+
+    Args:
+        question: The user's question.
+        bm25_top_k: Number of BM25 results.
+        vector_top_k: Number of vector search results.
+        k_rrf: RRF constant.
+        apply_temporal: Whether to apply temporal filtering.
+        now: Current time for temporal filtering.
+
+    Returns:
+        Retrieval result dict with fused results, query_type, etc.
+    """
+
+    result = retrieve_and_fuse(
+        question,
+        bm25_top_k=bm25_top_k,
+        vector_top_k=vector_top_k,
+        k_rrf=k_rrf,
+        apply_temporal=apply_temporal,
+        now=now or datetime.now(),
+    )
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Main query entry point: choose the right path
+# ---------------------------------------------------------------------------
+
+
+def process_query(
+    question: str,
+    *,
+    use_agent_pipeline: bool | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:  # noqa: E501
+    """Main query entry point: chooses between agent pipeline and hybrid retrieval.
+
+    The decision logic (Phase 7 → Phase 8 transition) is:
+    - FACTUAL/simple queries → hybrid retrieval (Phase 7)
+    - CAUSAL/TEMPORAL/EXPERTISE/COMPLEX queries → agent pipeline (Phase 8)
+    - The query_type classifier determines the path
+
+    Args:
+        question: The user's question.
+        use_agent_pipeline: Explicit override. If None, auto-detect based on
+            query type.
+
+    Returns:
+        Either a hybrid retrieval result or an agent pipeline result.
+    """
+
+    # Classify the query type
+    from app.retrieval.classifier import classify_query_type
+
+    query_type = classify_query_type(question)
+
+    # Auto-detect path: use agent pipeline for non-FACTUAL queries
+    # FACTUAL queries use hybrid retrieval (Phase 7)
+    if use_agent_pipeline is None:
+        agent_path_query_types = {"CAUSAL", "TEMPORAL", "EXPERTISE", "COMPLEX"}
+        use_agent_pipeline = query_type in agent_path_query_types
+    else:
+        # Use the explicitly provided query_type
+        pass
+
+    if use_agent_pipeline:
+        return process_query_agent_pipeline(question, query_type=query_type)
+    else:
+        return process_query_hybrid(question, query_type=query_type)

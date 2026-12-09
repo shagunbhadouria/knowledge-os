@@ -2865,3 +2865,4 @@ app --strict` clean across 98 files, plus the real-uvicorn-entrypoint
 manual test described above (not part of the automated suite - would
 need a proper integration test with a mockable/killable Mongo
 connection to automate; noted as a gap, not yet built).
+## DEBT — Phase 8: agent_status Redis publish/bridge to /query/stream; chain doesn't call llm_router; /query/stream real SSE; Step 0 guard/confidence/chat_completion_stream/GraphEmptyError unverified; pip-audit CVEs untriaged (2026-12-09)

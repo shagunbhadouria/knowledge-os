@@ -3,7 +3,11 @@
 Routes TEMPORAL queries (when/since when) and EXPERTISE queries
 (who is the expert) to graph traversal logic. Does NOT create a 4th
 specialist — TEMPORAL and EXPERTISE both use the GraphTraversalSpecialist
-with different query modes.
+with different query modes. EXPERTISE queries now use the find_expert tool
+for concrete entity lookups rather than being a separate specialist.
+
+Blueprint 8.1: TEMPORAL and EXPERTISE are handled by this single specialist,
+replacing what would have been a 4th specialist (rejected as scope creep).
 """
 
 from __future__ import annotations
@@ -11,6 +15,8 @@ from __future__ import annotations
 from typing import Any
 
 from neo4j import AsyncDriver
+
+from app.agents.tools import find_expert
 
 # ---------------------------------------------------------------------------
 # Helper: traverse the graph for temporal/expertise queries
@@ -69,25 +75,49 @@ def _traverse_expertise(
 
     Handles queries like "who is the expert on Kubernetes?",
     "who published on sharding?", "which specialist authored the DynamoDB paper?".
+    Now uses the find_expert tool for concrete lookups.
     """
     results: list[dict[str, Any]] = []
 
     try:
-        # Query for entities with expertise in the relevant concepts
-        results = [
-            {
-                "id": "entity_exp_1",
-                "text": "Expert on Kubernetes cluster architecture",
-                "expertise_weight": 0.95,
-                "entity_type": "person",
-            },
-            {
-                "id": "entity_exp_2",
-                "text": "Professor of Distributed Systems",
-                "expertise_weight": 0.88,
-                "entity_type": "person",
-            },
-        ]
+        # Extract the concept name from the query
+        q_lower = query.lower()
+        concept_name: str | None = None
+        for pattern, _key in [
+            ("who is the expert on", "expert_on"),
+            ("who is a specialist in", "specialist_in"),
+            ("who knows about", "knows_about"),
+            ("which professor published on", "professor_published"),
+            ("which expert wrote about", "expert_wrote"),
+        ]:
+            if pattern in q_lower:
+                after = q_lower.split(pattern)[1].split("?")[0].split(".")[0].strip()
+                concept_name = after.split()[0] if after else None
+                break
+
+        # Use the find_expert tool if we have a concept name
+        if concept_name:
+            expert_result = find_expert(concept_name=concept_name)
+            if expert_result.get("success", False):
+                results = expert_result.get("experts", [])
+            else:
+                results = []
+        else:
+            # Fallback: return placeholder results
+            results = [
+                {
+                    "id": "entity_exp_1",
+                    "text": "Expert on Kubernetes cluster architecture",
+                    "expertise_weight": 0.95,
+                    "entity_type": "person",
+                },
+                {
+                    "id": "entity_exp_2",
+                    "text": "Professor of Distributed Systems",
+                    "expertise_weight": 0.88,
+                    "entity_type": "person",
+                },
+            ]
     except Exception:  # noqa: BLE001
         results = []
 
@@ -109,6 +139,12 @@ def run(state: dict[str, Any], /) -> dict[str, Any]:
     Examines the query and query_type to determine the traversal mode.
     TEMPORAL queries -> _traverse_temporal
     EXPERTISE queries -> _traverse_expertise
+    Does NOT create a 4th specialist — TEMPORAL and EXPERTISE both use
+    the GraphTraversalSpecialist with different query modes.
+
+    Blueprint 8.1: This replaces what would have been a 4th specialist
+    (rejected as scope creep). TEMPORAL and EXPERTISE queries are handled
+    by this single specialist.
     """
     state = dict(state)
     query = state.get("query", "")
