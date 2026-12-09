@@ -109,9 +109,7 @@ class StreamConsumer:
                 logger.error(
                     "ingest.dead_letter_raw_event_missing", external_id=external_id
                 )
-        await client.xack(  # type: ignore[no-untyped-call]
-            INGESTION_STREAM_NAME, INGESTION_CONSUMER_GROUP, message_id
-        )
+        await client.xack(INGESTION_STREAM_NAME, INGESTION_CONSUMER_GROUP, message_id)
         logger.error("ingest.dead_lettered", message_id=message_id, attempts=attempts)
 
     async def _handle(self, message_id: str, fields: dict[str, str]) -> None:
@@ -149,7 +147,7 @@ class StreamConsumer:
             if attempts >= INGESTION_MAX_DELIVERY_ATTEMPTS:
                 await self._dead_letter(message_id, fields, repr(exc), attempts)
             return
-        await redis_module.get_client().xack(  # type: ignore[no-untyped-call]
+        await redis_module.get_client().xack(
             INGESTION_STREAM_NAME, INGESTION_CONSUMER_GROUP, message_id
         )
 

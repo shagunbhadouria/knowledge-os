@@ -27,10 +27,10 @@ from app.shared.logger import get_logger
 
 logger = get_logger(__name__)
 
-_client: Redis[str] | None = None
+_client: Redis | None = None
 
 
-def get_client() -> Redis[str]:
+def get_client() -> Redis:
     """Return the process-wide async Redis client singleton.
 
     decode_responses=True so callers get `str` back rather than raw
@@ -54,7 +54,7 @@ async def close_client() -> None:
     if _client is not None:
         # redis-py's asyncio Redis.aclose() exists at runtime but is missing
         # from its own type surface - narrow ignore on this one call.
-        await _client.aclose()  # type: ignore[attr-defined]
+        await _client.aclose()
         _client = None
         logger.info("redis.client_closed")
 
@@ -186,7 +186,8 @@ async def verify_pubsub_ready() -> bool:
     finally:
         if pubsub is not None:
             await pubsub.unsubscribe(AGENT_STATUS_CHANNEL)
-            # redis-py's PubSub.aclose() exists at runtime but is missing
-            # from its own type surface (upstream gap) - narrow ignore on
+            # redis-py's PubSub.aclose() is missing a type annotation
+            # in its own stubs (upstream packaging gap, confirmed at
+            # runtime the method exists and works) - narrow ignore on
             # this one call, not a broad suppression.
-            await pubsub.aclose()  # type: ignore[attr-defined]
+            await pubsub.aclose()  # type: ignore[no-untyped-call]

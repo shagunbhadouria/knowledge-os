@@ -1,3 +1,12 @@
+## Fix — redis.py mypy strict: bare Redis type + correct type: ignore on PubSub.aclose (2026-12-09)
+
+**What was built**: Reverted 2dfc585 regression (Redis[str] generics and wrong # type: ignore[attr-defined] on _client.aclose) that produced the 9 mypy errors CI reported on run 48362286896. Redis is now bare (non-generic per mypy redis stubs); _client.aclose() needs no ignore (mypy resolves it as typed at runtime); pubsub.aclose() keeps # type: ignore[no-untyped-call] (PubSub.aclose is untyped in stubs). Removed 4 unused # type: ignore[no-untyped-call] on xack/xpending/xgroup_destroy call sites (mypy resolves those as typed too).
+
+**Decision/Deviation**: Chose bare Redis over Redis[str]/Redis[Any] - mypy redis stubs treat Redis as non-generic, so any type arg produces type-arg. The one type: ignore retained is narrowly scoped to the single call site mypy flags.
+
+**NOT RUN / NOT DONE**: pip-audit not run in this sandbox; integration tests need live Neo4j/MongoDB/Redis.
+
+---
 ## Phase 8 - CI green: mypy strict, ruff and pytest parity (2026-12-09)
 
 **What was built**: Fixed 59 mypy-strict errors across the Phase 8 agent/query

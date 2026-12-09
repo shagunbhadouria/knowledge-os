@@ -47,7 +47,7 @@ async def _publish(raw_event_id: str = "r1", external_id: str = "ext-1") -> str:
 
 
 async def _pending_count() -> int:
-    info = await redis_module.get_client().xpending(  # type: ignore[no-untyped-call]
+    info = await redis_module.get_client().xpending(
         INGESTION_STREAM_NAME, INGESTION_CONSUMER_GROUP
     )
     return int(info["pending"])
@@ -225,9 +225,7 @@ async def test_run_loop_processes_messages_and_stops_cleanly(
 
 async def test_run_loop_recreates_a_missing_consumer_group(_streams: None) -> None:
     client = redis_module.get_client()
-    await client.xgroup_destroy(  # type: ignore[no-untyped-call]
-        INGESTION_STREAM_NAME, INGESTION_CONSUMER_GROUP
-    )
+    await client.xgroup_destroy(INGESTION_STREAM_NAME, INGESTION_CONSUMER_GROUP)
     await _publish("r1")
     handler = Recorder()
     stop = asyncio.Event()
