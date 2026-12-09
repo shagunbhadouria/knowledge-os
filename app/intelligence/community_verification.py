@@ -12,12 +12,13 @@ API endpoints:
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel
 
 from app.auth.dependencies import require_auth
+from app.auth.jwt_service import AccessTokenClaims
 from app.database.mongo_repository import list_generated_documents
 from app.database.mongodb import get_generated_documents_collection
 from app.shared.constants import KTD_APPROVALS_REQUIRED
@@ -32,8 +33,12 @@ from app.shared.schemas import (
 
 router = APIRouter(prefix="/api/v1", tags=["intelligence"])
 
-_Claims = Depends(require_auth)
+_Claims = Annotated[AccessTokenClaims, Depends(require_auth)]
 logger = get_logger(__name__)
+
+#: Upper bound on documents returned by GET /documents (Blueprint 2.4
+#: paginates this endpoint; no query param for it yet).
+_DOCUMENTS_LIMIT = 50
 
 
 class DocumentApprovalRequest(BaseModel):
@@ -41,6 +46,24 @@ class DocumentApprovalRequest(BaseModel):
     Approval is by user ID only; no request body required."""
 
     pass
+
+
+def _document_out(doc: dict[str, Any]) -> GeneratedDocument:
+    """Map one `generated_documents` Mongo row to its response model.
+
+    `_id` is the only identity a generated document has (it is not a graph
+    node), and `verified_at` is only set once the KTD is promoted - hence
+    the None pass-through rather than an empty string.
+    """
+
+    verified_at = doc.get("verified_at")
+    return GeneratedDocument(
+        id=str(doc.get("_id", "")),
+        doc_type=str(doc.get("doc_type", "")),
+        trust_tier=str(doc.get("trust_tier", "")),
+        approvals_received=int(doc.get("approvals_received", 0)),
+        verified_at=None if verified_at is None else str(verified_at),
+    )
 
 
 @router.get("/documents", response_model=Envelope[DocumentsResponse])
@@ -59,48 +82,13 @@ async def list_documents(
       - `status`: filter by trust_tier (e.g. ai_draft, approved)
     """
 
-    from app.database.mongodb import (
-        get_generated_documents_collection as _get_collection,
+    documents = await list_generated_documents(
+        doc_type=doc_type or None,
+        trust_tier=trust_tier or None,
+        limit=_DOCUMENTS_LIMIT,
     )
 
-    collection = _get_collection()
-
-    query: dict[str, Any] = {}
-
-    if doc_type:
-        query["doc_type"] = doc_type
-
-    if trust_tier:
-        query["trust_tier"] = trust_tier
-
-    documents: list[dict[str, Any]] = await list_generated_documents(
-        collection=collection, query=query
-    )
-
-    # Build response Entities
-    from bson import ObjectId
-
-    resp_docs = []
-    for doc in documents:
-        resp_docs.append(
-            {
-                "id": str(doc.get("_id", ObjectId())),
-                "doc_type": doc.get("doc_type", ""),
-                "trust_tier": doc.get("trust_tier", ""),
-                "approvals_received": doc.get("approvals_received", 0),
-                "approvals_required": doc.get(
-                    "approvals_required", KTD_APPROVALS_REQUIRED
-                ),
-                # fmt: off toxic line
-                "trigger": doc.get("trigger", ""),
-                "generated_at": doc.get("generated_at"),
-                "verified_at": doc.get("verified_at"),
-            }
-        )
-
-    from app.shared.schemas import DocumentsResponse as _DocumentsResponse
-
-    data = _DocumentsResponse(documents=resp_docs)
+    data = DocumentsResponse(documents=[_document_out(doc) for doc in documents])
     return Envelope.ok(data, request_id=request.state.request_id)
 
 
@@ -146,7 +134,7 @@ async def approve_document(
 
         raise HTTPException(status_code=404, detail="Document not found")
 
-    user_id = claims.subject if hasattr(claims, "subject") else "anonymous"
+    user_id = claims.user_id
 
     # Check if this user has already approved this document
     approvals_received = doc.get("approvals_received", 0)
@@ -161,16 +149,8 @@ async def approve_document(
 
     if user_approved:
         # Already approved - still return success but with ALREADY_APPROVED
-        from app.shared.schemas import DocumentApprovalResponse as _Response
-
         data = DocumentApprovalResponse(
-            document=GeneratedDocument(
-                id=document_id,
-                doc_type=doc.get("doc_type", ""),
-                trust_tier=doc.get("trust_tier", "ai_draft"),
-                approvals_received=approvals_received,
-                verified_at=doc.get("verified_at"),
-            ),
+            document=_document_out(doc),
             approvals_received=approvals_received,
             verified=doc.get("trust_tier", "") == "approved",
         )
@@ -202,20 +182,16 @@ async def approve_document(
     # Re-fetch the updated document
     updated_doc = await collection.find_one({"_id": obj_id})
 
-    from app.shared.schemas import DocumentApprovalResponse as _Response
-    from app.shared.schemas import GeneratedDocument as _GeneratedDocument
+    if updated_doc is None:
+        from fastapi import HTTPException
 
-    generated_doc = _GeneratedDocument(
-        id=document_id,
-        doc_type=updated_doc.get("doc_type", ""),
-        trust_tier=updated_doc.get("trust_tier", "ai_draft"),
-        approvals_received=updated_doc.get("approvals_received", 0),
-        verified_at=updated_doc.get("verified_at"),
-    )
+        raise HTTPException(
+            status_code=500, detail="Document disappeared during approval"
+        )
 
-    data = _Response(
-        document=generated_doc,
-        approvals_received=updated_doc.get("approvals_received", 0),
+    data = DocumentApprovalResponse(
+        document=_document_out(updated_doc),
+        approvals_received=int(updated_doc.get("approvals_received", 0)),
         verified=updated_doc.get("trust_tier", "") == "approved",
     )
     return Envelope.ok(data, request_id=request.state.request_id)

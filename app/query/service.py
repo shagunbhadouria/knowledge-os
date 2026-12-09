@@ -102,9 +102,12 @@ async def get_cached_query(
     if raw is None:
         return None
     try:
-        return json.loads(raw)
+        parsed: Any = json.loads(raw)
     except (json.JSONDecodeError, TypeError):
         return None
+    # A cache entry written by another shape (or by hand) is a miss, not a
+    # dict: json.loads returns Any, so narrow before returning it.
+    return parsed if isinstance(parsed, dict) else None
 
 
 async def set_cached_query(

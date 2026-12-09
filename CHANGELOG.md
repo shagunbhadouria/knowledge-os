@@ -1,3 +1,6 @@
+## 2026-12-10 — fix(phase8-agents): get the agents line through the quality gate
+
+Merged master in, then cleared mypy strict (was 51 errors in 11 files, now 0 in 142): the EXPERTISE_IN read moved into repository.list_experts_for_concept so routes issue no Cypher, gaps/experts/documents responses are built as typed models, and GeneratedDocument.verified_at + KTD_CHECK_INTERVAL_SECONDS were the two genuinely missing pieces. Also removed a dead count block left inside list_unanswered_questions and the always-None _get_neot4j_driver stub.
 ## Phase 11 — Comprehensive documentation per R-90 (2026-12-09)
 **What was built**:
 - Added Phase 10 observability/metrics module (`app/shared/metrics.py`) with MetricsRecorder singleton for request latency tracking per-endpoint and query-typed latency

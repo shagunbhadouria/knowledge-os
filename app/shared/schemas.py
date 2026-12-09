@@ -230,6 +230,9 @@ class GeneratedDocument(BaseModel):
     doc_type: str
     trust_tier: str
     approvals_received: int
+    # Set only once a KTD is promoted at KTD_APPROVALS_REQUIRED approvals
+    # (Blueprint 2.3's generated_documents.verified_at column).
+    verified_at: str | None = None
 
 
 class DocumentsResponse(BaseModel):

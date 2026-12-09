@@ -73,12 +73,15 @@ from app.shared.limiter import limiter
 from app.shared.schemas import (
     DriftResponse,
     Envelope,
+    Expert,
     ExpertsResponse,
+    Gap,
     GapsResponse,
     GraphHistoryResponse,
     GraphNode,
     GraphNodesResponse,
     NodeDetailResponse,
+    QuestionOut,
     WorkspaceStatusResponse,
 )
 
@@ -100,11 +103,17 @@ async def list_gaps(
 
     Query param `limit` paginates the results."""
 
-    questions = await repository.list_unanswered_questions(limit=limit)
+    rows = await repository.list_unanswered_questions(limit=limit)
 
     data = GapsResponse(
-        gaps=questions,
-        unanswered_questions=await repository.get_unanswered_question_count(),
+        gaps=[Gap(**row) for row in rows],
+        # QuestionNode (app/graph/models.py) carries no id property - its
+        # text is the natural key ask_count is aggregated on, so it is the
+        # only identifier available without inventing one.
+        unanswered_questions=[
+            QuestionOut(id=row["text"], text=row["text"], ask_count=row["ask_count"])
+            for row in rows
+        ],
     )
     return Envelope.ok(data, request_id=request.state.request_id)
 
@@ -145,48 +154,28 @@ async def experts_for_concept(
     NotFoundError if concept does not exist.
     """
 
-    # Query Neo4j for EXPERTISE_IN relationships
-
-    from app.database.neo4j import get_driver
+    # The read lives in the repository layer (R-48): routes issue no Cypher.
     from app.shared.constants import (
         GAP_RISK_HIGH,
         GAP_RISK_LOW,
         GAP_RISK_MEDIUM,
     )
 
-    driver = get_driver()
+    rows = await repository.list_experts_for_concept(concept)
 
-    # First, check if the concept exists
-    concept_check = await driver.run(
-        "MATCH (c:Concept {name: $name}) RETURN count(c) AS exists",
-        name=concept,
-    )
-    concept_record = await concept_check.single()
-    if not concept_record or concept_record["exists"] == 0:
-        from app.shared.errors import NotFoundError
-
+    if rows is None:
         raise NotFoundError(f"Concept '{concept}' not found")
 
-    # Query EXPERTISE_IN relationships
-    expertise_result = await driver.run(
-        "MATCH (e:Entity)-[r:EXPERTISE_IN]->(c:Concept {name: $name}) "
-        "RETURN e.canonical_name AS entity_name, "
-        "       r.contribution_score AS contribution_score, "
-        "       r.contribution_count AS contribution_count "
-        "ORDER BY r.contribution_score DESC",
-        name=concept,
-    )
-    expertise_records = await expertise_result.data()
-
-    experts = []
-    for record in expertise_records:
-        experts.append(
-            {
-                "entity_name": record["entity_name"],
-                "contribution_score": record["contribution_score"],
-                "contribution_count": record["contribution_count"],
-            }
+    # An Entity's natural key is canonical_name - the same identity
+    # GET /graph/nodes already reports as GraphNode.id.
+    experts = [
+        Expert(
+            entity_id=str(row["entity_name"]),
+            name=str(row["entity_name"]),
+            contribution_score=float(row["contribution_score"]),
         )
+        for row in rows
+    ]
 
     # Calculate gap_risk
     total_experts = len(experts)
@@ -194,9 +183,9 @@ async def experts_for_concept(
         gap_risk = GAP_RISK_MEDIUM
     else:
         # Find top contributor's share of total score
-        total_score = sum(e["contribution_score"] for e in experts)
+        total_score = sum(e.contribution_score for e in experts)
         if total_score > 0:
-            top_share = experts[0]["contribution_score"] / total_score
+            top_share = experts[0].contribution_score / total_score
         else:
             top_share = 1.0
 

@@ -373,6 +373,11 @@ GAP_RISK_HIGH = "high"
 # Inactivity threshold after which an Entity is considered stale and a
 # KTD is triggered. Checked asynchronously in the app lifespan.
 KTD_INACTIVITY_DAYS = 30
+# How often the lifespan background task (ktd_monitor_loop) rescans for
+# stale entities. Hourly: the trigger is measured in days, so a faster
+# scan finds nothing new and only costs a Neo4j round trip (R-38: the
+# interval is never inlined at the call site).
+KTD_CHECK_INTERVAL_SECONDS = 3600
 
 # --- API ---
 API_VERSION = "v1"

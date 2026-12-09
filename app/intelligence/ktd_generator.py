@@ -18,11 +18,8 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from motor.motor_asyncio import AsyncIOMotorDatabase
-
 from app.config import get_settings
 from app.database.mongodb import get_generated_documents_collection
-from app.database.neo4j import get_driver
 from app.shared.logger import get_logger
 
 logger = get_logger(__name__)
@@ -75,22 +72,6 @@ KTD_TEMPLATE_VARS = (
     "generated_at",
     "approvals_required",
 )
-
-
-async def _get_neot4j_driver() -> AsyncIOMotorDatabase | None:
-    """Get a Neo4j driver session for reading Entity nodes.
-
-    Returns the driver or None if Neo4j is not available.
-    """
-    try:
-        driver = get_driver()
-        if driver is None:
-            return None
-        # We need to read from Neo4j to find stale entities
-        # Use the session to run queries
-        return None  # Will be passed from the caller
-    except Exception:
-        return None
 
 
 async def _find_stale_entities(driver: Any) -> list[dict[str, Any]]:

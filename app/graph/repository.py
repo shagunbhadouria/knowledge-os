@@ -152,15 +152,39 @@ async def list_unanswered_questions(
         for r in records
     ]
 
+
+async def list_experts_for_concept(
+    concept: str, *, driver: AsyncDriver | None = None
+) -> list[dict[str, Any]] | None:
+    """Entities with an EXPERTISE_IN relationship to *concept*, highest
+    contribution_score first - backs GET /experts/{concept} (Phase 9).
+
+    Returns None when no Concept node has that name, which the route maps
+    to NotFoundError; an existing concept with no contributors is an empty
+    list, not None. Both queries are value-parameterised (R-54).
+    """
+
     driver = driver or get_driver()
     async with driver.session() as session:
-        result = await session.run(
-            "MATCH (q:Question {answered: false}) RETURN count(q) AS c"
+        concept_check = await session.run(
+            "MATCH (c:Concept {name: $name}) RETURN count(c) AS exists",
+            name=concept,
         )
-        record = await result.single()
-        return record["c"] if record else 0
+        concept_record = await concept_check.single()
+        if not concept_record or concept_record["exists"] == 0:
+            return None
 
-        return record["c"] if record else 0
+        result = await session.run(
+            "MATCH (e:Entity)-[r:EXPERTISE_IN]->(c:Concept {name: $name}) "
+            "RETURN e.canonical_name AS entity_name, "
+            "       r.contribution_score AS contribution_score, "
+            "       r.contribution_count AS contribution_count "
+            "ORDER BY r.contribution_score DESC",
+            name=concept,
+        )
+        rows: list[dict[str, Any]] = await result.data()
+
+    return rows
 
 
 async def list_nodes_by_label(
