@@ -64,6 +64,7 @@ from app.graph.label_registry import (
 from app.graph.label_registry import NodeLabel as NodeLabel
 from app.graph.label_registry import _coerce_neo4j_datetimes, _record_properties
 from app.graph.models import DecisionNode, DecisionWithDecider, SourceNode
+from app.shared.constants import GAP_ASK_COUNT_THRESHOLD
 
 
 async def get_node_counts_by_label(
@@ -114,8 +115,12 @@ async def get_unanswered_question_count(driver: AsyncDriver | None = None) -> in
         )
         record = await result.single()
         return record["c"] if record else 0
+
+
 async def list_unanswered_questions(
-    limit: int, *, driver: AsyncDriver | None = None,
+    limit: int,
+    *,
+    driver: AsyncDriver | None = None,
 ) -> list[dict[str, Any]]:
     """List Question nodes with answered=false and ask_count > GAP_ASK_COUNT_THRESHOLD,
     ordered by ask_count desc, limited by *limit*.
@@ -137,7 +142,11 @@ async def list_unanswered_questions(
         {
             "text": r["text"],
             "asked_by": r["asked_by"],
-            "asked_at": r["asked_at"].isoformat() if hasattr(r["asked_at"], "isoformat") else str(r["asked_at"]),
+            "asked_at": (
+                r["asked_at"].isoformat()
+                if hasattr(r["asked_at"], "isoformat")
+                else str(r["asked_at"])
+            ),
             "ask_count": r["ask_count"],
         }
         for r in records
@@ -150,7 +159,6 @@ async def list_unanswered_questions(
         )
         record = await result.single()
         return record["c"] if record else 0
-
 
         return record["c"] if record else 0
 

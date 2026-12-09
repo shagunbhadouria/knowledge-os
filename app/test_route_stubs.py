@@ -8,7 +8,6 @@ for the full breakdown of where each section moved.
 import pytest
 
 from app.auth.jwt_service import issue_token_pair
-from app.shared.constants import GAP_ASK_COUNT_THRESHOLD
 from app.testing_support import api_client
 
 # (method, path, json_body) for the remaining stub endpoints (Blueprint

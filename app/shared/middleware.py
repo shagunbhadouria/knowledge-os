@@ -28,13 +28,12 @@ from starlette.middleware.cors import CORSMiddleware
 from app.config import get_settings
 from app.shared.errors import OmniRAGError, RateLimitError
 from app.shared.logger import get_logger
-from app.shared.metrics import get_instance, MetricsRecorder
+from app.shared.metrics import get_instance
 from app.shared.schemas import Envelope
 
 logger = get_logger(__name__)
 
 _REQUEST_ID_HEADER = "X-Request-ID"
-
 
 
 class RequestContextMiddleware(BaseHTTPMiddleware):

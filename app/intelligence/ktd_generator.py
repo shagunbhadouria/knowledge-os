@@ -20,9 +20,9 @@ from typing import Any
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from app.config import get_settings
 from app.database.mongodb import get_generated_documents_collection
 from app.database.neo4j import get_driver
-from app.config import get_settings
 from app.shared.logger import get_logger
 
 logger = get_logger(__name__)

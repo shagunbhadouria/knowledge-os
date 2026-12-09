@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from app.agents.coordinator import (
@@ -30,8 +30,7 @@ from app.retrieval import retrieve_and_fuse
 # TTL in constants: QUERY_CACHE_TTL_SECONDS = 300
 # Invalidation via version counter incremented by ingestion consumer
 # ---------------------------------------------------------------------------
-
-from app.shared.constants import QUERY_CACHE_TTL_SECONDS, CACHE_VERSION
+from app.shared.constants import CACHE_VERSION, QUERY_CACHE_TTL_SECONDS
 
 _agent_graph: Any = None
 
@@ -79,6 +78,7 @@ def _cache_key(question: str, filters: Any | None, version: int = 1) -> str:
     filters_json = json.dumps(filters, sort_keys=True) if filters else ""
     composite = f"{normalized}{filters_json}{CACHE_VERSION}"
     return f"query:{hashlib.sha256(composite.encode()).hexdigest()}"
+
 
 async def get_cached_query(
     redis_client: Any, question: str, filters: Any | None, version: int = 1
@@ -198,7 +198,7 @@ def _publish_agent_status(state: dict[str, Any], question: str) -> None:
     confidence = state.get("confidence", 0.0)
     answer = state.get("answer")
 
-    event = {
+    _event = {
         "event": "agent_status",
         "query": question,
         "query_type": state.get("query_type", "FACTUAL"),
@@ -208,6 +208,7 @@ def _publish_agent_status(state: dict[str, Any], question: str) -> None:
         "answer": answer,
         "timestamp": datetime.now(datetime.timezone.utc).isoformat(),
     }
+    del _event  # placeholder for future Redis publish
 
     # TODO: In production, publish to Redis AGENT_STATUS_CHANNEL
     # e.g., redis.publish(AGENT_STATUS_CHANNEL, event)

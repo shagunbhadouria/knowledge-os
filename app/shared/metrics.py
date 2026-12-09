@@ -37,11 +37,17 @@ class MetricsRecorder:
     ) -> None:
         """Record a request's latency and status for the given endpoint."""
         self._request_count[endpoint] = self._request_count.get(endpoint, 0) + 1
-        self._request_latency[endpoint] = self._request_latency.get(endpoint, 0) + latency_ms  # noqa: E501
+        self._request_latency[endpoint] = (
+            self._request_latency.get(endpoint, 0) + latency_ms
+        )  # noqa: E501
         if 400 <= status_code < 500:
-            self._client_error_count[endpoint] = self._client_error_count.get(endpoint, 0) + 1  # noqa: E501
+            self._client_error_count[endpoint] = (
+                self._client_error_count.get(endpoint, 0) + 1
+            )  # noqa: E501
         elif 500 <= status_code < 600:
-            self._server_error_count[endpoint] = self._server_error_count.get(endpoint, 0) + 1  # noqa: E501
+            self._server_error_count[endpoint] = (
+                self._server_error_count.get(endpoint, 0) + 1
+            )  # noqa: E501
 
     def record_query_latency(self, query_type: str, latency_ms: float) -> None:
         """Record latency for a database/query operation by type."""
