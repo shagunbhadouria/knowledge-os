@@ -368,5 +368,10 @@ GAP_RISK_LOW = "low"
 GAP_RISK_MEDIUM = "medium"
 GAP_RISK_HIGH = "high"
 
+# --- Knowledge Transfer Document (Phase 9) ---
+# Inactivity threshold after which an Entity is considered stale and a
+# KTD is triggered. Checked asynchronously in the app lifespan.
+KTD_INACTIVITY_DAYS = 30
+
 # --- API ---
 API_VERSION = "v1"
