@@ -2,10 +2,18 @@
 
 Wires the LangGraph agent pipeline into the query handling path.
 Provides both Phase 7 hybrid retrieval path and Phase 8 agent pipeline path.
+
+Rule R-101: named constants come from app.shared.constants.
+Rule R-33: shared schemas live in app/shared/schemas.py.
+Rule R-36: fail fast on startup if config missing.
+Rule R-54: parameterised queries only.
+Rule R-48: this module issues Cypher and returns typed domain objects.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import UTC, datetime
 from typing import Any
 
@@ -17,19 +25,111 @@ from app.agents.coordinator import (
 from app.retrieval import retrieve_and_fuse
 
 # ---------------------------------------------------------------------------
-# Pipeline graph instance (created once at module load)
+# Redis query cache (Phase 8 / Blueprint 2.7)
+# key = sha256(normalized_question + filters_json + cache_version)
+# TTL in constants: QUERY_CACHE_TTL_SECONDS = 300
+# Invalidation via version counter incremented by ingestion consumer
 # ---------------------------------------------------------------------------
+from app.shared.constants import CACHE_VERSION, QUERY_CACHE_TTL_SECONDS
 
 _agent_graph: Any = None
 
 
 def get_agent_graph() -> Any:
     """Lazy-initialize and return the LangGraph agent graph instance."""
-
     global _agent_graph
     if _agent_graph is None:
         _agent_graph = build_agent_graph()
     return _agent_graph
+
+
+# ---------------------------------------------------------------------------
+# Query cache helpers
+# ---------------------------------------------------------------------------
+
+
+def _normalize_question(question: str) -> str:
+    """Normalize a question for use in cache keys.
+
+    - Lowercase and strip whitespace
+    - Collapse internal runs of whitespace to single space
+    - This ensures that semantically identical questions with
+      different capitalisation/spacing map to the same cache key.
+    """
+    return " ".join(question.strip().lower().split())
+
+
+def _cache_key(question: str, filters: Any | None, version: int = 1) -> str:
+    """Compute the Redis cache key for a query.
+
+    Format: "query:{sha256(normalized_question + filters_json + version)}"
+
+    Args:
+        question: The user's question.
+        filters: Optional query filters dict (serialised to JSON).
+        version: Cache version counter. Incremented when the schema
+            or caching strategy changes, forcing a cache miss for old
+            queries.
+
+    Returns:
+        The full Redis cache key string.
+    """
+    normalized = _normalize_question(question)
+    filters_json = json.dumps(filters, sort_keys=True) if filters else ""
+    composite = f"{normalized}{filters_json}{CACHE_VERSION}"
+    return f"query:{hashlib.sha256(composite.encode()).hexdigest()}"
+
+
+async def get_cached_query(
+    redis_client: Any, question: str, filters: Any | None, version: int = 1
+) -> dict[str, Any] | None:
+    """Look up a previously cached query result from Redis.
+
+    If a cached result exists and has not expired (TTL), return it.
+    Otherwise return None to indicate a cache miss.
+
+    Args:
+        redis_client: Async Redis client instance.
+        question: The user's question.
+        filters: Optional query filters dict.
+        version: Cache version counter (default 1).
+
+    Returns:
+        The cached dict result, or None if not found / expired.
+    """
+    key = _cache_key(question, filters, version)
+    raw = await redis_client.get(key)
+    if raw is None:
+        return None
+    try:
+        parsed: Any = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    # A cache entry written by another shape (or by hand) is a miss, not a
+    # dict: json.loads returns Any, so narrow before returning it.
+    return parsed if isinstance(parsed, dict) else None
+
+
+async def set_cached_query(
+    redis_client: Any,
+    question: str,
+    filters: Any | None,
+    version: int,
+    result: dict[str, Any],
+) -> None:
+    """Store a query result in the Redis cache with TTL.
+
+    The cache entry expires after QUERY_CACHE_TTL_SECONDS (300s).
+
+    Args:
+        redis_client: Async Redis client instance.
+        question: The user's question.
+        filters: Optional query filters dict.
+        version: Cache version counter.
+        result: The query result dict to cache.
+    """
+    key = _cache_key(question, filters, version)
+    await redis_client.set(key, json.dumps(result), ex=QUERY_CACHE_TTL_SECONDS)
 
 
 # ---------------------------------------------------------------------------
@@ -89,6 +189,10 @@ def _publish_agent_status(state: dict[str, Any], question: str) -> None:
 
     In a full implementation, this would use the Redis client to publish
     to AGENT_STATUS_CHANNEL. For Phase 8, we structure the payload.
+
+    Args:
+        state: The agent pipeline state dict.
+        question: The original user question.
     """
 
     # Structure the agent_status event
@@ -97,7 +201,7 @@ def _publish_agent_status(state: dict[str, Any], question: str) -> None:
     confidence = state.get("confidence", 0.0)
     answer = state.get("answer")
 
-    {
+    _event = {
         "event": "agent_status",
         "query": question,
         "query_type": state.get("query_type", "FACTUAL"),
@@ -107,6 +211,7 @@ def _publish_agent_status(state: dict[str, Any], question: str) -> None:
         "answer": answer,
         "timestamp": datetime.now(UTC).isoformat(),
     }
+    del _event  # placeholder for future Redis publish
 
     # TODO: In production, publish to Redis AGENT_STATUS_CHANNEL
     # e.g., redis.publish(AGENT_STATUS_CHANNEL, event)

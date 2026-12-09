@@ -64,6 +64,7 @@ from app.graph.label_registry import (
 from app.graph.label_registry import NodeLabel as NodeLabel
 from app.graph.label_registry import _coerce_neo4j_datetimes, _record_properties
 from app.graph.models import DecisionNode, DecisionWithDecider, SourceNode
+from app.shared.constants import GAP_ASK_COUNT_THRESHOLD
 
 
 async def get_node_counts_by_label(
@@ -114,6 +115,76 @@ async def get_unanswered_question_count(driver: AsyncDriver | None = None) -> in
         )
         record = await result.single()
         return record["c"] if record else 0
+
+
+async def list_unanswered_questions(
+    limit: int,
+    *,
+    driver: AsyncDriver | None = None,
+) -> list[dict[str, Any]]:
+    """List Question nodes with answered=false and ask_count > GAP_ASK_COUNT_THRESHOLD,
+    ordered by ask_count desc, limited by *limit*.
+
+    Backs GET /gaps (Phase 9).
+    """
+
+    driver = driver or get_driver()
+    async with driver.session() as session:
+        result = await session.run(
+            "MATCH (q:Question) WHERE q.answered = false AND q.ask_count > $threshold "
+            "RETURN q.text AS text, q.asked_by AS asked_by, q.asked_at AS asked_at, "
+            "q.ask_count AS ask_count ORDER BY q.ask_count DESC SKIP 0 LIMIT $limit",
+            threshold=GAP_ASK_COUNT_THRESHOLD,
+        )
+        records = await result.data()
+
+    return [
+        {
+            "text": r["text"],
+            "asked_by": r["asked_by"],
+            "asked_at": (
+                r["asked_at"].isoformat()
+                if hasattr(r["asked_at"], "isoformat")
+                else str(r["asked_at"])
+            ),
+            "ask_count": r["ask_count"],
+        }
+        for r in records
+    ]
+
+
+async def list_experts_for_concept(
+    concept: str, *, driver: AsyncDriver | None = None
+) -> list[dict[str, Any]] | None:
+    """Entities with an EXPERTISE_IN relationship to *concept*, highest
+    contribution_score first - backs GET /experts/{concept} (Phase 9).
+
+    Returns None when no Concept node has that name, which the route maps
+    to NotFoundError; an existing concept with no contributors is an empty
+    list, not None. Both queries are value-parameterised (R-54).
+    """
+
+    driver = driver or get_driver()
+    async with driver.session() as session:
+        concept_check = await session.run(
+            "MATCH (c:Concept {name: $name}) RETURN count(c) AS exists",
+            name=concept,
+        )
+        concept_record = await concept_check.single()
+        if not concept_record or concept_record["exists"] == 0:
+            return None
+
+        result = await session.run(
+            "MATCH (e:Entity)-[r:EXPERTISE_IN]->(c:Concept {name: $name}) "
+            "RETURN e.canonical_name AS entity_name, "
+            "       r.contribution_score AS contribution_score, "
+            "       r.contribution_count AS contribution_count "
+            "ORDER BY r.contribution_score DESC",
+            name=concept,
+        )
+        rows: list[dict[str, Any]] = await result.data()
+
+    return rows
 
 
 async def list_nodes_by_label(

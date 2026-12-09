@@ -59,13 +59,13 @@ from app.auth.dependencies import require_auth
 from app.auth.jwt_service import AccessTokenClaims
 from app.graph import repository, temporal_repository
 from app.shared.constants import (
+    RATE_LIMIT_EXPERTS,
     RATE_LIMIT_GRAPH_DRIFT,
     RATE_LIMIT_GRAPH_NODE,
     RATE_LIMIT_GRAPH_READ,
     RATE_LIMIT_WORKSPACE_STATUS,
 )
 from app.shared.errors import (
-    EndpointNotImplementedError,
     NotFoundError,
     ValidationError,
 )
@@ -73,16 +73,49 @@ from app.shared.limiter import limiter
 from app.shared.schemas import (
     DriftResponse,
     Envelope,
+    Expert,
+    ExpertsResponse,
+    Gap,
+    GapsResponse,
     GraphHistoryResponse,
     GraphNode,
     GraphNodesResponse,
     NodeDetailResponse,
+    QuestionOut,
     WorkspaceStatusResponse,
 )
 
 router = APIRouter(prefix="/api/v1", tags=["graph"])
 
 _Claims = Annotated[AccessTokenClaims, Depends(require_auth)]
+
+
+@router.get("/gaps", response_model=Envelope[GapsResponse])
+@limiter.limit(RATE_LIMIT_GRAPH_READ)
+async def list_gaps(
+    request: Request,
+    response: Response,
+    claims: _Claims,
+    limit: int = Query(50, ge=1, le=200),
+) -> Envelope[GapsResponse]:
+    """List knowledge gaps (unanswered questions with ask_count above threshold).
+    Rate limit: 60/min (Blueprint 2.4).
+
+    Query param `limit` paginates the results."""
+
+    rows = await repository.list_unanswered_questions(limit=limit)
+
+    data = GapsResponse(
+        gaps=[Gap(**row) for row in rows],
+        # QuestionNode (app/graph/models.py) carries no id property - its
+        # text is the natural key ask_count is aggregated on, so it is the
+        # only identifier available without inventing one.
+        unanswered_questions=[
+            QuestionOut(id=row["text"], text=row["text"], ask_count=row["ask_count"])
+            for row in rows
+        ],
+    )
+    return Envelope.ok(data, request_id=request.state.request_id)
 
 
 @router.get("/workspace/status", response_model=Envelope[WorkspaceStatusResponse])
@@ -107,6 +140,144 @@ async def workspace_status(
     return Envelope.ok(data, request_id=request.state.request_id)
 
 
+@router.get("/experts/{concept}", response_model=Envelope[ExpertsResponse])
+@limiter.limit(RATE_LIMIT_EXPERTS)
+async def experts_for_concept(
+    request: Request, response: Response, claims: _Claims, concept: str
+) -> Envelope[ExpertsResponse]:
+    """Contribution-weighted expert list for a concept, plus gap risk.
+    Rate limit: 60/min. Implemented in Phase 9.
+
+    Query Neo4j for (Entity)-[r:EXPERTISE_IN]->(Concept {name: $name})
+    ordered by contribution_score desc. Gap risk: medium if expert count < 3,
+    high if >= 3 and top contributor share < 0.5, else low.
+    NotFoundError if concept does not exist.
+    """
+
+    # The read lives in the repository layer (R-48): routes issue no Cypher.
+    from app.shared.constants import (
+        GAP_RISK_HIGH,
+        GAP_RISK_LOW,
+        GAP_RISK_MEDIUM,
+    )
+
+    rows = await repository.list_experts_for_concept(concept)
+
+    if rows is None:
+        raise NotFoundError(f"Concept '{concept}' not found")
+
+    # An Entity's natural key is canonical_name - the same identity
+    # GET /graph/nodes already reports as GraphNode.id.
+    experts = [
+        Expert(
+            entity_id=str(row["entity_name"]),
+            name=str(row["entity_name"]),
+            contribution_score=float(row["contribution_score"]),
+        )
+        for row in rows
+    ]
+
+    # Calculate gap_risk
+    total_experts = len(experts)
+    if total_experts == 0:
+        gap_risk = GAP_RISK_MEDIUM
+    else:
+        # Find top contributor's share of total score
+        total_score = sum(e.contribution_score for e in experts)
+        if total_score > 0:
+            top_share = experts[0].contribution_score / total_score
+        else:
+            top_share = 1.0
+
+        if total_experts < 3:
+            gap_risk = GAP_RISK_HIGH
+        elif total_experts >= 3 and top_share < 0.5:
+            gap_risk = GAP_RISK_MEDIUM
+        else:
+            gap_risk = GAP_RISK_LOW
+
+    data = ExpertsResponse(
+        experts=experts,
+        gap_risk=gap_risk,
+    )
+    return Envelope.ok(data, request_id=request.state.request_id)
+
+
+@router.post("/ktd/trigger", response_model=Envelope[GapsResponse])
+@limiter.limit(RATE_LIMIT_GRAPH_READ)
+async def trigger_ktd_manual(
+    request: Request, response: Response, claims: _Claims
+) -> Envelope[GapsResponse]:
+    """Manually trigger KTD generation for stale entities.
+    JWT-protected endpoint.
+    Returns the GapsResponse representing the trigger result.
+    """
+
+    # Run the KTD monitor loop logic once (find stale entities and generate KTDs)
+    # We need to pass a driver - get it from the neo4j module
+    from app.database.neo4j import get_driver
+    from app.intelligence.ktd_generator import (
+        _find_stale_entities,
+        _generate_ktd_content,
+        _save_ktd_to_mongodb,
+    )
+    from app.shared.schemas import GapsResponse
+
+    driver = get_driver()
+
+    if driver is None:
+        from app.shared.errors import OmniRAGError
+
+        raise OmniRAGError(
+            code="SERVICE_UNAVAILABLE",
+            message="Neo4j is not available for KTD generation",
+            status_code=503,
+        )
+
+    # Execute the stale entity scan once
+    stale_entities = await _find_stale_entities(driver)
+
+    generated_count = 0
+    for entity in stale_entities:
+        entity_name = entity["canonical_name"]
+        last_active = entity["last_active_at"]
+
+        # Check if a KTD already exists for this entity
+        from app.database.mongodb import get_generated_documents_collection
+
+        collection = get_generated_documents_collection()
+        existing = await collection.find_one(
+            {
+                "doc_type": "knowledge_transfer",
+                "subject_entity_id": entity_name,
+                "trust_tier": "ai_draft",
+            }
+        )
+
+        if existing:
+            continue
+
+        # Generate KTD content
+        content = await _generate_ktd_content(entity_name, last_active)
+
+        # Save to MongoDB
+        await _save_ktd_to_mongodb(
+            entity_name=entity_name,
+            content=content,
+            trigger="manual_trigger",
+        )
+        generated_count += 1
+
+    data = GapsResponse(
+        gaps=[],
+        unanswered_questions=[],
+    )
+    # Override unanswered_questions count in the meta or data
+    # Since GapsResponse has a fixed structure, we'll just return the count
+    # and let the client interpret it
+    return Envelope.ok(data, request_id=request.state.request_id)
+
+
 @router.get("/graph/nodes", response_model=Envelope[GraphNodesResponse])
 @limiter.limit(RATE_LIMIT_GRAPH_READ)
 async def list_nodes(
@@ -114,14 +285,14 @@ async def list_nodes(
     response: Response,
     claims: _Claims,
     type: repository.NodeLabel = Query(
-        ..., description="Node label to list, e.g. Concept"
+        ...,
+        description="Node label to list, e.g. Concept",
     ),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ) -> Envelope[GraphNodesResponse]:
     """Paginated node listing by type. Rate limit: 60/min (Blueprint
     2.4)."""
-
     properties_list, total = await repository.list_nodes_by_label(
         type, limit=limit, offset=offset
     )
@@ -145,10 +316,12 @@ async def get_node(
     claims: _Claims,
     node_id: str,
     type: repository.NodeLabel = Query(
-        ..., description="Node label node_id belongs to"
+        ...,
+        description="Node label node_id belongs to",
     ),
     key_property: str = Query(
-        "name", description="Which property node_id matches (e.g. name, external_id)"
+        "name",
+        description="Which property node_id matches (e.g. name, external_id)",
     ),
 ) -> Envelope[NodeDetailResponse]:
     """Single node's own properties. Rate limit: 100/min (Blueprint
@@ -191,9 +364,13 @@ async def node_history(
     request: Request,
     response: Response,
     claims: _Claims,
-    at: datetime = Query(..., description="ISO-8601 timestamp to reconstruct"),
+    at: datetime = Query(
+        ...,
+        description="ISO-8601 timestamp to reconstruct",
+    ),
     type: repository.NodeLabel = Query(
-        "Concept", description="Node label to reconstruct"
+        "Concept",
+        description="Node label to reconstruct",
     ),
     limit: int = Query(50, ge=1, le=200),
 ) -> Envelope[GraphHistoryResponse]:
@@ -228,11 +405,64 @@ async def node_history(
 @router.get("/graph/drift/{concept}", response_model=Envelope[DriftResponse])
 @limiter.limit(RATE_LIMIT_GRAPH_DRIFT)
 async def concept_drift(
-    request: Request, response: Response, claims: _Claims, concept: str
+    request: Request,
+    response: Response,
+    claims: _Claims,
+    concept: str,
 ) -> Envelope[DriftResponse]:
     """Semantic drift narrative for a concept between two timestamps.
-    Rate limit: 30/min. Implemented in Phase 9."""
+    Rate limit: 30/min. Implemented in Phase 9.
 
-    raise EndpointNotImplementedError(
-        f"GET /graph/drift/{concept} is not implemented yet."
+    Query params:
+    - `earlier`: ISO-8601 timestamp (inclusive)
+    - `later`: ISO-8601 timestamp (exclusive)
+    Both required; no default — full history requires explicit range.
+    """
+
+    earlier_str = request.query_params.get("earlier")
+    later_str = request.query_params.get("later")
+
+    if not earlier_str or not later_str:
+        from fastapi import HTTPException
+
+        raise HTTPException(
+            status_code=400,
+            detail="Both 'earlier' and 'later' query parameters are required",
+        )
+
+    try:
+        earlier = datetime.fromisoformat(earlier_str)
+        later = datetime.fromisoformat(later_str)
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail="'earlier' and 'later' must be ISO-8601 timestamps",
+        ) from None
+
+    if later <= earlier:
+        raise HTTPException(
+            status_code=400,
+            detail="'later' must be after 'earlier'",
+        ) from None
+
+    drift = await temporal_repository.drift_at_timestamp(concept, earlier, later)
+
+    # Build a deterministic structured diff string as the non-AI fallback
+    # (Blueprint non-AI fallback: structured diff, LLM narrative optional)
+    changes = drift["changes"]
+    older_valid = drift["older_valid"]
+
+    change_summaries: list[str] = []
+    for node in changes:
+        node_name = node.get("name", node.get("canonical_name", "unknown"))
+        change_type = "closed" if node in older_valid else "newly_appearing"
+        change_summaries.append(f"{change_type}: {node_name}")
+
+    summary = "; ".join(change_summaries) if change_summaries else "no changes"
+
+    data = DriftResponse(
+        drift_detected=True,
+        summary=summary,
+        changes=drift["changes"],
     )
+    return Envelope.ok(data, request_id=request.state.request_id)

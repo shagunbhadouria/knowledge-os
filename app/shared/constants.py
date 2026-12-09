@@ -95,6 +95,7 @@ CONFIDENCE_VERY_LOW_THRESHOLD = 0.30
 
 # --- Caching ---
 QUERY_CACHE_TTL_SECONDS = 300
+CACHE_VERSION = 1
 
 # --- Rate limits (requests per minute unless noted) — Blueprint 2.4 ---
 RATE_LIMIT_AUTH_GOOGLE = "20/minute"
@@ -356,6 +357,27 @@ REVERSAL_PHRASES = (
 # sub being verified (app.database.redis.verify_pubsub_ready), not a
 # working pub/sub feature with no publisher to test it against.
 AGENT_STATUS_CHANNEL = "omnirag:agent_status"
+
+# --- Knowledge gap detection (Phase 9) ---
+# Threshold for Question nodes' ask_count to surface as knowledge gaps.
+# Questions with ask_count >= this value are surfaced via GET /gaps.
+GAP_ASK_COUNT_THRESHOLD = 5
+
+# --- Gap risk levels (Phase 9) ---
+# Ranking contribution_score + gap_risk (low/medium/high) for experts per concept.
+GAP_RISK_LOW = "low"
+GAP_RISK_MEDIUM = "medium"
+GAP_RISK_HIGH = "high"
+
+# --- Knowledge Transfer Document (Phase 9) ---
+# Inactivity threshold after which an Entity is considered stale and a
+# KTD is triggered. Checked asynchronously in the app lifespan.
+KTD_INACTIVITY_DAYS = 30
+# How often the lifespan background task (ktd_monitor_loop) rescans for
+# stale entities. Hourly: the trigger is measured in days, so a faster
+# scan finds nothing new and only costs a Neo4j round trip (R-38: the
+# interval is never inlined at the call site).
+KTD_CHECK_INTERVAL_SECONDS = 3600
 
 # --- API ---
 API_VERSION = "v1"

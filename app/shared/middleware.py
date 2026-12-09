@@ -1,9 +1,9 @@
-"""Request ID, error handling, CORS, secure headers, and logging middleware.
+"""Request ID, error handling, CORS, secure headers, logging, and metrics middleware.
 
 Rule R-NEW: every request gets a correlation_id that propagates into
 every log entry for that request. Rule R-28: every error response uses
 the standard envelope. Rule R-59: error responses never leak stack
-traces or internal paths.
+traces or internal paths. Metrics recorded per-process (see app.shared.metrics).
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from starlette.middleware.cors import CORSMiddleware
 from app.config import get_settings
 from app.shared.errors import OmniRAGError, RateLimitError
 from app.shared.logger import get_logger
+from app.shared.metrics import get_instance
 from app.shared.schemas import Envelope
 
 logger = get_logger(__name__)
@@ -38,8 +39,8 @@ _REQUEST_ID_HEADER = "X-Request-ID"
 class RequestContextMiddleware(BaseHTTPMiddleware):
     """Assigns (or reuses) a correlation ID per request, binds it into
     structlog context for every log line emitted while handling this
-    request, logs request in/out with duration, and echoes the ID back
-    in the response header."""
+    request, logs request in/out with duration, echoes the ID back
+    in the response header, and records request metrics."""
 
     async def dispatch(
         self,
@@ -64,6 +65,14 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             path=request.url.path,
             status_code=response.status_code,
             duration_ms=duration_ms,
+        )
+
+        # Record metrics via the singleton
+        recorder = get_instance()
+        recorder.record_request(
+            endpoint=request.url.path,
+            latency_ms=duration_ms,
+            status_code=response.status_code,
         )
 
         response.headers[_REQUEST_ID_HEADER] = request_id

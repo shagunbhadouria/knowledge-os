@@ -208,13 +208,20 @@ class QuestionOut(BaseModel):
     ask_count: int
 
 
+class Gap(BaseModel):
+    text: str
+    asked_by: str
+    asked_at: str
+    ask_count: int
+
+
 class KnowledgeGap(BaseModel):
     concept: str
     ask_count: int
 
 
 class GapsResponse(BaseModel):
-    gaps: list[KnowledgeGap]
+    gaps: list[Gap]
     unanswered_questions: list[QuestionOut]
 
 
@@ -223,6 +230,9 @@ class GeneratedDocument(BaseModel):
     doc_type: str
     trust_tier: str
     approvals_received: int
+    # Set only once a KTD is promoted at KTD_APPROVALS_REQUIRED approvals
+    # (Blueprint 2.3's generated_documents.verified_at column).
+    verified_at: str | None = None
 
 
 class DocumentsResponse(BaseModel):

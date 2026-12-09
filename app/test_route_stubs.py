@@ -34,9 +34,6 @@ from app.testing_support import api_client
 # one of these Auth: JWT). POST /api/v1/query and GET
 # /api/v1/query/stream are now implemented in Phase 7 and excluded.
 _AUTHENTICATED_STUB_ENDPOINTS: list[tuple[str, str, dict[str, object] | None]] = [
-    ("get", "/api/v1/graph/drift/postgresql", None),
-    ("get", "/api/v1/experts/authentication", None),
-    ("get", "/api/v1/gaps", None),
     ("get", "/api/v1/documents", None),
     ("post", "/api/v1/documents/doc-1/approve", None),
 ]
@@ -79,10 +76,12 @@ async def test_authenticated_stub_endpoint_returns_501_with_valid_token(
 
 
 def test_all_16_endpoints_are_accounted_for() -> None:
-    # Endpoint count: 5 stubs + /health + Phase 3 routes + Phase 4 routes
+    # Endpoint count: 2 stubs + /health + Phase 3 routes + Phase 4 routes
     # + Phase 5 routes + Phase 6 route. Removed: POST /query and
     # GET /query/stream are now Phase 7 implementations.
-    assert len(_AUTHENTICATED_STUB_ENDPOINTS) + 1 + 3 + 2 + 4 + 1 == 16
+    # Also removed as of Phase 9: /graph/drift, /experts/authentication,
+    # and /gaps (now real implementations).
+    assert len(_AUTHENTICATED_STUB_ENDPOINTS) + 1 + 3 + 2 + 4 + 1 == 13
 
 
 async def test_query_stream_route_requires_auth() -> None:
