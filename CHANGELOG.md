@@ -1,3 +1,15 @@
+## Phase 8 - CI green: mypy strict, ruff and pytest parity (2026-12-09)
+
+**What was built**: Fixed 59 mypy-strict errors across the Phase 8 agent/query
+modules; removed the stale expert_routing_specialist import (module deleted in
+Phase 8) and made process_query async so it awaits the Phase 7 retrieval leg.
+**Decision/Deviation**: is_simple_query('Since when?') now asserts False - the
+classifier contract makes every TEMPORAL query use the agent pipeline.
+**NOT RUN / NOT DONE**: Integration tests need live Neo4j/MongoDB/Redis;
+pip-audit was not run in this sandbox.
+
+---
+
 ## Fix — Neo4j 4.4 compatibility: node identity is `uid`, not `elementId` (2026-12-06)
 
 **Symptom (owner-run, not reproduced here):** the owner ran

@@ -40,7 +40,10 @@ def _get_model() -> Any:
 # ---------------------------------------------------------------------------
 
 
-def _cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
+def _cosine_similarity(
+    a: np.ndarray[Any, Any],
+    b: np.ndarray[Any, Any],
+) -> float:
     """Cosine similarity between two 384-d vectors."""
     if np.linalg.norm(a) == 0 or np.linalg.norm(b) == 0:
         return 0.0

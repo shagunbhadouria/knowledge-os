@@ -69,14 +69,23 @@ async def query(
     result = await process_query(body.question)
 
     # Handle both hybrid retrieval result and agent pipeline result
+    citations: list[Citation] = []
+
     if result.get("formatted_output"):
         # Agent pipeline result (Phase 8)
         formatted = result["formatted_output"]
-        answer = formatted.get("answer", "")
-        formatted.get("citations", [])
-        confidence = formatted.get("confidence", 0.0)
-        query_type = formatted.get("query_type", "FACTUAL")
-        agents_used = formatted.get("agents_used", [])
+        answer = str(formatted.get("answer", ""))
+        citations = [
+            Citation(
+                source_id=str(c.get("source_id", "")),
+                url=c.get("url"),
+                excerpt=c.get("excerpt"),
+            )
+            for c in formatted.get("citations", [])
+        ]
+        confidence = float(formatted.get("confidence", 0.0))
+        query_type = str(formatted.get("query_type", "FACTUAL"))
+        agents_used = list(formatted.get("agents_used", []))
     else:
         # Hybrid retrieval result (Phase 7)
         fused = result.get("fused_results", [])
@@ -122,10 +131,10 @@ async def query(
 
     response_model = QueryResponse(
         answer=answer,
-        citations=citations if "citations" in dir() else [],
-        confidence=confidence if "confidence" in dir() else 0.0,
+        citations=citations,
+        confidence=confidence,
         query_type=query_type,
-        agents_used=agents_used if "agents_used" in dir() else [],
+        agents_used=agents_used,
     )
 
     return Envelope.ok(
