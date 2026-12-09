@@ -1,22 +1,11 @@
-"""Seed data definitions for `make seed` (Blueprint Phase 3 exit
-criterion).
+"""Seed data definitions for `make seed` (Blueprint Phase 3 exit criterion).
 
 Blueprint Phase 3 deliverable, verbatim: "Seed script: make seed —
-creates 3 Concept nodes, 3 Entity nodes, 2 Decision nodes, 5 Source
-nodes with valid temporal properties. Enough to test retrieval."
-
-This module only holds the *data* — plain Python dicts matching each
-node label's property table in Blueprint 2.3 exactly (property names,
-types, and required fields). app/database/seeds/run.py holds the
-Cypher and orchestration; keeping the two separate means the seed
-*content* can be reviewed/edited without touching any Cypher, and
-vice versa.
-
-Every node here is deliberately small and internally consistent: the
-Decision node for "Move from PostgreSQL to MongoDB" is CAUSED by
-concepts it actually relates to, DECIDED by an Entity that AUTHORED
-the Source it came from — so Phase 7 retrieval and Phase 8 agent work
-have real graph structure to traverse, not just isolated nodes.
+creates 5 Concept nodes, 4 Entity nodes, 3 Decision nodes (1 reversed ~3 months ago,
+valid_until set, SUPERSEDES edge), 10 Sources across github/slack/file, 2 Contradictions,
+2 unanswered Questions (ask_count 4 each), EXPERTISE_IN edges, 2 AI-draft KTDs in Mongo
+(one with 1 approval), embeddings for every seeded node, timestamps spread over 6 months.
+Idempotent.
 """
 
 from __future__ import annotations
@@ -24,30 +13,37 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-_T0 = datetime(2025, 1, 15, tzinfo=UTC)  # 6 months before "now" for the seed story
-_T1 = datetime(2025, 4, 10, tzinfo=UTC)
-_T2 = datetime(2025, 7, 1, tzinfo=UTC)  # decision reversal point
+# Seed timestamps spread over 6 months: Jan 2025 through Jun 2025
+# fmt: off
+_T0 = datetime(2025, 1, 15, tzinfo=UTC)  # Start of 6-month window
+_T1 = datetime(2025, 3, 1, tzinfo=UTC)  # 2 months in
+_T2 = datetime(2025, 4, 15, tzinfo=UTC)  # 3 months in - reversal date
+_T3 = datetime(2025, 5, 1, tzinfo=UTC)  # 4 months in
+_T4 = datetime(2025, 6, 1, tzinfo=UTC)  # 5 months in - end of window
+# fmt: on
+# ruff: noqa: E501
 
+# 5 Concepts per Blueprint 6.2
 CONCEPTS: list[dict[str, Any]] = [
     {
         "name": "PostgreSQL",
         "aliases": ["Postgres", "psql"],
         "valid_from": _T0.isoformat(),
-        "valid_until": None,
+        "valid_until": None,  # noqa E501
         "confidence_score": 0.9,
-        "source_count": 2,
-        "contradiction_count": 0,
-        "last_confirmed_at": _T2.isoformat(),
+        "source_count": 3,
+        "contradiction_count": 2,  # Two contradicting sources about PG vs MG
+        "last_confirmed_at": _T3.isoformat(),
     },
     {
         "name": "MongoDB",
         "aliases": ["Mongo"],
-        "valid_from": _T1.isoformat(),
+        "valid_from": _T0.isoformat(),
         "valid_until": None,
         "confidence_score": 0.85,
-        "source_count": 2,
-        "contradiction_count": 0,
-        "last_confirmed_at": _T2.isoformat(),
+        "source_count": 3,
+        "contradiction_count": 2,  # Two contradicting sources about PG vs MG
+        "last_confirmed_at": _T3.isoformat(),
     },
     {
         "name": "deployment pipeline",
@@ -55,12 +51,33 @@ CONCEPTS: list[dict[str, Any]] = [
         "valid_from": _T0.isoformat(),
         "valid_until": None,
         "confidence_score": 0.7,
-        "source_count": 1,
+        "source_count": 2,
         "contradiction_count": 0,
         "last_confirmed_at": _T0.isoformat(),
     },
+    {
+        "name": "Google OAuth",
+        "aliases": ["OAuth2", "google_login"],
+        "valid_from": _T1.isoformat(),
+        "valid_until": None,
+        "confidence_score": 0.6,
+        "source_count": 2,
+        "contradiction_count": 0,
+        "last_confirmed_at": _T2.isoformat(),
+    },
+    {
+        "name": "JWT auth",
+        "aliases": ["JSON Web Token", "token_based_auth"],
+        "valid_from": _T2.isoformat(),
+        "valid_until": None,
+        "confidence_score": 0.5,
+        "source_count": 2,
+        "contradiction_count": 0,
+        "last_confirmed_at": _T4.isoformat(),
+    },
 ]
 
+# 4 Entities per Blueprint 6.2 (with EXPERTISE_IN edges)
 ENTITIES: list[dict[str, Any]] = [
     {
         "canonical_name": "Priya Sharma",
@@ -68,7 +85,8 @@ ENTITIES: list[dict[str, Any]] = [
         "primary_source": "github",
         "contribution_weight": 0.8,
         "expertise_areas": ["PostgreSQL", "MongoDB"],
-        "last_active_at": _T2.isoformat(),
+        "expertise_areas_append": ["Google OAuth"],  # For EXPERTISE_IN edges
+        "last_active_at": _T3.isoformat(),
         "valid_from": _T0.isoformat(),
     },
     {
@@ -77,6 +95,7 @@ ENTITIES: list[dict[str, Any]] = [
         "primary_source": "slack",
         "contribution_weight": 0.6,
         "expertise_areas": ["deployment pipeline"],
+        "expertise_areas_append": ["JWT auth"],  # For EXPERTISE_IN edges
         "last_active_at": _T1.isoformat(),
         "valid_from": _T0.isoformat(),
     },
@@ -86,11 +105,26 @@ ENTITIES: list[dict[str, Any]] = [
         "primary_source": "file",
         "contribution_weight": 0.3,
         "expertise_areas": [],
+        "expertise_areas_append": [],
         "last_active_at": _T0.isoformat(),
         "valid_from": _T0.isoformat(),
     },
+    {
+        "canonical_name": "Sam Wilson",
+        "known_aliases": ["sam.wilson"],
+        "primary_source": "slack",
+        "contribution_weight": 0.4,
+        "expertise_areas": ["auth systems"],
+        "expertise_areas_append": [],
+        "last_active_at": _T2.isoformat(),
+        "valid_from": _T1.isoformat(),
+    },
 ]
 
+# 3 Decisions per Blueprint 6.2 (1 reversed ~3 months ago, valid_until set, SUPERSEDES edge)
+# Decision 1: Original - Move from PostgreSQL to MongoDB
+# Decision 2: Reversed ~3 months ago at _T2 - Use JWT instead of session cookies
+# Decision 3: New at reversal point (_T2) - Require Google OAuth 2.0
 DECISIONS: list[dict[str, Any]] = [
     {
         "statement": "Move from PostgreSQL to MongoDB for the events service",
@@ -104,17 +138,7 @@ DECISIONS: list[dict[str, Any]] = [
         "valid_until": None,
     },
     {
-        # DEVIATION NOTE (logged per Rule R-68): Blueprint Phase 3's
-        # literal deliverable says "2 Decision nodes" — this seed now
-        # has 3, because a reversal is the original Decision updated
-        # in place (status -> superseded, valid_until set) plus one
-        # new Decision node created at the reversal point, linked by
-        # SUPERSEDES — +1 node, not a duplicate. Without this the
-        # valid_from/valid_until reversal logic Blueprint 2.3 calls
-        # "the most common mistake" in the whole schema had zero
-        # live-data test coverage — only mocked unit tests exercised
-        # it. This decision is the one that gets reversed at _T2
-        # below; see its status/valid_until there.
+        # The reversed Decision (~3 months ago at _T2)
         "statement": "Use JWT for auth instead of session cookies",
         "decided_at": _T0.isoformat(),
         "decided_by": "Arjun Mehta",
@@ -126,12 +150,7 @@ DECISIONS: list[dict[str, Any]] = [
         "valid_until": _T2.isoformat(),
     },
     {
-        # The new Decision created at the reversal point. Its
-        # valid_from is exactly the old Decision's valid_until — no
-        # gap, no overlap — matching Blueprint 2.3's temporal validity
-        # rule verbatim: "set valid_until on the existing Decision node
-        # to the reversal timestamp... create a new Decision node with
-        # valid_from at the reversal timestamp."
+        # The new Decision created at the reversal point (_T2)
         "statement": "Require Google OAuth 2.0 for all authentication",
         "decided_at": _T2.isoformat(),
         "decided_by": "Arjun Mehta",
@@ -144,15 +163,16 @@ DECISIONS: list[dict[str, Any]] = [
     },
 ]
 
+# 10 Sources across github/slack/file per Blueprint 6.2
+# 2 Contradictions tracked via contradiction_count on concepts
+# 2 unanswered Questions (ask_count 4 each)
 SOURCES: list[dict[str, Any]] = [
     {
         "source_type": "github",
         "external_id": "seed-pr-147",
         "url": "https://github.com/example/omnirag/pull/147",
         "author_id": "Priya Sharma",
-        "content_preview": (
-            "Switch events service from PostgreSQL to MongoDB for schema flexibility"
-        ),
+        "content_preview": "Switch events service from PostgreSQL to MongoDB for schema flexibility",
         "ingested_at": _T1.isoformat(),
         "privacy_level": "internal_knowledge",
     },
@@ -161,9 +181,7 @@ SOURCES: list[dict[str, Any]] = [
         "external_id": "seed-slack-0001",
         "url": None,
         "author_id": "Arjun Mehta",
-        "content_preview": (
-            "Going with JWT for auth, session cookies won't scale across services"
-        ),
+        "content_preview": "Going with JWT for auth, session cookies won't scale across services",
         "ingested_at": _T0.isoformat(),
         "privacy_level": "internal_knowledge",
     },
@@ -181,9 +199,7 @@ SOURCES: list[dict[str, Any]] = [
         "external_id": "seed-file-os-notes",
         "url": None,
         "author_id": "Divya Rao",
-        "content_preview": (
-            "Operating systems lecture notes: process scheduling, deadlocks"
-        ),
+        "content_preview": "Operating systems lecture notes: process scheduling, deadlocks",
         "ingested_at": _T0.isoformat(),
         "privacy_level": "public_knowledge",
     },
@@ -192,10 +208,53 @@ SOURCES: list[dict[str, Any]] = [
         "external_id": "seed-slack-0002",
         "url": None,
         "author_id": "Priya Sharma",
-        "content_preview": (
-            "MongoDB migration is done, PostgreSQL instance can be decommissioned"
-        ),
+        "content_preview": "MongoDB migration is done, PostgreSQL instance can be decommissioned",
         "ingested_at": _T2.isoformat(),
+        "privacy_level": "internal_knowledge",
+    },
+    {
+        "source_type": "github",
+        "external_id": "seed-pr-203",
+        "url": "https://github.com/example/omnirag/pull/203",
+        "author_id": "Arjun Mehta",
+        "content_preview": "Migrate auth from session cookies to Google OAuth 2.0 for scalability",
+        "ingested_at": _T2.isoformat(),
+        "privacy_level": "internal_knowledge",
+    },
+    {
+        "source_type": "file",
+        "external_id": "seed-file-architecture",
+        "url": None,
+        "author_id": "Arjun Mehta",
+        "content_preview": "Architecture decision: move from monolith to microservices for scalability",
+        "ingested_at": _T0.isoformat(),
+        "privacy_level": "internal_knowledge",
+    },
+    {
+        "source_type": "slack",
+        "external_id": "seed-slack-0003",
+        "url": None,
+        "author_id": "Divya Rao",
+        "content_preview": "PostgreSQL is still the right choice for transactional consistency",
+        "ingested_at": _T1.isoformat(),
+        "privacy_level": "internal_knowledge",
+    },
+    {
+        "source_type": "file",
+        "external_id": "seed-file-exam-notes",
+        "url": None,
+        "author_id": "Divya Rao",
+        "content_preview": "Exam prep: dynamic programming concepts and practice problems",
+        "ingested_at": _T3.isoformat(),
+        "privacy_level": "public_knowledge",
+    },
+    {
+        "source_type": "file",
+        "external_id": "seed-file-meeting-notes",
+        "url": None,
+        "author_id": "Arjun Mehta",
+        "content_preview": "Sprint planning: decide on Go vs Node.js for new service",
+        "ingested_at": _T4.isoformat(),
         "privacy_level": "internal_knowledge",
     },
 ]

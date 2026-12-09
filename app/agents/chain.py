@@ -46,24 +46,27 @@ def retrieve(state: dict[str, Any], /) -> dict[str, Any]:
     """Run hybrid retrieval and fuse ranks via RRF.
 
     If retrieved_context is already populated, this node is a no-op.
+    Calls retrieve_and_fuse() from the retrieval pipeline and uses its results.
+    If it returns nothing, sets an empty retrieved_context.
     """
     state = dict(state)
     if state.get("retrieved_context"):
         return state
 
     query = state.get("query", "")
-    state.get("query_type", "FACTUAL")
 
-    # In a full implementation, this would call the retrieval router.
-    # For now, populate a placeholder so the pipeline can continue.
-    state["retrieved_context"] = [
-        {
-            "id": f"node_{i}",
-            "text": f"placeholder result {i} for query: {query[:30]}...",
-            "node_type": "Concept",
-        }
-        for i in range(5)
-    ]
+    # Call the real retrieval pipeline
+    from app.retrieval import retrieve_and_fuse as _raff
+
+    result = _raff(
+        query,
+        bm25_top_k=10,
+        vector_top_k=10,
+        k_rrf=60,
+    )
+    fused = result.get("fused_results", [])
+    # Always set retrieved_context from real results (may be empty)
+    state["retrieved_context"] = fused
     return state
 
 

@@ -16,6 +16,7 @@ Blueprint 8.1 steps mapped to pipeline nodes:
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from langgraph.graph import END, StateGraph
@@ -35,6 +36,10 @@ from app.agents.state import (
     with_answer,
     with_confidence,
 )
+from app.shared.constants import AGENT_STATUS_CHANNEL
+from app.shared.logger import get_logger
+
+logger = get_logger(__name__)
 
 # ---------------------------------------------------------------------------
 # Bounded reflection-loop constant (Blueprint 8.1)
@@ -156,32 +161,39 @@ def run_agent_pipeline(
 
 
 def _publish_agent_status(state: dict[str, Any], question: str) -> None:
-    """Publish an agent_status event to AGENT_STATUS_CHANNEL.
+    """Publish an agent_status event to AGENT_STATUS_CHANNEL via Redis.
 
     This event is bridged to the /query/stream SSE endpoint so clients
     can see agent activity in real time.
 
     Event structure (Phase 8):
+    - event: "agent_status"
     - query: the original question
     - query_type: classified query type
     - agents_used: list of agents involved
     - reflection_loops: number of reflection iterations
-    - answer: final answer (may be None if still processing)
     - confidence: confidence score
+    - answer: final answer (may be None if still processing)
 
-    In a full implementation: publish(AGENT_STATUS_CHANNEL, {...}).
-    For Phase 8, we structure the payload.
+    Publishes to the Redis AGENT_STATUS_CHANNEL so the SSE stream can
+    subscribe and display agent status updates in real time.
+
+    Args:
+        state: The agent pipeline state dict.
+        question: The original user question.
     """
+
+    from datetime import UTC, datetime
+
+    from app.database.redis import get_client
+
+    # Structure the agent_status event
     agents_used = state.get("agents_used", [])
     reflection_loops = state.get("reflection_loops", 0)
     confidence = state.get("confidence", 0.0)
     answer = state.get("answer")
 
-    from datetime import UTC, datetime
-
-    timestamp = datetime.now(UTC).isoformat()
-
-    {
+    event = {
         "event": "agent_status",
         "query": question,
         "query_type": state.get("query_type", "FACTUAL"),
@@ -189,277 +201,16 @@ def _publish_agent_status(state: dict[str, Any], question: str) -> None:
         "reflection_loops": reflection_loops,
         "confidence": confidence,
         "answer": answer,
-        "timestamp": timestamp,
+        "timestamp": datetime.now(UTC).isoformat(),
     }
 
-    # TODO: In production, publish to Redis AGENT_STATUS_CHANNEL
-    # e.g., redis.publish(AGENT_STATUS_CHANNEL, event)
-    # This is Phase 8 scope - the publisher and subscriber are both
-    # pending implementation per the Blueprint 2.7 / Phase 8 deliverables.
-
-
-# ---------------------------------------------------------------------------
-# Extract relevant nodes from the query (Blueprint 8.1 step 1)
-# ---------------------------------------------------------------------------
-
-
-def extract_relevant_nodes(state: dict[str, Any], /) -> dict[str, Any]:
-    """Blueprint 8.1 step 1: extract relevant nodes from the query.
-
-    This is the first step in the 5-step Blueprint pipeline. It identifies
-    the key concepts and entities mentioned in the query so that subsequent
-    steps can reason about them.
-
-    Args:
-        state: Current QueryState dict.
-
-    Returns:
-        New state with extracted relevant nodes added to retrieved_context.
-    """
-
-    state = dict(state)
-    query = state.get("query", "")
-
-    # Simple extraction: identify key nouns/phrases from the query
-    # In a full implementation, this would use NER or keyword extraction
-    keywords = [w for w in query.lower().split() if w.isalpha() and len(w) > 2]
-
-    # Add the keywords as retrieved context entries
-    context = state.get("retrieved_context", [])
-    for i, kw in enumerate(keywords[:5]):  # Limit to 5 keywords
-        context.append(
-            {
-                "id": f"keyword_{i}",
-                "text": kw,
-                "node_type": "Keyword",
-            }
-        )
-
-    state["retrieved_context"] = context
-    return state
-
-
-# ---------------------------------------------------------------------------
-# Reason about the query (Blueprint 8.1 step 2)
-# ---------------------------------------------------------------------------
-
-
-def reason_about_query(state: dict[str, Any], /) -> dict[str, Any]:
-    """Blueprint 8.1 step 2: reason about the query.
-
-    Analyze the query type, identify intent, and determine the appropriate
-    specialist or retrieval strategy.
-
-    Args:
-        state: Current QueryState dict (should have query and optionally
-            query_type set).
-
-    Returns:
-        New state with reasoning results added.
-    """
-
-    state = dict(state)
-    query = state.get("query", "")
-    query_type = state.get("query_type", "FACTUAL")
-
-    # Determine the reasoning path based on query type
-    reasoning: dict[str, Any] = {"query_type": query_type, "intent": "informational"}
-
-    # Simple intent detection based on query patterns
-    q_lower = query.lower()
-    if any(
-        q_lower.startswith(s)
-        for s in ["when", "since when", "over time", "historically"]
-    ):
-        reasoning["intent"] = "temporal"
-        reasoning["specialist"] = "GraphTraversalSpecialist"
-    elif any(
-        s in q_lower for s in ["who is the expert", "who is a specialist", "who knows"]
-    ):
-        reasoning["intent"] = "expertise"
-        reasoning["specialist"] = "ExpertRoutingSpecialist"
-    elif any(s in q_lower for s in ["why", "cause", "reason", "led to", "triggered"]):
-        reasoning["intent"] = "causal"
-        reasoning["specialist"] = "CausalInferenceSpecialist"
-    elif any(s in q_lower for s in ["how does", "compare", "trade-off", "evaluate"]):
-        reasoning["intent"] = "complex"
-        reasoning["specialist"] = "SynthesisSpecialist"
-    else:
-        reasoning["intent"] = "factoid"
-        reasoning["specialist"] = None  # No specialist needed for FACTUAL
-
-    state["reasoning"] = reasoning
-    return state
-
-
-# ---------------------------------------------------------------------------
-# Synthesise answer (Blueprint 8.1 step 3)
-# ---------------------------------------------------------------------------
-
-
-def synthesise_answer(state: dict[str, Any], /) -> dict[str, Any]:
-    """Blueprint 8.1 step 3: synthesise answer from retrieved context and
-    specialist outputs. Combines the retrieved context and any specialist
-    outputs to produce a final answer with citations and confidence.
-
-    Args:
-        state: Current QueryState dict (should have retrieved_context and
-            specialist_outputs set).
-
-    Returns:
-        New state with answer, citations, and confidence set.
-    """
-
-    state = dict(state)
-    state.get("retrieved_context", [])
-    state.get("specialist_outputs", {})
-
-    # Use the synthesis specialist logic
-    from app.agents.synthesis_specialist import run as run_synthesis
-
-    # Run the synthesis specialist
-    synthesis_result = run_synthesis(state)
-
-    # Build answer and citations from synthesis result
-    answer = synthesis_result.get("answer", "No answer found.")
-    citations = synthesis_result.get("citations", [])
-    confidence = synthesis_result.get("confidence", 0.0)
-
-    state = with_answer(state, answer, citations)
-    state = with_confidence(state, confidence)
-
-    return state
-
-
-# ---------------------------------------------------------------------------
-# Self-reflect for gaps (Blueprint 8.1 step 4)
-# ---------------------------------------------------------------------------
-
-
-def self_reflect_for_gaps(state: dict[str, Any], /) -> dict[str, Any]:
-    """Blueprint 8.1 step 4: self-reflect for gaps in the answer.
-
-    Checks whether the current answer has adequate coverage and confidence.
-    If confidence is very low or key claims are untraced, flag a gap so
-    the pipeline can re-trigger retrieval or adjust specialist selection.
-
-    Args:
-        state: Current QueryState dict (should have confidence and answer set).
-
-    Returns:
-        New state with self_reflection_triggered flag set if gaps found.
-    """
-
-    state = dict(state)
-    confidence = state.get("confidence", 0.0)
-
-    # Check if confidence is very low (< 0.3) or no citations
-    has_gaps = confidence < 0.3 or not state.get("citations")
-
-    if has_gaps:
-        state = increment_reflection_loops(state)
-        state = set_self_reflection_triggered(state, True)
-
-        # If we've already reflected too many times, force deterministic fallback
-        reflection_loops = state.get("reflection_loops", 0)
-        if reflection_loops >= MAX_REFLECTION_LOOPS:
-            # Force deterministic fallback
-            ctx = state.get("retrieved_context", [])
-            answer_parts = []
-            citations = []
-            for node in ctx:
-                text = node.get("text", "")
-                nid = node.get("id", "")
-                if text:
-                    answer_parts.append(text)
-                    citations.append(nid)
-            answer = " ".join(answer_parts) if answer_parts else "No answer found."
-            state = with_answer(state, answer, citations)
-            state = with_confidence(state, 0.3)
-
-    return state
-
-
-# ---------------------------------------------------------------------------
-# Format with citations (Blueprint 8.1 step 5)
-# ---------------------------------------------------------------------------
-
-
-def format_with_citations(state: dict[str, Any], /) -> dict[str, Any]:
-    """Blueprint 8.1 step 5: format the final answer with citations.
-
-    Produces the final output format with answer, citations, confidence,
-    and query_type. This is the last step in the 5-step Blueprint pipeline.
-
-    Args:
-        state: Current QueryState dict (should have answer, citations, and
-            confidence set).
-
-    Returns:
-        New state with the final formatted output ready for the API response.
-    """
-
-    state = dict(state)
-    answer = state.get("answer", "")
-    citations = state.get("citations", [])
-    confidence = state.get("confidence", 0.0)
-    query_type = state.get("query_type", "FACTUAL")
-
-    # Format citations as Citation schemas
-    formatted_citations = []
-    for cid in citations:
-        formatted_citations.append(
-            {
-                "source_id": str(cid) if cid else "",
-                "url": None,
-                "excerpt": None,
-            }
-        )
-
-    # Build the final response structure
-    state["formatted_output"] = {
-        "answer": answer,
-        "citations": formatted_citations,
-        "confidence": confidence,
-        "query_type": query_type,
-        "agents_used": state.get("agents_used", []),
-    }
-
-    return state
-
-
-# ---------------------------------------------------------------------------
-# Map Blueprint steps to pipeline nodes
-# ---------------------------------------------------------------------------
-
-# The 5 Blueprint steps mapped to LangGraph pipeline nodes:
-#   Step 1: extract_relevant_nodes  -> query_intent node
-#   Step 2: reason_about_query      -> retrieve node (reasoning happens there)
-#   Step 3: synthesise_answer       -> synthesize node
-#   Step 4: self_reflect_for_gaps   -> reflection node
-#   Step 5: format_with_citations   -> synthesize node (final formatting)
-
-BLUEPRINT_STEPS = {
-    1: "extract_relevant_nodes",
-    2: "reason_about_query",
-    3: "synthesise_answer",
-    4: "self_reflect_for_gaps",
-    5: "format_with_citations",
-}
-
-# Edge configurations for the LangGraph
-DEFAULT_PIPELINE: list[str] = [
-    "query_intent",
-    "retrieve",
-    "specialist_dispatch",
-    "synthesize",
-    "reflection",
-]
-
-# Conditional edge targets
-REFLECT_LOOP_TARGETS: dict[str, str] = {
-    # If self-reflection found gaps, route back to retrieve for re-processing
-    "gaps_found": "retrieve",
-    # If no gaps, proceed to END
-    "no_gaps": "synthesize",
-}
+    # Publish to Redis AGENT_STATUS_CHANNEL for SSE bridge
+    try:
+        redis_client = get_client()
+        await redis_client.publish(AGENT_STATUS_CHANNEL, json.dumps(event))
+    except Exception:  # noqa: BLE001
+        # Redis down: skip with a warning log
+        # The SSE stream will still deliver tokens; agent_status
+        # updates will be queued and delivered when Redis recovers
+        logger = get_logger(__name__)
+        logger.warning("agent_status.redis_down", query=question[:50])

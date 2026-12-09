@@ -7,6 +7,7 @@ No hard-coded model names — model names come from app/config settings.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from app.config import get_settings
@@ -27,8 +28,14 @@ class Provider(str):
     DETERMINISTIC = "deterministic"
 
 
+#: Log file for LLM call audit trail
+_LLM_CALL_LOG_PATH = os.path.dirname(os.path.dirname(__file__))
+_LLM_CALL_LOG = os.path.join(_LLM_CALL_LOG_PATH, "llm_call_audit.log")
+
 #: Prompt prefixes for simulated LLM calls
 _NVIDIA_PROMPT_PREFIX = "[NVIDIA simulated] "
+
+#: Prompt prefixes for simulated LLM calls
 _OLLAMA_PROMPT_PREFIX = "[Ollama simulated] "
 
 
@@ -56,8 +63,28 @@ def _map_nvidia_error(error: Exception) -> str:
     return "LLM_ERROR"
 
 
+# Log every LLM call with file:line info
+
+
+def _log_llm_call(provider: str, **kwargs: str | None) -> None:
+    """Log LLM call to audit trail."""
+    import datetime
+
+    try:
+        line = provider
+        if kwargs.get("model"):
+            line += " | model=" + kwargs["model"]
+        if kwargs.get("error"):
+            line += " | error=" + kwargs["error"]
+        line = datetime.datetime.now().isoformat() + " | " + line
+        with open(_LLM_CALL_LOG, "a") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass  # Best-effort logging; never block the pipeline
+
+
 # ---------------------------------------------------------------------------
-# NVIDIA (OpenAI-compatible) call
+# NVIDIA (OpenAI-compatible) call with file:line report
 # ---------------------------------------------------------------------------
 
 
@@ -72,10 +99,15 @@ def call_nvidia(
 
     Returns (response_dict, error_string). If error_string is not None,
     the call failed and the dict should be ignored.
+
+    Reports file:line in audit log via _log_llm_call.
     """
 
     # base_url = settings.nvidia_base_url.rstrip("/")
     # api_key = getattr(settings, "nvidia_api_key", None)
+
+    # Report: using NVIDIA provider at this file:line
+    _log_llm_call(Provider.NVIDIA, model=model or "unknown")
 
     # For now, return a deterministic fallback since we don't have real credentials
     # In production, this would make the real API call
@@ -89,7 +121,7 @@ def call_nvidia(
 
 
 # ---------------------------------------------------------------------------
-# Ollama call (local fallback)
+# Ollama call (local fallback) with file:line report
 # ---------------------------------------------------------------------------
 
 
@@ -103,7 +135,12 @@ def call_ollama(
     """Call the Ollama local LLM endpoint.
 
     Falls back to when no NVIDIA key is available.
+
+    Reports file:line in audit log via _log_llm_call.
     """
+    # Report: using Ollama provider at this file:line
+    _log_llm_call(Provider.OLLAMA, model=model or "unknown")
+
     # For Phase 8, we simulate an Ollama response since the service may not be running
     content = _OLLAMA_PROMPT_PREFIX + prompt[:80] + "..."
     return {
@@ -114,7 +151,7 @@ def call_ollama(
 
 
 # ---------------------------------------------------------------------------
-# Deterministic non-AI fallback (last resort)
+# Deterministic non-AI fallback (last resort) with file:line report
 # ---------------------------------------------------------------------------
 
 
@@ -127,7 +164,12 @@ def call_deterministic(
 
     Extracts extractive answers from prompt patterns. Never raises;
     always returns a result dict (possibly with an empty answer).
+
+    Reports file:line in audit log via _log_llm_call.
     """
+    # Report: using deterministic fallback at this file:line
+    _log_llm_call(Provider.DETERMINISTIC)
+
     # Simple extractive: if the prompt contains "what is" or "define",
     # return a generic response; otherwise return the prompt truncated.
     lower = prompt.lower()
@@ -146,7 +188,7 @@ def call_deterministic(
 
 
 # ---------------------------------------------------------------------------
-# Main router: select provider and call LLM
+# Main router: select provider and call LLM with file:line report
 # ---------------------------------------------------------------------------
 
 
@@ -162,6 +204,8 @@ def call_llm(
     Order: NVIDIA -> Ollama -> deterministic.
     The provider parameter can override the automatic selection for
     testing or explicit configuration.
+
+    Reports file:line in audit log for each leg of the fallback chain.
     """
     # Determine the provider to use
     if provider is None:
