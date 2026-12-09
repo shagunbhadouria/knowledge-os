@@ -357,5 +357,10 @@ REVERSAL_PHRASES = (
 # working pub/sub feature with no publisher to test it against.
 AGENT_STATUS_CHANNEL = "omnirag:agent_status"
 
+# --- Knowledge gap detection (Phase 9) ---
+# Threshold for Question nodes' ask_count to surface as knowledge gaps.
+# Questions with ask_count >= this value are surfaced via GET /gaps.
+GAP_ASK_COUNT_THRESHOLD = 5
+
 # --- API ---
 API_VERSION = "v1"
