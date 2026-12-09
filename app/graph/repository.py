@@ -114,6 +114,45 @@ async def get_unanswered_question_count(driver: AsyncDriver | None = None) -> in
         )
         record = await result.single()
         return record["c"] if record else 0
+async def list_unanswered_questions(
+    limit: int, *, driver: AsyncDriver | None = None,
+) -> list[dict[str, Any]]:
+    """List Question nodes with answered=false and ask_count > GAP_ASK_COUNT_THRESHOLD,
+    ordered by ask_count desc, limited by *limit*.
+
+    Backs GET /gaps (Phase 9).
+    """
+
+    driver = driver or get_driver()
+    async with driver.session() as session:
+        result = await session.run(
+            "MATCH (q:Question) WHERE q.answered = false AND q.ask_count > $threshold "
+            "RETURN q.text AS text, q.asked_by AS asked_by, q.asked_at AS asked_at, "
+            "q.ask_count AS ask_count ORDER BY q.ask_count DESC SKIP 0 LIMIT $limit",
+            threshold=GAP_ASK_COUNT_THRESHOLD,
+        )
+        records = await result.data()
+
+    return [
+        {
+            "text": r["text"],
+            "asked_by": r["asked_by"],
+            "asked_at": r["asked_at"].isoformat() if hasattr(r["asked_at"], "isoformat") else str(r["asked_at"]),
+            "ask_count": r["ask_count"],
+        }
+        for r in records
+    ]
+
+    driver = driver or get_driver()
+    async with driver.session() as session:
+        result = await session.run(
+            "MATCH (q:Question {answered: false}) RETURN count(q) AS c"
+        )
+        record = await result.single()
+        return record["c"] if record else 0
+
+
+        return record["c"] if record else 0
 
 
 async def list_nodes_by_label(

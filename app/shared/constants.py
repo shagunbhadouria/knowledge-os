@@ -95,6 +95,7 @@ CONFIDENCE_VERY_LOW_THRESHOLD = 0.30
 
 # --- Caching ---
 QUERY_CACHE_TTL_SECONDS = 300
+CACHE_VERSION = 1
 
 # --- Rate limits (requests per minute unless noted) — Blueprint 2.4 ---
 RATE_LIMIT_AUTH_GOOGLE = "20/minute"

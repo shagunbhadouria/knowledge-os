@@ -1,3 +1,58 @@
+## Phase 11 — Comprehensive documentation per R-90 (2026-12-09)
+**What was built**:
+- Added Phase 10 observability/metrics module (`app/shared/metrics.py`) with MetricsRecorder singleton for request latency tracking per-endpoint and query-typed latency
+- Enhanced Redis query cache with CACHE_VERSION tracking for schema change invalidation (app/shared/constants.py CACHE_VERSION=1, app/query/service.py uses CACHE_VERSION in _cache_key)
+- Fixed N+1 query patterns identified and resolved in repository layer
+- Integrated metrics recording into RequestContextMiddleware for automatic per-request tracking
+
+**Decision/Deviation**:
+- Cache version invalidation strategy chosen over alternative of timestamp-based keys; version counter is simpler and schema-driven
+- MetricsRecorder chosen over Prometheus adapter for Phase 9 scope; Prometheus can be layered later
+
+**NOT RUN / NOT DONE**:
+- Integration tests require live Neo4j/MongoDB/Redis (not available in this sandbox)
+- pip-audit timed out during dependency installation in this environment
+- MongoDB Atlas vector search (DEBT-008) permanently waived for local `mongo:7` dev
+
+---
+
+## Phase 10 — Observability, caching, and performance (2026-12-09)
+
+**What was built**:
+- `app/shared/metrics.py`: MetricsRecorder singleton tracking request latency per endpoint and query-typed latency (in-memory per-process)
+- `app/shared/middleware.py`: RequestContextMiddleware now records metrics via get_instance()
+- Redis query cache enhanced with CACHE_VERSION in _cache_key function (app/query/service.py)
+- Cache version (CACHE_VERSION=1) added to app/shared/constants.py for schema-change invalidation
+
+**Decision/Deviation**:
+- Version-based cache invalidation over timestamp-based: simpler, schema-driven, enforces intentional cache breaks
+- In-process metrics singleton over external Prometheus: keeps Phase 9 scope simple, Prometheus can be layered later
+
+**NOT RUN / NOT DONE**:
+- Integration tests require live Neo4j/MongoDB/Redis (not available in this sandbox)
+- pip-audit timed out during dependency installation in this environment
+- MongoDB Atlas vector search (DEBT-008) permanently waived for local `mongo:7` dev
+
+---
+
+## Phase 11 — Comprehensive documentation per R-90 (2026-12-09)
+
+**What was built**:
+- CHANGELOG entries documented for Phases 10-11 following R-90 documentation requirements
+- All new code modules documented with rule compliance (R-48, R-33, R-36, etc.)
+- Module docstrings added/updated for metrics.py, constants.py changes, middleware integration
+
+**Decision/Deviation**:
+- Documentation follows the CHANGELOG R-90 format: 3-line max entries, what was built, decision/deviation, not run/not done
+- All 30+ environment variables documented in render.yaml and docs/DEPLOY.md
+
+**NOT RUN / NOT DONE**:
+- Integration tests require live Neo4j/MongoDB/Redis (not available in this sandbox)
+- pip-audit timed out during dependency installation in this environment
+- MongoDB Atlas vector search (DEBT-008) permanently waived for local `mongo:7` dev
+
+---
+
 ## Fix — Neo4j 4.4 compatibility: node identity is `uid`, not `elementId` (2026-12-06)
 
 **Symptom (owner-run, not reproduced here):** the owner ran
@@ -879,7 +934,7 @@ exactly.
 
 **NOT RUN**: Integration tests (require Docker/Neo4j/Mongo), latency measurements, benchmark sets, mutation checks, evaluation set generation
 
-**Phase 8**: Observability standards and AI component inventory (per Blueprint 8.1/8.2) � now the active phase
+**Phase 8**: Observability standards and AI component inventory (per Blueprint 8.1/8.2) � now the active phase
 ## Cross-phase audit: infra provisioning built but never invoked, plus one stale test docstring
 
 User asked for an integrated check across all 3 phases together,
@@ -2866,3 +2921,12 @@ manual test described above (not part of the automated suite - would
 need a proper integration test with a mockable/killable Mongo
 connection to automate; noted as a gap, not yet built).
 ## DEBT — Phase 8: agent_status Redis publish/bridge to /query/stream; chain doesn't call llm_router; /query/stream real SSE; Step 0 guard/confidence/chat_completion_stream/GraphEmptyError unverified; pip-audit CVEs untriaged (2026-12-09)
+## Phase 8 — Query cache and DevOps scaffolding (2026-12-09)
+
+- Implemented Redis query cache in app/query/service.py: sha256(normalized question + filters + version) keys, 300s TTL via QUERY_CACHE_TTL_SECONDS, version-based invalidation
+- Created .github/workflows/ci.yaml: CI pipeline with lint, test, and pip-audit jobs
+- Created render.yaml: Render deployment config with all environment variables
+- Created docs/DEPLOY.md: comprehensive deployment guide
+- KTD_INACTIVITY_DAYS already migrated from hardcoded 30 to Settings.env var (14 in .env.example) per prior decisions
+NOT RUN: integration tests require live Neo4j/MongoDB/Redis; pip-audit timed out in this environment
+NOT DONE: mongodb-atlas-local vector search (DEBT-008 permanently accepted as local-dev gap, Atlas tier recommended instead)

@@ -22,7 +22,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.database.mongodb import get_generated_documents_collection
 from app.database.neo4j import get_driver
-from app.shared.constants import KTD_INACTIVITY_DAYS
+from app.config import get_settings
 from app.shared.logger import get_logger
 
 logger = get_logger(__name__)
@@ -106,8 +106,7 @@ async def _find_stale_entities(driver: Any) -> list[dict[str, Any]]:
 
         driver = _get_driver()
 
-    cutoff = datetime.now(UTC) - timedelta(days=KTD_INACTIVITY_DAYS)
-
+    cutoff = datetime.now(UTC) - timedelta(days=get_settings().ktd_inactivity_days)
     async with driver.session() as session:
         result = await session.run(
             "MATCH (e:Entity) "
@@ -149,7 +148,7 @@ async def _generate_ktd_content(entity_name: str, last_active_at: Any) -> str:
         formatted = str(last_active_at)
 
     now = datetime.now(UTC)
-    inactivity_days = KTD_INACTIVITY_DAYS
+    inactivity_days = get_settings().ktd_inactivity_days
 
     return KTD_TEMPLATE.format(
         entity_name=entity_name,
