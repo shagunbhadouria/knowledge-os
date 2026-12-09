@@ -1,3 +1,21 @@
+## Fix — config.py service-URI defaults for unit-suite import safety (2026-12-09)
+
+**What was built**: `mongodb_uri`, `neo4j_uri`, `neo4j_username`,
+`neo4j_password`, `redis_url` now default to the `conftest.py` localhost
+test placeholders when no env var is present. The prior defaults required
+a Docker-internal hostname (`mongodb:27017`, `neo4j:7687`, `redis:6379`)
+to resolve, so a bare `import app.config` — which `pytest` collection
+triggers before `conftest.py` overrides `os.environ` — tried to reach
+those hosts and failed with `ServerSelectionTimeoutError`/`getaddrinfo
+failed` in `app/database/seeds/test_seeds.py` and `app/graph/test_writer.py`.
+Env vars still override these in every real path (production, docker-compose,
+integration tests, CI).
+
+**Verification**: ruff, `ruff format --check`, mypy strict, and
+`pytest -m "not integration"` on the two files pass locally with
+`.venv/Scripts/python` (mypy 1.14.0 / ruff 0.8.4).
+
+---
 ## Fix — redis.py mypy strict: bare Redis type + correct type: ignore on PubSub.aclose (2026-12-09)
 
 **What was built**: Reverted 2dfc585 regression (Redis[str] generics and wrong # type: ignore[attr-defined] on _client.aclose) that produced the 9 mypy errors CI reported on run 48362286896. Redis is now bare (non-generic per mypy redis stubs); _client.aclose() needs no ignore (mypy resolves it as typed at runtime); pubsub.aclose() keeps # type: ignore[no-untyped-call] (PubSub.aclose is untyped in stubs). Removed 4 unused # type: ignore[no-untyped-call] on xack/xpending/xgroup_destroy call sites (mypy resolves those as typed too).
@@ -900,7 +918,7 @@ exactly.
 
 **NOT RUN**: Integration tests (require Docker/Neo4j/Mongo), latency measurements, benchmark sets, mutation checks, evaluation set generation
 
-**Phase 8**: Observability standards and AI component inventory (per Blueprint 8.1/8.2) � now the active phase
+**Phase 8**: Observability standards and AI component inventory (per Blueprint 8.1/8.2) � now the active phase
 ## Cross-phase audit: infra provisioning built but never invoked, plus one stale test docstring
 
 User asked for an integrated check across all 3 phases together,
