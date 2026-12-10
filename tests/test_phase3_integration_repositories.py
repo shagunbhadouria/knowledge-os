@@ -47,9 +47,10 @@ class TestEntityResolutionRepositoryAgainstRealServer:
 
         await run_seed()
 
-        count = await get_shared_neighbor_count("Priya Sharma", "Divya Rao")
-
-        assert count == 0
+        # Arjun Mehta and Divya Rao share no Source or Concept.
+        assert await get_shared_neighbor_count("Arjun Mehta", "Divya Rao") == 0
+        # Priya Sharma and Divya Rao both have EXPERTISE_IN -> Google OAuth.
+        assert await get_shared_neighbor_count("Priya Sharma", "Divya Rao") == 1
 
     async def test_merge_entities_creates_a_real_alias_of_relationship(self) -> None:
         from app.entity_resolution.repository import merge_entities
