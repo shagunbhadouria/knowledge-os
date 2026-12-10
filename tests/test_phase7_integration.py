@@ -259,3 +259,58 @@ async def test_retrieve_node_awaits_retrieval():
 
     # Verify the result has the fused context set
     assert result["retrieved_context"] == [{"id": "A", "text": "test result"}]
+
+
+# ---------------------------------------------------------------------------
+# Unit test: expertise IN edges writing step
+# ---------------------------------------------------------------------------
+
+
+def test_expertise_in_edges_written():
+    """Unit test: verify EXPERTISE_IN edges data structure and Cypher constant."""
+    from app.database.seeds.run import _EXPERTISE_IN_EDGES, _MERGE_EXPERTISE_IN
+
+    # Verify the correct number of edges
+    assert len(_EXPERTISE_IN_EDGES) == 6
+
+    # Verify each required edge exists by indexing into the list
+    # Priya Sharma -> PostgreSQL (contribution_score 0.9)
+    assert _EXPERTISE_IN_EDGES[0][0] == "Priya Sharma"
+    assert _EXPERTISE_IN_EDGES[0][1] == "PostgreSQL"
+    assert _EXPERTISE_IN_EDGES[0][2] == 0.9
+
+    # Priya Sharma -> authentication (contribution_score 0.6)
+    assert _EXPERTISE_IN_EDGES[1][0] == "Priya Sharma"
+    assert _EXPERTISE_IN_EDGES[1][1] == "authentication"
+    assert _EXPERTISE_IN_EDGES[1][2] == 0.6
+
+    # Arjun Mehta -> authentication (contribution_score 0.8)
+    assert _EXPERTISE_IN_EDGES[2][0] == "Arjun Mehta"
+    assert _EXPERTISE_IN_EDGES[2][1] == "authentication"
+    assert _EXPERTISE_IN_EDGES[2][2] == 0.8
+
+    # Arjun Mehta -> deployment pipeline (contribution_score 0.7)
+    assert _EXPERTISE_IN_EDGES[3][0] == "Arjun Mehta"
+    assert _EXPERTISE_IN_EDGES[3][1] == "deployment pipeline"
+    assert _EXPERTISE_IN_EDGES[3][2] == 0.7
+
+    # Sam Wilson -> authentication (contribution_score 0.5)
+    assert _EXPERTISE_IN_EDGES[4][0] == "Sam Wilson"
+    assert _EXPERTISE_IN_EDGES[4][1] == "authentication"
+    assert _EXPERTISE_IN_EDGES[4][2] == 0.5
+
+    # Divya Rao -> dynamic programming (contribution_score 0.7)
+    assert _EXPERTISE_IN_EDGES[5][0] == "Divya Rao"
+    assert _EXPERTISE_IN_EDGES[5][1] == "dynamic programming"
+    assert _EXPERTISE_IN_EDGES[5][2] == 0.7
+
+    # Verify the MERGE constant contains expected patterns
+    assert "EXPERTISE_IN" in _MERGE_EXPERTISE_IN
+    assert "contribution_score" in _MERGE_EXPERTISE_IN
+    assert "contribution_count" in _MERGE_EXPERTISE_IN
+    assert "last_contribution_at" in _MERGE_EXPERTISE_IN
+
+    # Verify entity and concept names in the constant
+    assert "MATCH (e:Entity {canonical_name:" in _MERGE_EXPERTISE_IN
+    assert "MATCH (c:Concept {name:" in _MERGE_EXPERTISE_IN
+    assert "MERGE (e)-[r:EXPERTISE_IN]-" in _MERGE_EXPERTISE_IN

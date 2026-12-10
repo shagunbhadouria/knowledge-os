@@ -20,13 +20,20 @@ from neo4j import AsyncDriver
 
 from app.database.neo4j import get_driver
 from app.database.schema import apply_schema
-from app.database.seeds.data import CONCEPTS, DECISIONS, ENTITIES, SOURCES
+from app.database.seeds.data import (
+    _T1,
+    _T2,
+    _T3,
+    CONCEPTS,
+    DECISIONS,
+    ENTITIES,
+    SOURCES,
+)
 from app.shared.logger import get_logger
 
 logger = get_logger(__name__)
 
-_MERGE_CONCEPT = """
-MERGE (c:Concept {name: $name})
+_MERGE_CONCEPT = """MERGE (c:Concept {name: $name})
 SET c.aliases = $aliases,
     c.valid_from = datetime($valid_from),
     c.valid_until = CASE WHEN $valid_until IS NULL
@@ -34,21 +41,17 @@ SET c.aliases = $aliases,
     c.confidence_score = $confidence_score,
     c.source_count = $source_count,
     c.contradiction_count = $contradiction_count,
-    c.last_confirmed_at = datetime($last_confirmed_at)
-"""
+    c.last_confirmed_at = datetime($last_confirmed_at)"""
 
-_MERGE_ENTITY = """
-MERGE (e:Entity {canonical_name: $canonical_name})
+_MERGE_ENTITY = """MERGE (e:Entity {canonical_name: $canonical_name})
 SET e.known_aliases = $known_aliases,
     e.primary_source = $primary_source,
     e.contribution_weight = $contribution_weight,
     e.expertise_areas = $expertise_areas,
     e.last_active_at = datetime($last_active_at),
-    e.valid_from = datetime($valid_from)
-"""
+    e.valid_from = datetime($valid_from)"""
 
-_MERGE_DECISION = """
-MERGE (d:Decision {statement: $statement})
+_MERGE_DECISION = """MERGE (d:Decision {statement: $statement})
 SET d.decided_at = datetime($decided_at),
     d.decided_by = $decided_by,
     d.source_url = $source_url,
@@ -63,11 +66,9 @@ WITH d
 MATCH (e:Entity {canonical_name: $decided_by})
 MERGE (e)-[r:DECIDED]->(d)
 SET r.decided_at = datetime($decided_at),
-    r.confidence = 0.9
-"""
+    r.confidence = 0.9"""
 
-_MERGE_SOURCE = """
-MERGE (s:Source {external_id: $external_id})
+_MERGE_SOURCE = """MERGE (s:Source {external_id: $external_id})
 SET s.source_type = $source_type,
     s.url = $url,
     s.author_id = $author_id,
@@ -78,8 +79,7 @@ WITH s
 MATCH (e:Entity {canonical_name: $author_id})
 MERGE (e)-[r:AUTHORED]->(s)
 SET r.authored_at = datetime($ingested_at),
-    r.source_type = $source_type
-"""
+    r.source_type = $source_type"""
 
 # Causal links between the seed Decision and the Concepts it affects -
 # this is what lets Phase 7's graph expansion and Phase 8's
@@ -91,39 +91,45 @@ _CAUSAL_LINKS: list[tuple[str, str]] = [
     ("Move from PostgreSQL to MongoDB for the events service", "PostgreSQL"),
 ]
 
-_MERGE_CAUSED = """
-MATCH (d:Decision {statement: $statement})
+_MERGE_CAUSED = """MATCH (d:Decision {statement: $statement})
 MATCH (c:Concept {name: $concept_name})
 MERGE (d)-[r:CAUSED]->(c)
 SET r.established_at = d.valid_from,
-    r.confidence = 0.85
-"""
+    r.confidence = 0.85"""
 
 # Reversal link: which new Decision supersedes which old one. Mirrors
 # _CAUSAL_LINKS' shape deliberately - same pattern, same MERGE style,
 # so this isn't a new concept in the file, just the missing half of
-# temporal reversal (Blueprint 2.3: "create a new Decision node...
+# temporal reversal (Blueprint 2.3: "create a new Decision node..."
 # and a SUPERSEDES relationship pointing to the old node").
 _SUPERSEDES_LINKS: list[tuple[str, str]] = [
-    (
-        "Require Google OAuth 2.0 for all authentication",
-        "Use JWT for auth instead of session cookies",
-    ),
+    ("Require Google OAuth 2.0 for all authentication", "Use JWT for auth instead of session cookies"),  # noqa: E501
 ]
 
-_MERGE_SUPERSEDES = """
-MATCH (new:Decision {statement: $new_statement})
-MATCH (old:Decision {statement: $old_statement})
-MERGE (new)-[r:SUPERSEDES]->(old)
-SET r.superseded_at = old.valid_until,
-    r.reason = "Reversal seeded for Phase 3 temporal validity testing"
-"""
+_MERGE_SUPERSEDES = 'MATCH (new:Decision {statement: $new_statement})\nMATCH (old:Decision {statement: $old_statement})\nMERGE (new)-[r:SUPERSEDES]->(old)\nSET r.superseded_at = old.valid_until,\n    r.reason = "Reversal seeded for Phase 3 temporal validity testing"'  # noqa: E501
 
+_MERGE_EXPERTISE_IN = """MATCH (e:Entity {canonical_name: $entity_name})
+MATCH (c:Concept {name: $concept_name})
+MERGE (e)-[r:EXPERTISE_IN]->(c)
+SET r.contribution_score = $contribution_score,
+    r.contribution_count = $contribution_count,
+    r.last_contribution_at = datetime($last_contribution_at)"""
+
+# EXPERTISE_IN edges: Entity -> Concept contributions
+_EXPERTISE_IN_EDGES = [
+    ("Priya Sharma", "PostgreSQL", 0.9, 3, _T3),
+    ("Priya Sharma", "authentication", 0.6, 2, _T2),
+    ("Arjun Mehta", "authentication", 0.8, 4, _T1),
+    ("Arjun Mehta", "deployment pipeline", 0.7, 3, _T2),
+    ("Sam Wilson", "authentication", 0.5, 2, _T2),
+    ("Divya Rao", "dynamic programming", 0.7, 3, _T3),
+]
 
 async def run_seed(driver: AsyncDriver | None = None) -> None:
     """Apply schema, then write the fixed seed dataset. Idempotent end
     to end: safe to run repeatedly (e.g. every `make seed` invocation,
-    or accidentally twice in one session)."""
+    or accidentally twice in one session).
+    """
 
     driver = driver or get_driver()
 
@@ -186,10 +192,22 @@ async def run_seed(driver: AsyncDriver | None = None) -> None:
             )
         logger.info("seed.supersedes_links_written", count=len(_SUPERSEDES_LINKS))
 
+        # EXPERTISE_IN edges: Entity -> Concept contributions
+        for entity_name, concept_name, contribution_score, contribution_count, last_contribution_at in _EXPERTISE_IN_EDGES:  # noqa: E501
+            await session.run(
+                _MERGE_EXPERTISE_IN,
+                entity_name=entity_name,
+                concept_name=concept_name,
+                contribution_score=contribution_score,
+                contribution_count=contribution_count,
+                last_contribution_at=last_contribution_at.isoformat(),
+            )
+        logger.info("seed.expertise_edges_written", count=len(_EXPERTISE_IN_EDGES))
+
     logger.info(
         "seed.complete",
         concepts=len(CONCEPTS),
         entities=len(ENTITIES),
         decisions=len(DECISIONS),
         sources=len(SOURCES),
-    )
+    )

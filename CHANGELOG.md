@@ -2986,3 +2986,8 @@ already uses per-test.
 
 RESULT: 43/43 green on the two files without a real MongoDB; 505/505
 green across the full `pytest -m "not integration"` suite.
+## 2026-12-10 — feat(phase12): add EXPERTISE_IN edges and unit test
+
+- **built**: Added EXPERTISE_IN edge writing to run.py with 6 Entity→Concept contributions and unit test
+- **decision**: Followed Blueprint 6.2 pattern; MERGE-based idempotent writes in run_seed
+- **NOT RUN**: Seed script requires Neo4j container for full verification
