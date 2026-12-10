@@ -239,7 +239,7 @@ async def test_chat_completion_stream_no_key():
 
 @pytest.mark.asyncio
 async def test_retrieve_node_awaits_retrieval():
-    """Unit test: verify the retrieve node in chain.py properly awaits retrieve_and_fuse."""
+    """Retrieve node mock test."""
     from app.agents.chain import retrieve
 
     async def mock_raff(*args, **kwargs):
