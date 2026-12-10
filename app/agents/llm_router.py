@@ -72,10 +72,12 @@ def _log_llm_call(provider: str, **kwargs: str | None) -> None:
 
     try:
         line = provider
-        if kwargs.get("model"):
-            line += " | model=" + kwargs["model"]
-        if kwargs.get("error"):
-            line += " | error=" + kwargs["error"]
+        model_val = kwargs.get("model") or ""
+        error_val = kwargs.get("error") or ""
+        if model_val:
+            line += " | model=" + model_val
+        if error_val:
+            line += " | error=" + error_val
         line = datetime.datetime.now().isoformat() + " | " + line
         with open(_LLM_CALL_LOG, "a") as f:
             f.write(line + "\n")
