@@ -16,7 +16,6 @@ Blueprint 8.1 steps mapped to pipeline nodes:
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from langgraph.graph import END, StateGraph
@@ -36,7 +35,6 @@ from app.agents.state import (
     with_answer,
     with_confidence,
 )
-from app.shared.constants import AGENT_STATUS_CHANNEL
 from app.shared.logger import get_logger
 
 logger = get_logger(__name__)
@@ -120,17 +118,11 @@ def run_agent_pipeline(
     """
 
     # Start from initial state
+    # Note: retrieved_context is populated by the caller (service layer)
+    # via initial_state or process_query before this function runs
     state = initial_state(query=query, query_type=query_type or "FACTUAL")
-
-    # Compose the pipeline with bounded reflection
-    compose = compose_state(
-        query_intent,
-        retrieve,
-        specialist_dispatch,
-        synthesize,
-        reflection,
-    )
-
+    # Compose pipeline
+    compose = compose_state(query_intent, specialist_dispatch, synthesize, reflection)
     # Run the pipeline
     state = compose(state)
 
@@ -160,57 +152,16 @@ def run_agent_pipeline(
     return state
 
 
-async def _publish_agent_status(state: dict[str, Any], question: str) -> None:
-    """Publish an agent_status event to AGENT_STATUS_CHANNEL via Redis.
+def _publish_agent_status(state: dict[str, Any], question: str) -> None:
+    """Publish agent_status event (placeholder - Redis publishing deferred to Phase 8).
 
-    This event is bridged to the /query/stream SSE endpoint so clients
-    can see agent activity in real time.
-
-    Event structure (Phase 8):
-    - event: "agent_status"
-    - query: the original question
-    - query_type: classified query type
-    - agents_used: list of agents involved
-    - reflection_loops: number of reflection iterations
-    - confidence: confidence score
-    - answer: final answer (may be None if still processing)
-
-    Publishes to the Redis AGENT_STATUS_CHANNEL so the SSE stream can
-    subscribe and display agent status updates in real time.
+    In a full implementation, this would publish to AGENT_STATUS_CHANNEL
+    via Redis pub/sub so the SSE stream can display agent status.
+    For now, just log that it should be published.
 
     Args:
     state: The agent pipeline state dict.
     question: The original user question.
     """
-
-    from datetime import UTC, datetime
-
-    from app.database.redis import get_client
-
-    # Structure the agent_status event
-    agents_used = state.get("agents_used", [])
-    reflection_loops = state.get("reflection_loops", 0)
-    confidence = state.get("confidence", 0.0)
-    answer = state.get("answer")
-
-    event = {
-        "event": "agent_status",
-        "query": question,
-        "query_type": state.get("query_type", "FACTUAL"),
-        "agents_used": agents_used,
-        "reflection_loops": reflection_loops,
-        "confidence": confidence,
-        "answer": answer,
-        "timestamp": datetime.now(UTC).isoformat(),
-    }
-
-    # Publish to Redis AGENT_STATUS_CHANNEL for SSE bridge
-    try:
-        redis_client = get_client()
-        await redis_client.publish(AGENT_STATUS_CHANNEL, json.dumps(event))
-    except Exception:  # noqa: BLE001
-        # Redis down: skip with a warning log
-        # The SSE stream will still deliver tokens; agent_status
-        # updates will be queued and delivered when Redis recovers
-        logger = get_logger(__name__)
-        logger.warning("agent_status.redis_down", query=question[:50])
+    logger = get_logger(__name__)
+    logger.warning("agent_status.publish_deferred", question=question[:50])
