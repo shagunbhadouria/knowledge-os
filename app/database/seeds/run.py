@@ -103,7 +103,10 @@ SET r.established_at = d.valid_from,
 # temporal reversal (Blueprint 2.3: "create a new Decision node..."
 # and a SUPERSEDES relationship pointing to the old node").
 _SUPERSEDES_LINKS: list[tuple[str, str]] = [
-    ("Require Google OAuth 2.0 for all authentication", "Use JWT for auth instead of session cookies"),  # noqa: E501
+    (
+        "Require Google OAuth 2.0 for all authentication",
+        "Use JWT for auth instead of session cookies",
+    ),  # noqa: E501
 ]
 
 _MERGE_SUPERSEDES = 'MATCH (new:Decision {statement: $new_statement})\nMATCH (old:Decision {statement: $old_statement})\nMERGE (new)-[r:SUPERSEDES]->(old)\nSET r.superseded_at = old.valid_until,\n    r.reason = "Reversal seeded for Phase 3 temporal validity testing"'  # noqa: E501
@@ -115,15 +118,19 @@ SET r.contribution_score = $contribution_score,
     r.contribution_count = $contribution_count,
     r.last_contribution_at = datetime($last_contribution_at)"""
 
-# EXPERTISE_IN edges: Entity -> Concept contributions
+# EXPERTISE_IN edges: Entity -> Concept contributions.
+# Idempotent MERGE, parameterised Cypher. Uses ONLY concepts that exist
+# in the seed: PostgreSQL, MongoDB, Google OAuth, JWT auth, deployment pipeline.
 _EXPERTISE_IN_EDGES = [
     ("Priya Sharma", "PostgreSQL", 0.9, 3, _T3),
-    ("Priya Sharma", "authentication", 0.6, 2, _T2),
-    ("Arjun Mehta", "authentication", 0.8, 4, _T1),
+    ("Priya Sharma", "MongoDB", 0.7, 2, _T2),
+    ("Priya Sharma", "Google OAuth", 0.6, 1, _T1),
+    ("Arjun Mehta", "JWT auth", 0.8, 4, _T1),
     ("Arjun Mehta", "deployment pipeline", 0.7, 3, _T2),
-    ("Sam Wilson", "authentication", 0.5, 2, _T2),
-    ("Divya Rao", "dynamic programming", 0.7, 3, _T3),
+    ("Sam Wilson", "JWT auth", 0.5, 2, _T2),
+    ("Divya Rao", "Google OAuth", 0.4, 1, _T1),
 ]
+
 
 async def run_seed(driver: AsyncDriver | None = None) -> None:
     """Apply schema, then write the fixed seed dataset. Idempotent end
@@ -193,7 +200,13 @@ async def run_seed(driver: AsyncDriver | None = None) -> None:
         logger.info("seed.supersedes_links_written", count=len(_SUPERSEDES_LINKS))
 
         # EXPERTISE_IN edges: Entity -> Concept contributions
-        for entity_name, concept_name, contribution_score, contribution_count, last_contribution_at in _EXPERTISE_IN_EDGES:  # noqa: E501
+        for (
+            entity_name,
+            concept_name,
+            contribution_score,
+            contribution_count,
+            last_contribution_at,
+        ) in _EXPERTISE_IN_EDGES:  # noqa: E501
             await session.run(
                 _MERGE_EXPERTISE_IN,
                 entity_name=entity_name,
@@ -210,4 +223,4 @@ async def run_seed(driver: AsyncDriver | None = None) -> None:
         entities=len(ENTITIES),
         decisions=len(DECISIONS),
         sources=len(SOURCES),
-    )
+    )

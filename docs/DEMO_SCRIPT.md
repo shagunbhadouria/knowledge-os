@@ -104,8 +104,8 @@ curl http://localhost:3001/api/v1/documents
 $docId = $(curl -s http://localhost:3001/api/v1/documents | jq -r '.data[0].id')
 curl -X PUT http://localhost:3001/api/v1/documents/$docId/approve
 
-# Experts for a concept
-curl http://localhost:3001/api/v1/experts/PostgreSQL
+# Who knows most about JWT auth
+curl "http://localhost:3001/api/v1/experts/JWT auth"
 ```
 
 ## 5. Full Demo Walkthrough
@@ -132,7 +132,7 @@ curl http://localhost:3001/api/v1/experts/PostgreSQL
 - **10 Sources**: Across github, slack, file types
 - **2 Contradictions**: Tracking PG vs MG tradeoffs
 - **2 Questions**: Both with ask_count=4, currently unanswered
-- **EXPERTISE_IN edges**: Connect entities to their expertise areas
+- **EXPERTISE_IN edges**: Arjun Mehta knows most about JWT auth (0.8), Priya Sharma knows most about PostgreSQL (0.9), Priya Sharma→MongoDB (0.7), Priya Sharma→Google OAuth (0.6), Arjun Mehta→deployment pipeline (0.7), Sam Wilson→JWT auth (0.5), Divya Rao→Google OAuth (0.4)
 - **1 reversed Decision**: valid_until set, SUPERSEDES edge present
 
 ## Notes
