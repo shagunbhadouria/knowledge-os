@@ -151,7 +151,7 @@ class TestRunSeed:
 
         session = await driver.session.return_value.__aenter__()
         # concepts + entities + decisions + sources + causal links
-        # + supersedes links
+        # + supersedes links + EXPERTISE_IN edges
         expected_calls = (
             len(CONCEPTS)
             + len(ENTITIES)
@@ -159,6 +159,7 @@ class TestRunSeed:
             + len(SOURCES)
             + len(seed_run._CAUSAL_LINKS)
             + len(seed_run._SUPERSEDES_LINKS)
+            + len(seed_run._EXPERTISE_IN_EDGES)
         )
         assert session.run.await_count == expected_calls
 
@@ -215,12 +216,36 @@ class TestRunSeed:
 
         assert last_decision_idx < first_supersedes_idx
 
-    async def test_causal_links_reference_seeded_decisions_and_concepts(
-        self,
-    ) -> None:
+    async def test_causal_links_reference_seeded_decisions_and_concepts(self) -> None:
         decision_statements = {d["statement"] for d in DECISIONS}
         concept_names = {c["name"] for c in CONCEPTS}
 
         for statement, concept_name in seed_run._CAUSAL_LINKS:
             assert statement in decision_statements
             assert concept_name in concept_names
+
+    def test_expertise_in_edges_reference_seeded_entities_and_concepts(
+        self,
+    ) -> None:
+        # EXPERTISE_IN edges must reference seeded entities and concepts only.
+        # Uses ONLY concepts in the seed: PostgreSQL, MongoDB, Google OAuth,
+        # JWT auth, deployment pipeline.
+        # Note: _EXPERTISE_IN_EDGES stores datetime objects; run_seed()
+        # converts them via .isoformat().
+        from datetime import datetime
+
+        entity_names = {e["canonical_name"] for e in ENTITIES}
+        concept_names = {c["name"] for c in CONCEPTS}
+
+        for edge in seed_run._EXPERTISE_IN_EDGES:
+            entity_name, concept_name = edge[0], edge[1]
+            contribution_score, contribution_count = edge[2], edge[3]
+            last_contribution_at = edge[4]
+            assert entity_name in entity_names
+            assert concept_name in concept_names
+            assert isinstance(contribution_score, int | float)
+            assert isinstance(contribution_count, int)
+            if isinstance(last_contribution_at, datetime):
+                datetime.fromisoformat(last_contribution_at.isoformat())
+            else:
+                datetime.fromisoformat(last_contribution_at)

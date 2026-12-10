@@ -259,3 +259,40 @@ async def test_retrieve_node_awaits_retrieval():
 
     # Verify the result has the fused context set
     assert result["retrieved_context"] == [{"id": "A", "text": "test result"}]
+
+
+# ---------------------------------------------------------------------------
+# Unit test: expertise IN edges writing step
+# ---------------------------------------------------------------------------
+
+
+def test_expertise_in_edges_written():
+    """Unit test: verify EXPERTISE_IN edges data structure and Cypher constant."""
+    from app.database.seeds.run import _EXPERTISE_IN_EDGES, _MERGE_EXPERTISE_IN
+
+    # Verify the correct number of edges
+    assert len(_EXPERTISE_IN_EDGES) == 7
+
+    # (entity, concept, contribution_score) for each seeded edge
+    expected = [
+        ("Priya Sharma", "PostgreSQL", 0.9),
+        ("Priya Sharma", "MongoDB", 0.7),
+        ("Priya Sharma", "Google OAuth", 0.6),
+        ("Arjun Mehta", "JWT auth", 0.8),
+        ("Arjun Mehta", "deployment pipeline", 0.7),
+        ("Sam Wilson", "JWT auth", 0.5),
+        ("Divya Rao", "Google OAuth", 0.4),
+    ]
+    actual = [(e[0], e[1], e[2]) for e in _EXPERTISE_IN_EDGES]
+    assert actual == expected
+
+    # Verify the MERGE constant contains expected patterns
+    assert "EXPERTISE_IN" in _MERGE_EXPERTISE_IN
+    assert "contribution_score" in _MERGE_EXPERTISE_IN
+    assert "contribution_count" in _MERGE_EXPERTISE_IN
+    assert "last_contribution_at" in _MERGE_EXPERTISE_IN
+
+    # Verify entity and concept names in the constant
+    assert "MATCH (e:Entity {canonical_name:" in _MERGE_EXPERTISE_IN
+    assert "MATCH (c:Concept {name:" in _MERGE_EXPERTISE_IN
+    assert "MERGE (e)-[r:EXPERTISE_IN]-" in _MERGE_EXPERTISE_IN

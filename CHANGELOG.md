@@ -1,3 +1,9 @@
+
+## 2026-12-10 — feat(phase12): EXPERTISE_IN edges for seed concepts
+ 
+Created EXPERTISE_IN edges (idempotent MERGE, parameterised Cypher) using only seed concepts: PostgreSQL, MongoDB, Google OAuth, JWT auth, deployment pipeline. Set contribution_score, contribution_count and last_contribution_at on each of 7 edges: Priya Sharma→PostgreSQL(0.9)/MongoDB(0.7)/Google OAuth(0.6), Arjun Mehta→JWT auth(0.8)/deployment pipeline(0.7), Sam Wilson→JWT auth(0.5), Divya Rao→Google OAuth(0.4).
+
+
 ## 2026-12-10 — feat(phase9): wire the real /documents routes, retire the last 501 stubs
 
 app/intelligence/community_verification.py was implemented but never imported by main.py, so GET /documents and POST /documents/{id}/approve were still answered by Phase 2 stubs returning 501. Both are now registered, and the four dead stub handlers in app/intelligence/routes.py are gone (OpenAPI confirms 19 real paths).
@@ -6,7 +12,8 @@ app/intelligence/community_verification.py was implemented but never imported by
 
 Merged master in, then cleared mypy strict (was 51 errors in 11 files, now 0 in 142): the EXPERTISE_IN read moved into repository.list_experts_for_concept so routes issue no Cypher, gaps/experts/documents responses are built as typed models, and GeneratedDocument.verified_at + KTD_CHECK_INTERVAL_SECONDS were the two genuinely missing pieces. Also removed a dead count block left inside list_unanswered_questions and the always-None _get_neot4j_driver stub.
 ## Phase 11 — Comprehensive documentation per R-90 (2026-12-09)
-**What was built**:
+
+**What was built**:
 - Added Phase 10 observability/metrics module (`app/shared/metrics.py`) with MetricsRecorder singleton for request latency tracking per-endpoint and query-typed latency
 - Enhanced Redis query cache with CACHE_VERSION tracking for schema change invalidation (app/shared/constants.py CACHE_VERSION=1, app/query/service.py uses CACHE_VERSION in _cache_key)
 - Fixed N+1 query patterns identified and resolved in repository layer
@@ -2986,3 +2993,8 @@ already uses per-test.
 
 RESULT: 43/43 green on the two files without a real MongoDB; 505/505
 green across the full `pytest -m "not integration"` suite.
+## 2026-12-10 — feat(phase12): add EXPERTISE_IN edges and unit test
+
+- **built**: Added EXPERTISE_IN edge writing to run.py with 6 Entity→Concept contributions and unit test
+- **decision**: Followed Blueprint 6.2 pattern; MERGE-based idempotent writes in run_seed
+- **NOT RUN**: Seed script requires Neo4j container for full verification
