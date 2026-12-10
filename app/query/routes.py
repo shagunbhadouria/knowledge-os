@@ -212,7 +212,7 @@ async def query_stream(
                 messages = [{"role": "user", "content": question}]
 
                 async for chunk in chat_completion_stream(
-                    model=settings.nvidia_model or "llama3",
+                    model=settings.nvidia_model_smart or "llama3",
                     messages=messages,
                     max_tokens=512,
                     temperature=0.1,
@@ -252,7 +252,10 @@ async def query_stream(
     )
 
 
-async def _deterministic_stream(question: str, token_stream: callable) -> None:
+async def _deterministic_stream(
+    question: str,
+    token_stream: AsyncGenerator[str, None],
+) -> None:
     """Emit deterministic answer in small chunks when NVIDIA_API_KEY is absent."""
     from app.retrieval.confidence_scorer import score_from_retrieval
     from app.retrieval.hallucination_guard import guard_answer

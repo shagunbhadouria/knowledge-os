@@ -42,7 +42,7 @@ def query_intent(
 
 
 # Node: retrieve — run hybrid retrieval (BM25 + vector) if context not yet present.
-def retrieve(state: dict[str, Any], /) -> dict[str, Any]:
+async def retrieve(state: dict[str, Any], /) -> dict[str, Any]:
     """Run hybrid retrieval and fuse ranks via RRF.
 
     If retrieved_context is already populated, this node is a no-op.
@@ -58,7 +58,7 @@ def retrieve(state: dict[str, Any], /) -> dict[str, Any]:
     # Call the real retrieval pipeline
     from app.retrieval import retrieve_and_fuse as _raff
 
-    result = _raff(
+    result = await _raff(
         query,
         bm25_top_k=10,
         vector_top_k=10,

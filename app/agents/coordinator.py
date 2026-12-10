@@ -160,7 +160,7 @@ def run_agent_pipeline(
     return state
 
 
-def _publish_agent_status(state: dict[str, Any], question: str) -> None:
+async def _publish_agent_status(state: dict[str, Any], question: str) -> None:
     """Publish an agent_status event to AGENT_STATUS_CHANNEL via Redis.
 
     This event is bridged to the /query/stream SSE endpoint so clients
@@ -179,8 +179,8 @@ def _publish_agent_status(state: dict[str, Any], question: str) -> None:
     subscribe and display agent status updates in real time.
 
     Args:
-        state: The agent pipeline state dict.
-        question: The original user question.
+    state: The agent pipeline state dict.
+    question: The original user question.
     """
 
     from datetime import UTC, datetime

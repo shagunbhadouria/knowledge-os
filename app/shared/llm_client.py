@@ -24,7 +24,9 @@ R-38: no timeout literals here — `LLM_REQUEST_TIMEOUT_SECONDS`.
 
 from __future__ import annotations
 
+import json
 import time
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from typing import Any
 
@@ -151,3 +153,81 @@ async def chat_completion(
         max_tokens=max_tokens,
     )
     return ChatCompletion(text=text, model=model, latency_ms=latency_ms)
+
+
+async def chat_completion_stream(
+    *,
+    model: str,
+    messages: list[dict[str, str]],
+    max_tokens: int,
+    temperature: float = LLM_TEMPERATURE_DETERMINISTIC,
+    client: httpx2.AsyncClient | None = None,
+) -> AsyncGenerator[str, None]:
+    """Stream chat completion tokens from the NVIDIA API.
+
+    Yields raw text chunks as they arrive. If NVIDIA_API_KEY is not
+    configured, yields a single chunk with error text and raises
+    LLMUnavailableError (caller should fall back to deterministic).
+
+    Report file:line audit logs per R-96 (shape-only, never content).
+    """
+
+    settings = get_settings()
+    if not settings.nvidia_api_key:
+        # No key: emit error chunk and raise
+        error_msg = "NVIDIA_API_KEY is not configured"
+        yield json.dumps({"event": "error", "text": error_msg})
+        raise LLMUnavailableError(error_msg)
+
+    url = f"{settings.nvidia_base_url.rstrip('/')}/chat/completions"
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+        "stream": True,
+    }
+
+    http = client or get_client()
+    started = logger.bind(llm_model=model)
+    started_at = time.perf_counter()
+    try:
+        response = await http.post(
+            url,
+            json=payload,
+            headers={
+                "Authorization": f"Bearer {settings.nvidia_api_key}",
+                "Content-Type": "application/json",
+            },
+        )
+        response.raise_for_status()
+    except httpx2.HTTPError as exc:
+        started.warning("llm.call_failed", error=type(exc).__name__)
+        error_msg = f"provider call failed: {type(exc).__name__}"
+        yield json.dumps({"event": "error", "text": error_msg})
+        raise LLMUnavailableError(error_msg) from exc
+
+    # Read chunks as they arrive
+    async for line in response.aiter_lines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("data:"):
+            line = line[5:].strip()
+        if line == "[DONE]":
+            continue
+        try:
+            data = json.loads(line)
+            if "choices" in data and len(data["choices"]) > 0:
+                delta = data["choices"][0].get("delta", {})
+                chunk = delta.get("content", "")
+                if chunk:
+                    latency_ms = (time.perf_counter() - started_at) * 1000.0
+                    started.info(
+                        "llm.stream",
+                        latency_ms=round(latency_ms, 1),
+                        chunk_len=len(chunk),
+                    )
+                    yield chunk
+        except json.JSONDecodeError:
+            continue
