@@ -94,7 +94,7 @@ ENTITIES: list[dict[str, Any]] = [
         "primary_source": "slack",
         "contribution_weight": 0.6,
         "expertise_areas": ["deployment pipeline"],
-       "last_active_at": _T1.isoformat(),
+        "last_active_at": _T1.isoformat(),
         "valid_from": _T0.isoformat(),
     },
     {
