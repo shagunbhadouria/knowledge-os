@@ -10,13 +10,17 @@ Run with: pytest -m integration tests/test_phase7_integration.py
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
+from app.config import get_settings
 from app.retrieval.bm25 import bm25_search, bm25_search_aliases
 from app.retrieval.confidence_scorer import score_confidence
 from app.retrieval.graph_expansion import expand_graph
 from app.retrieval.hallucination_guard import check_claims
 from app.retrieval.rrf import fuse_rrf
 from app.retrieval.temporal_filter import filter_temporal, temporal_score_adjustment
+from app.shared.llm_client import LLMUnavailableError, chat_completion_stream
 
 # ---------------------------------------------------------------------------
 # BM25 integration tests (Neo4j 4.4 required)
@@ -169,6 +173,7 @@ def test_hallucination_guard_supported_claim():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.asyncio
 async def test_retrieve_and_fuse_unit():
     """retrieve_and_fuse end-to-end — unit test, no DB required."""
     from datetime import UTC, datetime
@@ -200,8 +205,57 @@ def test_hallucination_guard_mutation():
     claims = ["The user named Alice logged in"]
     source_nodes = [{"properties": {"alice": "logged in", "timestamp": 123}}]
     result = check_claims(claims, source_nodes)
+    # "Alice" appears in source properties
     assert "Alice" in result["supported"][0]
 
     # Supported + rejected counts are consistent
     total = len(result["supported"]) + len(result["rejected"])
     assert total > 0
+
+
+# ---------------------------------------------------------------------------
+# Unit test: chat_completion_stream raises LLMUnavailableError when no key
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_chat_completion_stream_no_key():
+    """Unit test: chat_completion_stream raises LLMUnavailableError when no key."""
+
+    with patch.object(get_settings(), "nvidia_api_key", None):
+        with pytest.raises(LLMUnavailableError):
+            async for _chunk in chat_completion_stream(
+                model="llama3",
+                messages=[{"role": "user", "content": "test"}],
+                max_tokens=10,
+            ):
+                pass
+
+
+# ---------------------------------------------------------------------------
+# Unit test: retrieve node awaits retrieval (mock retrieve_and_fuse)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_retrieve_node_awaits_retrieval():
+    """Retrieve node mock test."""
+    from app.agents.chain import retrieve
+
+    async def mock_raff(*args, **kwargs):
+        return {
+            "query_type": "FACTUAL",
+            "fused_results": [{"id": "A", "text": "test result"}],
+            "temporal_score_adjustment_applied": False,
+            "simple_query": True,
+        }
+
+    import app.retrieval
+
+    app.retrieval.retrieve_and_fuse = mock_raff
+
+    state = {"query": "test query", "retrieved_context": None}
+    result = await retrieve(state)
+
+    # Verify the result has the fused context set
+    assert result["retrieved_context"] == [{"id": "A", "text": "test result"}]

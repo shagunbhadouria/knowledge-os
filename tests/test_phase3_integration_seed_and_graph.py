@@ -61,19 +61,19 @@ class TestSeedScriptAgainstRealServer:
 
         driver = neo4j.get_driver()
         async with driver.session() as session:
-            # MongoDB concept has valid_from = 2025-04-10; querying at
-            # 2025-02-01 (before it existed) must not return it.
+            # JWT auth concept has valid_from = 2025-04-15; querying at
+            # 2025-03-15 (before it existed) must not return it.
             result = await session.run(
                 "MATCH (c:Concept) "
                 "WHERE c.valid_from <= datetime($ts) "
                 "AND (c.valid_until IS NULL OR c.valid_until > datetime($ts)) "
                 "RETURN c.name AS name",
-                ts="2025-02-01T00:00:00Z",
+                ts="2025-03-15T00:00:00Z",
             )
             records = await result.data()
 
         names = {r["name"] for r in records}
-        assert "MongoDB" not in names
+        assert "JWT auth" not in names
         assert "PostgreSQL" in names
 
     async def test_decided_relationship_links_entity_to_decision(self) -> None:

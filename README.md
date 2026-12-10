@@ -24,81 +24,148 @@ Do not change architecture, stack, phase order, or engineering rules without res
 
 ## Current Status
 
-Phases 1–7 are complete. Phase 8 (observability + AI component inventory) is next.
+Phases 0–11 are merged on master. Phase 12 (demo) is in progress on feature/phase12-demo branch.
 
-See [CHANGELOG.md](CHANGELOG.md) for the full per-phase detail, decisions,
-and verification status.
+See [CHANGELOG.md](CHANGELOG.md) for the full per-phase detail, decisions, and verification status.
 
-## Local Development
+## Windows PowerShell Setup
 
-1. Copy `.env.example` to `.env` and set at least `NEO4J_PASSWORD` (and any
-   other required service URLs). `NVIDIA_API_KEY` is optional — unset, the
-   classifier runs its rule-based fallback (Blueprint 8.1).
+### Prerequisites
 
-2. If you run Python outside Docker, install the pinned CPU-only PyTorch that
-   entity resolution Stage 2 needs (the `--extra-index-url` is already in
-   `requirements.txt`, so this is the same wheel CI and Docker use):
+- [Docker Desktop](https://www.docker.com/products/docker-desktop) installed and running
+- [Git for Windows](https://git-scm.com/download/win) (optional, for cloning)
+- [Node.js](https://nodejs.org/) (v18+) for frontend
+- [Python 3.12](https://www.python.org/downloads/) (for backend)
 
-```bash
-pip install --extra-index-url https://download.pytorch.org/whl/cpu \
-    -r requirements-dev.txt
+### 1. Start Infrastructure (Docker Compose)
+
+```powershell
+# Clone the repo (if not already)
+git clone https://github.com/shagunbhadouria/knowledge-os-repo.git
+cd knowledge-os-repo
+
+# Start MongoDB, Neo4j, and Redis
+docker compose up -d mongodb neo4j redis
+
+# Wait for services to be healthy
+docker compose ps
+# Expected: all services should show "Up" status
+
+# Neo4j defaults: bolt://localhost:7687, username: neo4j, password: omnirag_password
+# MongoDB defaults: mongodb://localhost:27017/omnirag
+# Redis defaults: localhost:6379
 ```
 
-3. Start the local stack:
+### 2. Configure Environment Variables
 
-```bash
-make dev
+```powershell
+# Copy .env.example to .env
+copy .env.example .env
+
+# Edit .env with your preferred values (or leave defaults)
+notepad .env
+
+# Key settings:
+# - Set NVIDIA_API_KEY if you want the LLM path (optional, unset for deterministic fallback)
+# - JWT_PRIVATE_KEY: required for token generation (scripts/dev_token.py reads this)
+# - NEO4J_URI: bolt://localhost:7687 (default, matches Docker Compose)
+# - MONGODB_URI: mongodb://localhost:27017/omnirag (default)
+# - REDIS_URL: redis://localhost:6379/0 (default)
 ```
 
-4. In another terminal, provision infrastructure once (idempotent — safe to
-   rerun, e.g. after pulling a fresh image):
+### 3. Run Database Migrations
 
-```bash
-make migrate
+```powershell
+# Run migrations (Neo4j constraints/indexes, MongoDB Vector Search, Redis Streams)
+.venv\Scripts\python.exe -m app.database.migrate
+# This is idempotent — safe to rerun
 ```
 
-5. Optionally load the demo dataset (local/dev only — never in staging or
-   production):
+### 4. Seed Demo Data
 
-```bash
-make seed
+```powershell
+# Load the fixed demo dataset (5 Concepts, 4 Entities, 3 Decisions, 10 Sources, etc.)
+.venv\Scripts\python.exe -m app.database.seeds.run
+# Idempotent — safe to rerun if needed
 ```
 
-6. Verify the API:
+### 5. Run the Backend API
 
-```bash
+```powershell
+# Start the FastAPI server
+.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 3001 --reload
+# API will be available at http://localhost:3001/api/v1
+```
+
+### 6. Run the Frontend
+
+```powershell
+# Open a new terminal and start the Vite dev server
+cd frontend
+npm install
+npm run dev
+# Frontend will be available at http://localhost:3000
+```
+
+### 7. Generate a Dev Token
+
+```powershell
+# Generate a valid JWT access token for local demo use
+.venv\Scripts\python.exe scripts\dev_token.py
+# Copy the output token — use it to authenticate the frontend
+```
+
+### 8. Verify the API
+
+```powershell
+# Check health endpoint
 curl http://localhost:3001/api/v1/health
+
+# List concepts
+curl http://localhost:3001/api/v1/concepts
+
+# Query stream (SSE)
+curl -N http://localhost:3001/api/v1/query/stream?query=What%20is%20PostgreSQL%
 ```
 
-## Commands
+## Commands Summary
 
-```bash
-make dev
-make migrate
-make seed
-make test
-make lint
-make build
-make pull-models
+```powershell
+# Start Docker Compose services
+docker compose up -d mongodb neo4j redis
+
+# Run migrations
+.venv\Scripts\python.exe -m app.database.migrate
+
+# Seed demo data
+.venv\Scripts\python.exe -m app.database.seeds.run
+
+# Generate dev token
+.venv\Scripts\python.exe scripts\dev_token.py
+
+# Run backend
+.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 3001 --reload
+
+# Run frontend
+cd frontend && npm run dev
 ```
 
-**First-time setup, in order:** `make dev` starts the 5 Docker Compose
-services. Once they're healthy, run `make migrate` once — this
-provisions infrastructure that must exist before the app or any
-ingestion worker can do real work: Neo4j schema constraints and
-indexes, the MongoDB Atlas Vector Search index, and the Redis Streams
-consumer group + dead-letter stream (Blueprint Phase 3 deliverables).
-It's idempotent — safe to rerun, e.g. after pulling a fresh image —
-but only needs to run once per fresh environment, not on every
-`docker compose up`. `make seed` (optional, local/dev only — never run
-in staging or production) then loads the fixed demo dataset described
-above.
+**First-time setup, in order:**
+1. `docker compose up -d mongodb neo4j redis` — starts the 5 Docker Compose services
+2. `copy .env.example .env` — configure environment variables
+3. `.venv\Scripts\python.exe -m app.database.migrate` — provision infrastructure (idempotent)
+4. `.venv\Scripts\python.exe -m app.database.seeds.run` — load fixed demo dataset
+5. `.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 3001 --reload` — start backend API
+6. `cd frontend && npm install && npm run dev` — start frontend
 
-Both commands were previously undocumented here even though `make
-migrate` already existed in the Makefile.
+## Test Commands
 
-**Test commands:**
-```bash
-make test           # runs pytest -m "not integration" (unit tests only)
-make test-integration  # runs pytest -m integration
+```powershell
+# Runs unit tests only (makes no integration tests, benchmarks, or mypy)
+.venv\Scripts\python.exe -m pytest -m "not integration" tests/
+
+# Generate dev token
+.venv\Scripts\python.exe scripts\dev_token.py
 ```
+
+See [CHANGELOG.md](CHANGELOG.md) for the full per-phase detail, decisions, and verification status.

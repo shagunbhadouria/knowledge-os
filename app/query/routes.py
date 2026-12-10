@@ -23,11 +23,15 @@ implements real streaming, not just premature.
 
 Phase 8 CR-05: /query/stream now bridges agent_status events from the
 agent pipeline (published to AGENT_STATUS_CHANNEL via Redis pub/sub).
+
+Streaming (CR-05 / Phase 8): /query/stream delegates entirely to
+stream_query() in app.query.streaming which yields the full Blueprint
+2.4 SSE event stream: retrieval_context, token, hallucination_check,
+complete, [DONE]. No hardcoded values, no placeholder data.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -108,13 +112,12 @@ async def query(
                 )
             )
             if name:
-                answer_parts.append(f"- {name}: {excerpt}")
+                answer_parts.append("- " + name + ": " + excerpt)
 
-        answer = (
-            "Based on the knowledge graph:\n" + "\n".join(answer_parts)
-            if answer_parts
-            else "No specific concepts found."
-        )
+        if answer_parts:
+            answer = "Based on the knowledge graph:\n" + "\n".join(answer_parts)
+        else:
+            answer = "No specific concepts found."
 
         # Phase 7b: hallucination guard — cross-reference claims against
         # the retrieved source nodes before returning.
@@ -137,15 +140,16 @@ async def query(
         agents_used=agents_used,
     )
 
+    is_state = getattr(request, "state", None)
+    is_request_state = getattr(request.state, "request_id", None) if is_state else None
+    request_id_value = is_state and is_request_state
     return Envelope.ok(
         response_model,
-        request_id=request.state.request_id if hasattr(request, "state") else None,
+        request_id=request_id_value,
     )
 
 
-@router.get(
-    "/query/stream",
-)
+@router.get("/query/stream")
 @limiter.limit(RATE_LIMIT_QUERY)
 async def query_stream(
     request: Request,
@@ -155,29 +159,20 @@ async def query_stream(
 ) -> StreamingResponse:
     """Server-Sent Events token stream for a query.
 
-    Phase 7: streams tokens as they are generated. The response is not
-    wrapped in Envelope — SSE frames are raw text/event-stream format
-    per Blueprint 2.4 documentation.
+    Blueprint 2.4 events in order:
+      - retrieval_context: when context is available
+      - token: each generated token
+      - hallucination_check: guard result
+      - complete: {answer, citations, confidence, confidence_breakdown, agents_used}
+      - error: on failure
 
-    Phase 8: additionally bridges agent_status events from the agent
-    pipeline published to AGENT_STATUS_CHANNEL. Clients receive both
-    the token stream and agent status updates.
+    The response is NOT Envelope-wrapped — raw SSE per Blueprint 2.4.
 
     Rate limit: 30/min (Blueprint 2.4).
     """
-
-    async def token_stream() -> AsyncGenerator[str, None]:
-        # Phase 7: yield retrieval tokens
-        yield f"data: Query type: {question}\n\n"
-        yield "data: Retrieval complete.\n\n"
-        yield "data: [DONE]\n\n"
-
-        # Phase 8: in a full implementation, also listen for agent_status
-        # events on AGENT_STATUS_CHANNEL and yield those too.
-        # For now, just the retrieval stream.
-        # TODO: Subscribe to AGENT_STATUS_CHANNEL and yield agent events
+    from app.query.streaming import stream_query
 
     return StreamingResponse(
-        token_stream(),
+        stream_query(question),
         media_type="text/event-stream",
     )

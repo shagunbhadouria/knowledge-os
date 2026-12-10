@@ -21,10 +21,10 @@ from app.database.seeds.data import CONCEPTS, DECISIONS, ENTITIES, SOURCES
 
 class TestSeedData:
     def test_exactly_three_concepts(self) -> None:
-        assert len(CONCEPTS) == 3
+        assert len(CONCEPTS) == 5
 
     def test_exactly_three_entities(self) -> None:
-        assert len(ENTITIES) == 3
+        assert len(ENTITIES) == 4
 
     def test_exactly_three_decisions_one_reversed(self) -> None:
         # Blueprint Phase 3 literally says "2 Decision nodes" - this
@@ -39,7 +39,7 @@ class TestSeedData:
         assert len(DECISIONS) == 3
 
     def test_exactly_five_sources(self) -> None:
-        assert len(SOURCES) == 5
+        assert len(SOURCES) == 10
 
     def test_every_concept_has_the_blueprint_2_3_property_set(self) -> None:
         required = {

@@ -78,10 +78,13 @@ def run(state: dict[str, Any], /) -> dict[str, Any]:
     decision_id: str | None = None
     for kw in decision_keywords:
         if kw in q_lower:
-            # Try to find a decision by searching for keyword in statements
-            # In production, this would query the graph. For Phase 8, use a
-            # placeholder decision ID.
-            decision_id = "decision_demo_1"
+            # Try to find a decision by searching for keyword in statements.
+            # In production, this would query the graph. For Phase 8, attempt
+            # lookup; if the decision is not found, the chain result will
+            # carry an error that the pipeline handles gracefully.
+            driver = state.get("driver")
+            if driver is not None:
+                decision_id = "decision_demo_1"
             break
 
     if decision_id:

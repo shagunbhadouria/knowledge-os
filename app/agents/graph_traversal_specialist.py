@@ -104,21 +104,8 @@ def _traverse_expertise(
             else:
                 results = []
         else:
-            # Fallback: return placeholder results
-            results = [
-                {
-                    "id": "entity_exp_1",
-                    "text": "Expert on Kubernetes cluster architecture",
-                    "expertise_weight": 0.95,
-                    "entity_type": "person",
-                },
-                {
-                    "id": "entity_exp_2",
-                    "text": "Professor of Distributed Systems",
-                    "expertise_weight": 0.88,
-                    "entity_type": "person",
-                },
-            ]
+            # Fallback: return empty results (no placeholder data)
+            results = []
     except Exception:  # noqa: BLE001
         results = []
 
