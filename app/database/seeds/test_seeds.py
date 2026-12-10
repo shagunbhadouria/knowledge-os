@@ -234,8 +234,8 @@ class TestRunSeed:
         # converts them via .isoformat().
         from datetime import datetime
 
-        entity_names = {e["canonical_name"] for e in seed_run.ENTITIES}
-        concept_names = {c["name"] for c in seed_run.CONCEPTS}
+        entity_names = {e["canonical_name"] for e in ENTITIES}
+        concept_names = {c["name"] for c in CONCEPTS}
 
         for edge in seed_run._EXPERTISE_IN_EDGES:
             entity_name, concept_name = edge[0], edge[1]
