@@ -85,7 +85,7 @@ ENTITIES: list[dict[str, Any]] = [
         "primary_source": "github",
         "contribution_weight": 0.8,
         "expertise_areas": ["PostgreSQL", "MongoDB"],
-        "expertise_areas_append": ["Google OAuth"],  # For EXPERTISE_IN edges
+        # "expertise_areas_append": ["Google OAuth"],  # For EXPERTISE_IN edges
         "last_active_at": _T3.isoformat(),
         "valid_from": _T0.isoformat(),
     },
@@ -95,7 +95,7 @@ ENTITIES: list[dict[str, Any]] = [
         "primary_source": "slack",
         "contribution_weight": 0.6,
         "expertise_areas": ["deployment pipeline"],
-        "expertise_areas_append": ["JWT auth"],  # For EXPERTISE_IN edges
+        # "expertise_areas_append": ["JWT auth"],  # For EXPERTISE_IN edges
         "last_active_at": _T1.isoformat(),
         "valid_from": _T0.isoformat(),
     },
@@ -105,7 +105,7 @@ ENTITIES: list[dict[str, Any]] = [
         "primary_source": "file",
         "contribution_weight": 0.3,
         "expertise_areas": [],
-        "expertise_areas_append": [],
+        # "expertise_areas_append": [],
         "last_active_at": _T0.isoformat(),
         "valid_from": _T0.isoformat(),
     },
@@ -115,7 +115,7 @@ ENTITIES: list[dict[str, Any]] = [
         "primary_source": "slack",
         "contribution_weight": 0.4,
         "expertise_areas": ["auth systems"],
-        "expertise_areas_append": [],
+        # "expertise_areas_append": [],
         "last_active_at": _T2.isoformat(),
         "valid_from": _T1.isoformat(),
     },

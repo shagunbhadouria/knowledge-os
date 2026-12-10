@@ -81,11 +81,26 @@ async def stream_query(question: str) -> AsyncGenerator[str, None]:
         from app.shared.llm_client import chat_completion_stream
 
         try:
-            messages = [{"role": "user", "content": question}]
+            context = "\n".join(
+                f"- {n.get('text', '')}" for n in fused if n.get("text")
+            )
+            messages = [
+                {
+                    "role": "system",
+                    "content": (
+                        "Answer ONLY from the context. "
+                        "If it is not there, say you don't know."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": f"Context:\n{context}\n\nQuestion: {question}",
+                },
+            ]
 
             answer_chunks: list[str] = []
             async for chunk in chat_completion_stream(
-                model=settings.nvidia_model_smart or "llama3",
+                model=settings.nvidia_model_smart,
                 messages=messages,
                 max_tokens=512,
                 temperature=0.1,
@@ -142,16 +157,18 @@ async def stream_query(question: str) -> AsyncGenerator[str, None]:
 
         except Exception:
             # Fall back to deterministic mode on LLM error
-            await _deterministic_fallback(question, fused, query_type)
+            async for line in _deterministic_fallback(question, fused, query_type):
+                yield line
             return
     else:
         # No API key: deterministic fallback
-        await _deterministic_fallback(question, fused, query_type)
+        async for line in _deterministic_fallback(question, fused, query_type):
+            yield line
 
 
 async def _deterministic_fallback(
     question: str, fused: list[dict[str, Any]], query_type: str
-) -> None:  # async generator yielding SSE lines
+) -> AsyncGenerator[str, None]:  # async generator yielding SSE lines
     """Deterministic fallback when NVIDIA_API_KEY is absent."""
     from app.retrieval.confidence_scorer import score_from_retrieval
     from app.retrieval.hallucination_guard import guard_answer
