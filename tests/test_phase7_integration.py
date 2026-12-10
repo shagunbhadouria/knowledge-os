@@ -271,38 +271,20 @@ def test_expertise_in_edges_written():
     from app.database.seeds.run import _EXPERTISE_IN_EDGES, _MERGE_EXPERTISE_IN
 
     # Verify the correct number of edges
-    assert len(_EXPERTISE_IN_EDGES) == 6
+    assert len(_EXPERTISE_IN_EDGES) == 7
 
-    # Verify each required edge exists by indexing into the list
-    # Priya Sharma -> PostgreSQL (contribution_score 0.9)
-    assert _EXPERTISE_IN_EDGES[0][0] == "Priya Sharma"
-    assert _EXPERTISE_IN_EDGES[0][1] == "PostgreSQL"
-    assert _EXPERTISE_IN_EDGES[0][2] == 0.9
-
-    # Priya Sharma -> authentication (contribution_score 0.6)
-    assert _EXPERTISE_IN_EDGES[1][0] == "Priya Sharma"
-    assert _EXPERTISE_IN_EDGES[1][1] == "authentication"
-    assert _EXPERTISE_IN_EDGES[1][2] == 0.6
-
-    # Arjun Mehta -> authentication (contribution_score 0.8)
-    assert _EXPERTISE_IN_EDGES[2][0] == "Arjun Mehta"
-    assert _EXPERTISE_IN_EDGES[2][1] == "authentication"
-    assert _EXPERTISE_IN_EDGES[2][2] == 0.8
-
-    # Arjun Mehta -> deployment pipeline (contribution_score 0.7)
-    assert _EXPERTISE_IN_EDGES[3][0] == "Arjun Mehta"
-    assert _EXPERTISE_IN_EDGES[3][1] == "deployment pipeline"
-    assert _EXPERTISE_IN_EDGES[3][2] == 0.7
-
-    # Sam Wilson -> authentication (contribution_score 0.5)
-    assert _EXPERTISE_IN_EDGES[4][0] == "Sam Wilson"
-    assert _EXPERTISE_IN_EDGES[4][1] == "authentication"
-    assert _EXPERTISE_IN_EDGES[4][2] == 0.5
-
-    # Divya Rao -> dynamic programming (contribution_score 0.7)
-    assert _EXPERTISE_IN_EDGES[5][0] == "Divya Rao"
-    assert _EXPERTISE_IN_EDGES[5][1] == "dynamic programming"
-    assert _EXPERTISE_IN_EDGES[5][2] == 0.7
+    # (entity, concept, contribution_score) for each seeded edge
+    expected = [
+        ("Priya Sharma", "PostgreSQL", 0.9),
+        ("Priya Sharma", "MongoDB", 0.7),
+        ("Priya Sharma", "Google OAuth", 0.6),
+        ("Arjun Mehta", "JWT auth", 0.8),
+        ("Arjun Mehta", "deployment pipeline", 0.7),
+        ("Sam Wilson", "JWT auth", 0.5),
+        ("Divya Rao", "Google OAuth", 0.4),
+    ]
+    actual = [(e[0], e[1], e[2]) for e in _EXPERTISE_IN_EDGES]
+    assert actual == expected
 
     # Verify the MERGE constant contains expected patterns
     assert "EXPERTISE_IN" in _MERGE_EXPERTISE_IN
