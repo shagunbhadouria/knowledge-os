@@ -1,0 +1,143 @@
+/**
+ * App shell: dev-token login box plus three tabs (Query, Graph, Dashboard).
+ *
+ * The token is pasted once, kept in localStorage (`auth_token`) and handed
+ * to each tab as a prop. Every tab sends it as `Authorization: Bearer ...`.
+ */
+
+import { useEffect, useState } from "react";
+import type { FormEvent } from "react";
+
+import {
+  API_BASE_URL,
+  clearStoredToken,
+  getStoredToken,
+  setStoredToken,
+} from "./apiClient";
+import { Dashboard } from "./components/Dashboard/Dashboard";
+import { KnowledgeGraph } from "./components/KnowledgeGraph/KnowledgeGraph";
+import { QueryInterface } from "./components/QueryInterface/QueryInterface";
+
+type Tab = "query" | "graph" | "dashboard";
+
+const TABS: { id: Tab; label: string }[] = [
+  { id: "query", label: "Query" },
+  { id: "graph", label: "Graph" },
+  { id: "dashboard", label: "Dashboard" },
+];
+
+export function App() {
+  const [tab, setTab] = useState<Tab>("query");
+  const [token, setToken] = useState<string | null>(null);
+  const [tokenInput, setTokenInput] = useState("");
+
+  // Read the saved token once on mount.
+  useEffect(() => {
+    const saved = getStoredToken();
+    if (saved) {
+      setToken(saved);
+      setTokenInput(saved);
+    }
+  }, []);
+
+  const saveToken = (event: FormEvent) => {
+    event.preventDefault();
+    const trimmed = tokenInput.trim();
+    if (!trimmed) {
+      clearStoredToken();
+      setToken(null);
+      return;
+    }
+    setStoredToken(trimmed);
+    setToken(trimmed);
+  };
+
+  const signOut = () => {
+    clearStoredToken();
+    setToken(null);
+    setTokenInput("");
+  };
+
+  return (
+    <div className="min-h-screen bg-gray-50 text-gray-900">
+      <header className="border-b border-gray-200 bg-white">
+        <div className="mx-auto flex max-w-6xl flex-col gap-4 p-4">
+          <div className="flex flex-wrap items-baseline gap-3">
+            <h1 className="text-xl font-semibold">OmniRAG</h1>
+            <span className="text-xs text-muted-foreground">
+              API: <code className="rounded bg-gray-100 px-1">{API_BASE_URL}</code>
+            </span>
+          </div>
+
+          <form onSubmit={saveToken} className="flex flex-wrap items-end gap-2">
+            <label className="flex-1 min-w-[260px]">
+              <span className="mb-1 block text-xs text-muted-foreground">
+                Dev token (from scripts/dev_token.py)
+              </span>
+              <input
+                type="password"
+                value={tokenInput}
+                onChange={(event) => setTokenInput(event.target.value)}
+                placeholder="Paste the JWT here"
+                autoComplete="off"
+                spellCheck={false}
+                className="w-full rounded border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
+              />
+            </label>
+            <button
+              type="submit"
+              className="rounded bg-primary-600 px-4 py-2 text-sm text-white hover:bg-primary-700"
+            >
+              Save token
+            </button>
+            <button
+              type="button"
+              onClick={signOut}
+              className="rounded border border-gray-300 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50"
+            >
+              Sign out
+            </button>
+            <span
+              className={`pb-2 text-xs ${token ? "text-success-600" : "text-error-600"}`}
+            >
+              {token ? "Token saved" : "No token"}
+            </span>
+          </form>
+
+          <nav className="flex gap-1" aria-label="Tabs">
+            {TABS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                aria-current={tab === item.id ? "page" : undefined}
+                className={`rounded-t px-4 py-2 text-sm ${
+                  tab === item.id
+                    ? "border-b-2 border-primary-600 font-medium text-primary-700"
+                    : "text-muted-foreground hover:text-gray-900"
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-6xl p-4">
+        {!token && (
+          <p className="mb-4 rounded border-l-4 border-warning-600 bg-warning-50 p-3 text-sm text-warning-600">
+            Paste a dev token above. Protected endpoints answer 401 UNAUTHORIZED
+            without it.
+          </p>
+        )}
+
+        {tab === "query" && <QueryInterface token={token} />}
+        {tab === "graph" && <KnowledgeGraph token={token} />}
+        {tab === "dashboard" && <Dashboard token={token} />}
+      </main>
+    </div>
+  );
+}
+
+export default App;
