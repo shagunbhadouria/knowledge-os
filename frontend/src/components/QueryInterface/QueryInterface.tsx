@@ -1,317 +1,233 @@
 /**
- * QueryInterface component - SSE-based query streaming.
+ * QueryInterface — GET /query/stream (Blueprint 2.4 SSE).
  *
- * Features:
- * - Connects to GET /query/stream via EventSource (cannot send Authorization header)
- * - Shows streamed answer with citations, confidence number + breakdown
- * - Low-confidence warning when confidence < 0.5
- * - Agent status indicator (subscribes to AGENT_STATUS_CHANNEL via server-sent events)
- * - Auto-scrolling console-like output
- * - Disconnect/reconnect handling
+ * EventSource cannot send an Authorization header, so the stream is read
+ * with fetch() + ReadableStream through apiClient.streamQuery(). Events:
+ * retrieval_context, agent_status, token, hallucination_check, complete,
+ * done, error.
  */
 
-import { useEffect, useState, useRef } from "react";
-import { getApi } from "../../apiClient";
+import { useEffect, useRef, useState } from "react";
+import type { FormEvent } from "react";
 
-export interface Citations {
-  source: string;
-  url?: string;
-  snippet?: string;
-  confidence?: number;
-}
+import { streamQuery } from "../../apiClient";
+import type { AgentStatusEvent, StreamCompleteEvent } from "../../apiClient";
 
-export interface ConfidenceBreakdown {
-  [key: string]: number; // e.g., { retrieval: 0.6, reasoning: 0.4 }
-}
-
-export interface StreamedToken {
-  token: string;
-  citations?: Citations[];
-  confidence?: number;
-  confidence_breakdown?: ConfidenceBreakdown;
-  agents_used?: string[];
-  kind?: "token" | "hallucination_check" | "complete" | "error";
-}
-
-export interface AgentStatus {
-  agent: string;
-  status: "running" | "complete" | "error";
-  summary?: string;
-}
-
-/** Props for QueryInterface */
 export interface QueryInterfaceProps {
-  /** Initial query to send */
-  initialQuery?: string;
-  /** Callback when the final answer is complete */
-  onComplete?: (answer: string, citations: Citations[], confidence: number) => void;
-  /** Callback on error */
-  onError?: (error: string) => void;
+  /** Dev JWT pasted in the login box. */
+  token: string | null;
 }
 
-/** Main QueryInterface component */
-export const QueryInterface: React.FC<QueryInterfaceProps> = ({
-  initialQuery,
-  onComplete,
-  onError,
-}) => {
-  const [input, setInput] = useState(initialQuery || "");
-  const [answer, setAnswer] = useState<string>(">");
-  const [citations, setCitations] = useState<Citations[]>([]);
-  const [confidence, setConfidence] = useState<number>(0);
-  const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null);
-  const [lowConfidenceWarning, setLowConfidenceWarning] = useState<boolean>(false);
-  const [isConnected, setIsConnected] = useState<boolean>(false);
-  const [eventSource, setEventSource] = useState<EventSource | null>(null);
-  const outputRef = useRef<HTMLDivElement>(null);
+interface RetrievalInfo {
+  queryType?: string;
+  resultsCount?: number;
+}
 
-  // Start a new SSE stream
-  const startStream = () => {
-    if (!input.trim()) return;
+interface HallucinationInfo {
+  claimsChecked: number;
+  claimsRejected: number;
+}
 
-    // Close existing connection
-    if (eventSource) {
-      eventSource.close();
-      setEventSource(null);
-      setIsConnected(false);
-    }
+/** Citations come back as node ids (strings) or objects, depending on the stage. */
+function citationLabel(citation: unknown): string {
+  if (typeof citation === "string") return citation;
+  if (citation && typeof citation === "object") {
+    const record = citation as Record<string, unknown>;
+    return String(record.source ?? record.id ?? record.url ?? JSON.stringify(record));
+  }
+  return String(citation);
+}
 
-    const source = new EventSource(`${API_BASE_URL}/query/stream?query=${encodeURIComponent(input)}`);
-    setEventSource(source);
-    setIsConnected(true);
+export function QueryInterface({ token }: QueryInterfaceProps) {
+  const [question, setQuestion] = useState("");
+  const [answer, setAnswer] = useState("");
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [citations, setCitations] = useState<unknown[]>([]);
+  const [confidence, setConfidence] = useState<number | null>(null);
+  const [breakdown, setBreakdown] = useState<string[]>([]);
+  const [agentsUsed, setAgentsUsed] = useState<string[]>([]);
+  const [retrieval, setRetrieval] = useState<RetrievalInfo | null>(null);
+  const [hallucination, setHallucination] = useState<HallucinationInfo | null>(null);
+  const [agentStatus, setAgentStatus] = useState<AgentStatusEvent | null>(null);
 
-    source.onopen = () => {
-      console.log("SSE connection opened");
-    };
+  const abortRef = useRef<(() => void) | null>(null);
+  const outputRef = useRef<HTMLDivElement | null>(null);
 
-    source.onmessage = (event) => {
-      try {
-        const data = event.data.trim();
-        if (!data) return;
+  // Stop the stream when the component unmounts.
+  useEffect(() => () => abortRef.current?.(), []);
 
-        // Parse the event - could be JSON or plain text
-        if (data.startsWith("{")) {
-          const payload = JSON.parse(data) as StreamedToken;
-
-          // Handle different event types
-          switch (payload.kind) {
-            case "token":
-              // Append token to answer
-              setAnswer((prev) => prev + payload.token);
-              break;
-
-            case "citations":
-              // Update citations
-              if (payload.citations) {
-                setCitations(payload.citations);
-              }
-              break;
-
-            case "confidence":
-              // Update confidence number
-              setConfidence(payload.confidence || 0);
-              setLowConfidenceWarning(
-                (payload.confidence || 0) < 0.5 && payload.confidence > 0
-              );
-              break;
-
-            case "confidence_breakdown":
-              // Handle breakdown if present
-              if (payload.confidence_breakdown) {
-                // stored separately if needed
-              }
-              break;
-
-            case "agent_status":
-              // Update agent status indicator
-              setAgentStatus({
-                agent: payload.agent || "unknown",
-                status: payload.status || "running",
-                summary: payload.summary,
-              });
-              break;
-
-            case "complete":
-              // Stream complete - extract answer and citations
-              setAnswer(payload.answer || input);
-              if (payload.citations) {
-                setCitations(payload.citations);
-              }
-              setConfidence(payload.confidence || 0);
-              setLowConfidenceWarning(payload.confidence < 0.5 && payload.confidence > 0);
-              if (onComplete) {
-                onComplete(payload.answer || "", payload.citations || [], payload.confidence || 0);
-              }
-              // Close the connection
-              source.close();
-              setEventSource(null);
-              setIsConnected(false);
-              break;
-
-            case "error":
-              // Error event
-              const errMsg = payload.error || "Unknown error";
-              if (onError) {
-                onError(errMsg);
-              } else {
-                setAnswer(`Error: ${errMsg}`);
-              }
-              setLowConfidenceWarning(false);
-              source.close();
-              setEventSource(null);
-              setIsConnected(false);
-              break;
-
-            default:
-              // Unknown event type, just append
-              setAnswer((prev) => prev + data);
-              break;
-          }
-        } else {
-          // Plain text fallback
-          setAnswer((prev) => prev + data);
-        }
-      } catch (err) {
-        console.error("Error parsing SSE message:", err);
-        setAnswer(`Error: ${(err as Error).message}`);
-      }
-    };
-
-    source.onerror = (err) => {
-      console.error("SSE error:", err);
-      setAnswer("Connection error - please try again");
-      setLowConfidenceWarning(false);
-      source.close();
-      setEventSource(null);
-      setIsConnected(false);
-      if (onError) {
-        onError("SSE connection failed");
-      }
-    };
-  };
-
-  // Handle input changes - start stream on submit or when input changes
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!input.trim()) return;
-    startStream();
-    setInput(""); // clear after starting
-  };
-
-  // Auto-start if initialQuery provided
+  // Keep the console scrolled to the newest token.
   useEffect(() => {
-    if (initialQuery && !eventSource) {
-      startStream();
+    const node = outputRef.current;
+    if (node) node.scrollTop = node.scrollHeight;
+  }, [answer]);
+
+  const stop = () => {
+    abortRef.current?.();
+    abortRef.current = null;
+    setIsStreaming(false);
+  };
+
+  const start = (text: string) => {
+    if (!text.trim()) return;
+    if (!token) {
+      setError("Paste a dev token first — GET /query/stream requires a bearer token.");
+      return;
     }
-    return () => {
-      if (eventSource) {
-        eventSource.close();
-      }
-    };
-  }, [initialQuery, eventSource]);
+
+    stop();
+    setAnswer("");
+    setCitations([]);
+    setConfidence(null);
+    setBreakdown([]);
+    setAgentsUsed([]);
+    setRetrieval(null);
+    setHallucination(null);
+    setAgentStatus(null);
+    setError(null);
+    setIsStreaming(true);
+
+    abortRef.current = streamQuery(text, token, {
+      onToken: (chunk) => setAnswer((previous) => previous + chunk),
+      onAgentStatus: (event) => setAgentStatus(event),
+      onRetrievalContext: (event) =>
+        setRetrieval({ queryType: event.query_type, resultsCount: event.results_count }),
+      onHallucinationCheck: (event) =>
+        setHallucination({
+          claimsChecked: event.claims_checked,
+          claimsRejected: event.claims_rejected,
+        }),
+      onComplete: (event: StreamCompleteEvent) => {
+        setAnswer(event.answer);
+        setCitations(event.citations ?? []);
+        setConfidence(event.confidence);
+        setBreakdown(
+          Array.isArray(event.confidence_breakdown)
+            ? event.confidence_breakdown
+            : Object.entries(event.confidence_breakdown ?? {}).map(
+                ([key, value]) => `${key}: ${String(value)}`
+              )
+        );
+        setAgentsUsed(event.agents_used ?? []);
+        setIsStreaming(false);
+      },
+      onError: (message) => {
+        setError(message);
+        setIsStreaming(false);
+      },
+    });
+  };
+
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    start(question);
+  };
+
+  const lowConfidence = confidence !== null && confidence > 0 && confidence < 0.5;
 
   return (
-    <div className="query-interface p-4 max-w-2xl bg-gray-50 rounded-lg">
-      <div className="space-y-4">
-        {/* Input form */}
-        <form
-          onSubmit={handleSubmit}
-          className="flex gap-2"
+    <section className="space-y-4">
+      <form onSubmit={handleSubmit} className="flex flex-wrap gap-2">
+        <input
+          type="text"
+          value={question}
+          onChange={(event) => setQuestion(event.target.value)}
+          placeholder="why did we move away from PostgreSQL"
+          className="min-w-[240px] flex-1 rounded border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
+        />
+        <button
+          type="submit"
+          disabled={isStreaming}
+          className="rounded bg-primary-600 px-4 py-2 text-sm text-white hover:bg-primary-700 disabled:opacity-50"
         >
-          <input
-            type="text"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder="Ask a question about the knowledge graph..."
-            disabled={!!eventSource && isConnected}
-            className="flex-1 border rounded-l-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary-500"
-          />
-          <button
-            type="submit"
-            disabled={!!input.trim() && !eventSource || !!eventSource && isConnected}
-            className="bg-primary-600 text-white px-4 py-2 rounded-r-lg hover:bg-primary-700 disabled:opacity-50 transition-colors"
-          >
-            Send
-          </button>
-        </form>
-
-        {/* Output console */}
-        <div
-          ref={outputRef}
-          className="h-64 overflow-y-auto border rounded-t-lg bg-white p-4 space-y-2"
+          {isStreaming ? "Streaming…" : "Ask"}
+        </button>
+        <button
+          type="button"
+          onClick={stop}
+          disabled={!isStreaming}
+          className="rounded border border-gray-300 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50"
         >
-          {answer !== ">" && (
-            <div className="space-y-1 text-sm">
-              {answer.split("\n").map((line, i) => (
-                <div key={i} className="flex">
-                  <span className="text-muted-foreground mr-2 opacity-80">
-                    {i + 1}:
-                  </span>
-                  <span
-                    className="break-all whitespace-pre-wrap"
-                    dangerouslySetInnerHTML={{ __html: line.replace(/\n/g, "<br />") }}
-                  />
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+          Stop
+        </button>
+      </form>
 
-        {/* Agent status indicator */}
-        {agentStatus && (
-          <div className="flex items-center text-xs text-muted-foreground">
-            <span className="mr-2">
-              <svg
-                className={`mr-1 ${agentStatus.status === "running"
-                  ? "animate-spin h-4 w-4 text-primary-600"
-                  : "h-4 w-4 text-success-600"}`}
-                viewBox="0 0 24 24"
-              >
-                <circle
-                  cx="12"
-                  cy="12"
-                  r="10"
-                  stroke="currentColor"
-                  strokeWidth="1.2"
-                  fill="none"
-                />
-                <path
-                  fill="currentColor"
-                  d="M8 14s1.5 2 4 2 4-2 4-2"
-                />
-              </svg>
-              {agentStatus.agent}
-            </span>
-            <span className="text-primary-600">{agentStatus.status}</span>
-            {agentStatus.summary && (
-              <span className="ml-2 text-xs capitalize text-muted-foreground">
-                ({agentStatus.summary})
-              </span>
-            )}
-          </div>
-        }}
+      {error && (
+        <p className="rounded border-l-4 border-error-600 bg-error-50 p-3 text-sm text-error-600">
+          {error}
+        </p>
+      )}
 
-        {/* Confidence display */}
-        {confidence > 0 && (
-          <div className={`flex items-center text-xs ${lowConfidenceWarning ? "text-error-600" : "text-success-600"}`}>
-            <span className="mr-1">Confidence: {Math.round(confidence * 100)}%</span>
-            {lowConfidenceWarning && (
-              <span className="ml-1 text-error-500">⚠️</span>
-            )}
-          </div>
-        )}
-
-        {/* Low confidence warning banner */}
-        {lowConfidenceWarning && (
-          <div
-            className="mt-2 p-3 bg-error-50 border-l-4 border-error-600 rounded-t rounded-b text-error-600"
-          >
-            ⚠️ Low confidence response — verify citations before use
-          </div>
+      <div
+        ref={outputRef}
+        className="card h-64 overflow-y-auto whitespace-pre-wrap p-4 text-sm"
+        aria-live="polite"
+      >
+        {answer || (
+          <span className="text-muted-foreground">
+            The streamed answer appears here.
+          </span>
         )}
       </div>
-    </div>
+
+      <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+        {retrieval && (
+          <span>
+            {retrieval.queryType ?? "query"} · {retrieval.resultsCount ?? 0} retrieved
+          </span>
+        )}
+        {agentStatus && (
+          <span>
+            {agentStatus.agent}: {agentStatus.status}
+            {agentStatus.summary ? ` (${agentStatus.summary})` : ""}
+          </span>
+        )}
+        {hallucination && (
+          <span>
+            claims checked {hallucination.claimsChecked}, rejected{" "}
+            {hallucination.claimsRejected}
+          </span>
+        )}
+        {confidence !== null && (
+          <span className={lowConfidence ? "text-error-600" : "text-success-600"}>
+            confidence {Math.round(confidence * 100)}%
+          </span>
+        )}
+        {agentsUsed.length > 0 && <span>agents: {agentsUsed.join(", ")}</span>}
+      </div>
+
+      {lowConfidence && (
+        <p className="rounded border-l-4 border-warning-600 bg-warning-50 p-3 text-sm text-warning-600">
+          Low confidence answer — check the citations before you use it.
+        </p>
+      )}
+
+      {breakdown.length > 0 && (
+        <div className="card p-4 text-xs">
+          <h3 className="mb-2 text-sm font-medium">Confidence breakdown</h3>
+          <ul className="space-y-1 text-muted-foreground">
+            {breakdown.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {citations.length > 0 && (
+        <div className="card p-4">
+          <h3 className="mb-2 text-sm font-medium">Citations ({citations.length})</h3>
+          <ul className="space-y-1 text-xs text-muted-foreground">
+            {citations.map((citation, index) => (
+              <li key={`${citationLabel(citation)}-${index}`}>
+                {citationLabel(citation)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
   );
-};
+}
 
 export default QueryInterface;
