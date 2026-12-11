@@ -1,120 +1,380 @@
 /**
- * API client for the OmniRAG backend envelope endpoints.
+ * API client for the OmniRAG API — Blueprint 2.4 contract only.
  *
- * Base URL from VITE_API_URL (default http://localhost:3001/api/v1).
- * Token from localStorage (key: auth_token).
+ * Base URL: VITE_API_URL, default http://localhost:3001/api/v1.
+ * Auth: bearer dev token kept in localStorage under `auth_token`.
  *
- * All requests use JSON content-type and carry the bearer token.
- * Responses are expected to follow the standard envelope:
- *   { status: "success" | "error", data: T, error?: string }
+ * Standard response envelope (Blueprint 2.4, Rule R-28):
+ *   { success: true,  data: T,    error: null,      meta: { version, request_id, timestamp } }
+ *   { success: false, data: null, error: { code, message, fields }, meta: { ... } }
+ *
+ * GET /query/stream is raw SSE (not enveloped). EventSource cannot send an
+ * Authorization header, so the stream is read with fetch() + ReadableStream
+ * and the bearer header — the token never goes into a query string.
  */
 
-export const API_BASE_URL =
-  (typeof window !== "undefined"
-    ? import.meta.env.VITE_API_URL
-    : "http://localhost:3001/api/v1") || "http://localhost:3001/api/v1";
+export const API_BASE_URL: string = (
+  import.meta.env.VITE_API_URL ?? "http://localhost:3001/api/v1"
+).replace(/\/+$/, "");
 
-export const getAuthToken = (): string | null => {
+export const AUTH_TOKEN_KEY = "auth_token";
+
+export interface ApiErrorBody {
+  code: string;
+  message: string;
+  fields?: { field: string; message: string }[] | null;
+}
+
+export interface ApiMeta {
+  version: string;
+  request_id: string;
+  timestamp: string;
+}
+
+export interface ApiEnvelope<T> {
+  success: boolean;
+  data: T | null;
+  error: ApiErrorBody | null;
+  meta: ApiMeta;
+}
+
+export class ApiRequestError extends Error {
+  readonly code: string;
+  readonly status: number;
+
+  constructor(code: string, message: string, status: number) {
+    super(message);
+    this.name = "ApiRequestError";
+    this.code = code;
+    this.status = status;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Token storage                                                       */
+/* ------------------------------------------------------------------ */
+
+export function getStoredToken(): string | null {
   try {
-    if (typeof window === "undefined") return null;
-    return localStorage.getItem("auth_token") || null;
+    return localStorage.getItem(AUTH_TOKEN_KEY);
   } catch {
     return null;
   }
-};
-
-export const setAuthToken = (token: string): void => {
-  try {
-    if (typeof window === "undefined") return;
-    localStorage.setItem("auth_token", token);
-  } catch {
-    // silent
-  }
-};
-
-export const removeAuthToken = (): void => {
-  try {
-    if (typeof window === "undefined") return;
-    localStorage.removeItem("auth_token");
-  } catch {
-    // silent
-  }
-};
-
-export interface ApiResponse<T> {
-  status: "success" | "error";
-  data?: T;
-  error?: string;
 }
 
-export interface ApiError {
-  message: string;
-  code?: string;
-  status?: number;
+export function setStoredToken(token: string): void {
+  try {
+    localStorage.setItem(AUTH_TOKEN_KEY, token);
+  } catch {
+    // localStorage can be blocked; the token still works for this session.
+  }
 }
 
-/** Generic fetch wrapper that handles auth and envelope parsing */
-export async function fetchApi<T>(
-  endpoint: string,
-  options: RequestInit = {}
-): Promise<ApiResponse<T>> {
-  const url = new URL(endpoint, API_BASE_URL).toString();
-  const headers = new Headers(options.headers);
-  const token = getAuthToken();
-
-  // Set content type and authorization if token available
-  headers.set("Content-Type", "application/json");
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
+export function clearStoredToken(): void {
+  try {
+    localStorage.removeItem(AUTH_TOKEN_KEY);
+  } catch {
+    // ignore
   }
+}
 
-  const response = await fetch(url, {
-    ...options,
-    headers,
-    credentials: "include", // allow cookies for sessions
-  });
+/* ------------------------------------------------------------------ */
+/* Requests                                                            */
+/* ------------------------------------------------------------------ */
 
+export type QueryParams = Record<string, string | number | undefined>;
+
+export interface RequestOptions {
+  token?: string | null;
+  params?: QueryParams;
+  signal?: AbortSignal;
+}
+
+function buildUrl(path: string, params?: QueryParams): string {
+  const url = `${API_BASE_URL}/${path.replace(/^\/+/, "")}`;
+  if (!params) return url;
+
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== "") search.set(key, String(value));
+  }
+  const query = search.toString();
+  return query ? `${url}?${query}` : url;
+}
+
+function authHeaders(token: string | null | undefined): Headers {
+  const headers = new Headers({ Accept: "application/json" });
+  const bearer = token ?? getStoredToken();
+  if (bearer) headers.set("Authorization", `Bearer ${bearer}`);
+  return headers;
+}
+
+async function readEnvelope<T>(response: Response): Promise<ApiEnvelope<T>> {
   const text = await response.text();
 
-  let data: any;
+  let parsed: unknown;
   try {
-    data = JSON.parse(text);
+    parsed = JSON.parse(text);
   } catch {
-    data = { status: "error", error: "Invalid JSON response" };
+    throw new ApiRequestError(
+      "INVALID_RESPONSE",
+      `Expected JSON, got: ${text.slice(0, 120) || "(empty body)"}`,
+      response.status
+    );
   }
 
-  if (!response.ok) {
-    return {
-      status: "error",
-      error: data.error || `${response.status} ${response.statusText}`,
-    };
+  const envelope = parsed as Partial<ApiEnvelope<T>>;
+  if (typeof envelope.success !== "boolean") {
+    throw new ApiRequestError(
+      "INVALID_RESPONSE",
+      "Response is not a Blueprint 2.4 envelope (missing `success`).",
+      response.status
+    );
+  }
+  return envelope as ApiEnvelope<T>;
+}
+
+async function request<T>(
+  method: "GET" | "POST" | "PUT" | "DELETE",
+  path: string,
+  options: RequestOptions = {},
+  body?: unknown
+): Promise<T> {
+  const headers = authHeaders(options.token);
+  if (body !== undefined) headers.set("Content-Type", "application/json");
+
+  let response: Response;
+  try {
+    response = await fetch(buildUrl(path, options.params), {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: options.signal,
+    });
+  } catch (error) {
+    throw new ApiRequestError(
+      "NETWORK_ERROR",
+      `Cannot reach ${API_BASE_URL}. Is the API server running? (${(error as Error).message})`,
+      0
+    );
   }
 
-  return { status: "success", data };
+  const envelope = await readEnvelope<T>(response);
+  const failure = envelope.error;
+
+  if (!response.ok || !envelope.success) {
+    throw new ApiRequestError(
+      failure?.code ?? "HTTP_ERROR",
+      failure?.message ?? `${response.status} ${response.statusText}`,
+      response.status
+    );
+  }
+
+  return envelope.data as T;
 }
 
-/** GET request with automatic envelope parsing */
-export async function getApi<T>(endpoint: string): Promise<ApiResponse<T>> {
-  return fetchApi<T>(endpoint, { method: "GET" });
+/** Errors are thrown as ApiRequestError so callers can show code + message. */
+export function apiGet<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  return request<T>("GET", path, options);
 }
 
-/** POST request with automatic envelope parsing */
-export async function postApi<T>(endpoint: string, body: unknown): Promise<ApiResponse<T>> {
-  return fetchApi<T>(endpoint, {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
+export function apiPost<T>(
+  path: string,
+  body: unknown,
+  options: RequestOptions = {}
+): Promise<T> {
+  return request<T>("POST", path, options, body);
 }
 
-/** PUT request with automatic envelope parsing */
-export async function putApi<T>(endpoint: string, body: unknown): Promise<ApiResponse<T>> {
-  return fetchApi<T>(endpoint, {
-    method: "PUT",
-    body: JSON.stringify(body),
-  });
+export function apiPut<T>(
+  path: string,
+  body: unknown,
+  options: RequestOptions = {}
+): Promise<T> {
+  return request<T>("PUT", path, options, body);
 }
 
-/** DELETE request with automatic envelope parsing */
-export async function deleteApi<T>(endpoint: string): Promise<ApiResponse<T>> {
-  return fetchApi<T>(endpoint, { method: "DELETE" });
+/* ------------------------------------------------------------------ */
+/* GET /query/stream — raw SSE from Blueprint 2.4                      */
+/* ------------------------------------------------------------------ */
+
+export interface Citation {
+  source?: string;
+  url?: string;
+  snippet?: string;
+  confidence?: number;
+  [key: string]: unknown;
+}
+
+export interface RetrievalContextEvent {
+  query_type?: string;
+  results_count?: number;
+  [key: string]: unknown;
+}
+
+export interface AgentStatusEvent {
+  agent: string;
+  status: "running" | "complete" | string;
+  summary?: string;
+}
+
+export interface HallucinationCheckEvent {
+  claims_checked: number;
+  claims_rejected: number;
+}
+
+export interface StreamCompleteEvent {
+  answer: string;
+  citations: Citation[] | string[];
+  confidence: number;
+  confidence_breakdown: string[] | Record<string, unknown>;
+  agents_used: string[];
+}
+
+export interface StreamHandlers {
+  onToken?: (text: string) => void;
+  onAgentStatus?: (event: AgentStatusEvent) => void;
+  onRetrievalContext?: (event: RetrievalContextEvent) => void;
+  onHallucinationCheck?: (event: HallucinationCheckEvent) => void;
+  onComplete?: (event: StreamCompleteEvent) => void;
+  onError?: (message: string, code?: string) => void;
+}
+
+interface RawEvent {
+  event?: string;
+  [key: string]: unknown;
+}
+
+/**
+ * Start a streamed query. Call the returned function to abort.
+ *
+ * The backend emits `data: {"event": "<type>", ...}` per Blueprint 2.4:
+ * retrieval_context, agent_status, token, hallucination_check, complete,
+ * done, error.
+ */
+export function streamQuery(
+  question: string,
+  token: string | null,
+  handlers: StreamHandlers
+): () => void {
+  const controller = new AbortController();
+
+  void (async () => {
+    let response: Response;
+    try {
+      response = await fetch(
+        buildUrl("query/stream", { question }),
+        {
+          headers: {
+            Accept: "text/event-stream",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          signal: controller.signal,
+        }
+      );
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        handlers.onError?.(`Cannot reach ${API_BASE_URL}: ${(error as Error).message}`);
+      }
+      return;
+    }
+
+    if (!response.ok || !response.body) {
+      const envelope = await readEnvelope<unknown>(response).catch(() => null);
+      handlers.onError?.(
+        envelope?.error?.message ?? `Stream failed with HTTP ${response.status}`,
+        envelope?.error?.code
+      );
+      return;
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary !== -1) {
+          const frame = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          dispatchFrame(frame, handlers);
+          boundary = buffer.indexOf("\n\n");
+        }
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        handlers.onError?.(`Stream interrupted: ${(error as Error).message}`);
+      }
+    }
+  })();
+
+  return () => controller.abort();
+}
+
+function dispatchFrame(frame: string, handlers: StreamHandlers): void {
+  for (const line of frame.split("\n")) {
+    if (!line.startsWith("data:")) continue;
+
+    const payload = line.slice("data:".length).trim();
+    if (!payload || payload === "[DONE]") continue;
+
+    let parsed: RawEvent;
+    try {
+      parsed = JSON.parse(payload) as RawEvent;
+    } catch {
+      handlers.onToken?.(payload);
+      continue;
+    }
+
+    switch (parsed.event) {
+      case "token":
+        handlers.onToken?.(String(parsed.text ?? ""));
+        break;
+      case "agent_status":
+        handlers.onAgentStatus?.({
+          agent: String(parsed.agent ?? "agent"),
+          status: String(parsed.status ?? "running"),
+          summary: parsed.summary as string | undefined,
+        });
+        break;
+      case "retrieval_context":
+        handlers.onRetrievalContext?.({
+          query_type: parsed.query_type as string | undefined,
+          results_count: parsed.results_count as number | undefined,
+        });
+        break;
+      case "hallucination_check":
+        handlers.onHallucinationCheck?.({
+          claims_checked: Number(parsed.claims_checked ?? 0),
+          claims_rejected: Number(parsed.claims_rejected ?? 0),
+        });
+        break;
+      case "complete":
+        handlers.onComplete?.({
+          answer: String(parsed.answer ?? ""),
+          citations: (parsed.citations ?? []) as Citation[],
+          confidence: Number(parsed.confidence ?? 0),
+          confidence_breakdown: (parsed.confidence_breakdown ?? []) as
+            | string[]
+            | Record<string, unknown>,
+          agents_used: (parsed.agents_used ?? []) as string[],
+        });
+        break;
+      case "error":
+        handlers.onError?.(
+          String(parsed.message ?? "Query failed"),
+          parsed.code as string | undefined
+        );
+        break;
+      case "done":
+      default:
+        break;
+    }
+  }
 }
