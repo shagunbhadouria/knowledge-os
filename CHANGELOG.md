@@ -1,4 +1,8 @@
 
+## 2026-12-11 — feat(frontend): runnable Vite + React scaffold with three tabs
+
+/frontend was 4 loose files with no package.json (npm install failed, and two files did not compile). Added pinned Vite + React + TS + Tailwind config, an App shell with a dev-token login box (localStorage `auth_token`), and rewired apiClient + Query/Graph/Dashboard to the Blueprint 2.4 envelope, the required /graph/nodes `type` param, POST /documents/:id/approve, and header-authenticated SSE. Build passes on Node 26.15.0; not run against a live API.
+
 ## 2026-12-10 — feat(phase12): EXPERTISE_IN edges for seed concepts
  
 Created EXPERTISE_IN edges (idempotent MERGE, parameterised Cypher) using only seed concepts: PostgreSQL, MongoDB, Google OAuth, JWT auth, deployment pipeline. Set contribution_score, contribution_count and last_contribution_at on each of 7 edges: Priya Sharma→PostgreSQL(0.9)/MongoDB(0.7)/Google OAuth(0.6), Arjun Mehta→JWT auth(0.8)/deployment pipeline(0.7), Sam Wilson→JWT auth(0.5), Divya Rao→Google OAuth(0.4).
