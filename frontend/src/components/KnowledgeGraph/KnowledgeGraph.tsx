@@ -1,292 +1,310 @@
 /**
- * KnowledgeGraph component - interactive graph with temporal slider.
+ * KnowledgeGraph — react-force-graph-2d over the Blueprint 2.4 graph routes.
  *
- * Features:
- * - Fetches nodes from GET /graph/nodes
- * - Fetches node details from GET /graph/node/:id
- * - Temporal slider using GET /graph/history to show/reverse decisions
- * - Color by node type
- * - Edge thickness by relationship strength
- * - Click handler for side panel details
- * - Responsive layout
+ *   GET /graph/nodes?type=<label>&limit=&offset=  -> { nodes, total }
+ *   GET /graph/node/:id?type=<label>              -> { node, relationships, sources, confidence_breakdown }
+ *   GET /graph/history?at=<ISO8601>&type=<label>  -> { node_state_at_timestamp, changes_since }
+ *
+ * `type` is required by both /graph/nodes and /graph/node, so the tab has a
+ * node-label picker instead of guessing.
  */
 
-import { useEffect, useState, useRef } from "react";
-import { getApi } from "../../apiClient";
+import { useCallback, useEffect, useRef, useState } from "react";
+import ForceGraph2D from "react-force-graph-2d";
 
-export interface GraphNode {
+import { apiGet, ApiRequestError } from "../../apiClient";
+
+const NODE_LABELS = [
+  "Concept",
+  "Entity",
+  "Decision",
+  "Source",
+  "Question",
+  "Contradiction",
+] as const;
+
+type NodeLabel = (typeof NODE_LABELS)[number];
+
+interface GraphNode {
   id: string;
-  name: string;
-  type: "concept" | "entity" | "decision" | "source" | "question";
-  label?: string;
-  confidence?: number;
+  type: string;
+  properties: Record<string, unknown>;
 }
 
-export interface GraphEdge {
-  source: string;
-  target: string;
-  relationship_strength?: number; // 0-1, thicker = stronger
+interface GraphNodesResponse {
+  nodes: GraphNode[];
+  total: number;
 }
 
-export interface GraphHistoryEntry {
-  timestamp: string;
-  added_nodes: GraphNode[];
-  removed_nodes: GraphNode[];
-  added_edges: GraphEdge[];
-  removed_edges: GraphEdge[];
-}
-
-export interface NodeClickInfo {
+interface NodeDetailResponse {
   node: GraphNode;
-  timestamp: string | null;
+  relationships: Record<string, unknown>[];
+  sources: string[];
+  confidence_breakdown: Record<string, unknown>;
+}
+
+interface GraphHistoryResponse {
+  node_state_at_timestamp: {
+    at?: string;
+    label?: string;
+    counts?: Record<string, number>;
+    nodes?: Record<string, unknown>[];
+  } | null;
+  changes_since: Record<string, unknown>[];
 }
 
 export interface KnowledgeGraphProps {
-  /** Automatically load nodes on mount */
-  autoLoad?: boolean;
+  /** Dev JWT pasted in the login box. */
+  token: string | null;
 }
 
-/** Main KnowledgeGraph component */
-export const KnowledgeGraph: React.FC<KnowledgeGraphProps> = ({
-  autoLoad = true,
-}) => {
+function toIso(date: string): string {
+  return new Date(`${date}T00:00:00Z`).toISOString();
+}
+
+function describe(row: Record<string, unknown>): string {
+  const name = row.name ?? row.id ?? row.text ?? row.code;
+  return typeof name === "string" ? name : JSON.stringify(row);
+}
+
+export function KnowledgeGraph({ token }: KnowledgeGraphProps) {
+  const [label, setLabel] = useState<NodeLabel>("Concept");
   const [nodes, setNodes] = useState<GraphNode[]>([]);
-  const [edges, setEdges] useState<GraphEdge[]>([]);
-  const [history, setHistory] = useState<GraphHistoryEntry[]>([]);
-  const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null);
-  const [temporalTime, setTemporalTime] = useState<Date>(new Date());
-  const [isLoading, setIsLoading] = useState<boolean>(false);
-  const graphRef = useRef<HTMLDivElement>(null);
+  const [total, setTotal] = useState(0);
+  const [selected, setSelected] = useState<NodeDetailResponse | null>(null);
+  const [history, setHistory] = useState<GraphHistoryResponse | null>(null);
+  const [at, setAt] = useState(() => new Date().toISOString().slice(0, 10));
+  const [error, setError] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+  const [width, setWidth] = useState(640);
 
-  // Load nodes from backend
-  const loadNodes = async () => {
-    setIsLoading(true);
-    try {
-      const nodeResponse = await getApi<GraphNode[]>("graph/nodes");
-      if (nodeResponse.status === "success" && nodeResponse.data) {
-        setNodes(nodeResponse.data);
-      }
-    } catch (err) {
-      console.error("Failed to load graph nodes:", err);
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  const containerRef = useRef<HTMLDivElement | null>(null);
 
-  // Load graph history for temporal slider
-  const loadHistory = async () => {
-    try {
-      const historyResponse = await getApi<GraphHistoryEntry[]>("graph/history");
-      if (historyResponse.status === "success" && historyResponse.data) {
-        setHistory(historyResponse.data);
-      }
-    } catch (err) {
-      console.error("Failed to load graph history:", err);
-    }
-  };
+  const fail = (err: unknown) =>
+    setError(err instanceof ApiRequestError ? `${err.code}: ${err.message}` : String(err));
 
-  // Load nodes at specific temporal point
-  const loadNodesAtTime = async (time: Date) => {
-    setIsLoading(true);
-    try {
-      const ts = time.toISOString();
-      const historyResponse = await getApi<GraphNode[]>(`graph/history?timestamp=${ts}`);
-      if (historyResponse.status === "success" && historyResponse.data) {
-        setNodes(historyResponse.data);
-      }
-    } catch (err) {
-      console.error("Failed to load graph at time:", err);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  // Load node details on click
-  const handleNodeClick = async (nodeId: string) => {
-    setIsLoading(true);
-    try {
-      const nodeResponse = await getApi<GraphNode>(`graph/node/${nodeId}`);
-      if (nodeResponse.status === "success" && nodeResponse.data) {
-        setSelectedNode(nodeResponse.data);
-      }
-    } catch (err) {
-      console.error("Failed to load node details:", err);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  // Load edges for a node
-  const loadNodeEdges = async (nodeId: string) => {
-    try {
-      const edgeResponse = await getApi<GraphEdge[]>(`graph/node/${nodeId}/edges`);
-      if (edgeResponse.status === "success" && edgeResponse.data) {
-        return edgeResponse.data;
-      }
-    } catch (err) {
-      console.error("Failed to load node edges:", err);
-    }
-    return [];
-  };
-
+  // Load nodes whenever the label or token changes.
   useEffect(() => {
-    if (autoLoad) {
-      loadNodes();
-      loadHistory();
-    }
-  }, [autoLoad]);
+    let active = true;
+    setIsLoading(true);
+    setSelected(null);
+    setError(null);
 
-  // Temporal slider change handler
-  const handleTemporalChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const value = e.target.valueAsNumber;
-    const date = new Date(value);
-    setTemporalTime(date);
-    loadNodesAtTime(date);
+    apiGet<GraphNodesResponse>("graph/nodes", {
+      token,
+      params: { type: label, limit: 100 },
+    })
+      .then((data) => {
+        if (!active) return;
+        setNodes(data.nodes ?? []);
+        setTotal(data.total ?? 0);
+      })
+      .catch((err) => active && fail(err))
+      .finally(() => active && setIsLoading(false));
+
+    return () => {
+      active = false;
+    };
+  }, [label, token]);
+
+  // Track the graph container width so the canvas fills the card.
+  useEffect(() => {
+    const element = containerRef.current;
+    if (!element) return;
+
+    const observer = new ResizeObserver((entries) => {
+      const next = entries[0]?.contentRect.width;
+      if (next) setWidth(Math.max(320, Math.floor(next)));
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  const loadHistory = useCallback(() => {
+    setIsLoading(true);
+    setError(null);
+
+    apiGet<GraphHistoryResponse>("graph/history", {
+      token,
+      params: { at: toIso(at), type: label },
+    })
+      .then(setHistory)
+      .catch(fail)
+      .finally(() => setIsLoading(false));
+  }, [at, label, token]);
+
+  const selectNode = (node: GraphNode) => {
+    if (!token) {
+      setError("Paste a dev token first — /graph/node requires a bearer token.");
+      return;
+    }
+    setError(null);
+
+    apiGet<NodeDetailResponse>(`graph/node/${encodeURIComponent(node.id)}`, {
+      token,
+      params: { type: node.type || label },
+    })
+      .then(setSelected)
+      .catch(fail);
   };
+
+  const graphData = {
+    nodes: nodes.map((node) => ({
+      id: node.id,
+      name: String(node.properties?.name ?? node.id),
+      type: node.type,
+    })),
+    links: [] as { source: string; target: string }[],
+  };
+
+  const historyNodes = history?.node_state_at_timestamp?.nodes ?? [];
 
   return (
-    <div className="knowledge-graph p-4 min-h-[500px]">
-      <div className="flex flex-col lg:flex-row gap-4 mb-4">
-        {/* Left panel - graph area */}
-        <div className="flex-1">
-          <div className="card bg-white rounded-lg p-4 shadow-sm">
-            <h2 className="text-xl font-semibold mb-3">Knowledge Graph</h2>
-            
-            {/* Temporal slider */}
-            {history.length > 0 && (
-              <div className="mb-4">
-                <label className="text-sm text-muted-foreground mb-1">
-                  Temporal view
-                </label>
-                <input
-                  type="range"
-                  min={0}
-                  max={history.length - 1}
-                  value={history.length > 0 ? 0 : 0}
-                  onChange={handleTemporalChange}
-                  className="w-full"
-                />
-                <div className="flex justify-between text-xs text-muted-foreground mt-2">
-                  <span>{new Date(history[0]?.timestamp || Date.now()).toLocaleDateString()}</span>
-                  <span>{new Date(
-                    history[history.length - 1]?.timestamp || Date.now()
-                  ).toLocaleDateString()}</span>
-                </div>
-              </div>
-            )}
+    <section className="space-y-4">
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="text-sm">
+          <span className="mb-1 block text-xs text-muted-foreground">Node label</span>
+          <select
+            value={label}
+            onChange={(event) => setLabel(event.target.value as NodeLabel)}
+            className="rounded border border-gray-300 px-3 py-2 text-sm"
+          >
+            {NODE_LABELS.map((option) => (
+              <option key={option} value={option}>
+                {option}
+              </option>
+            ))}
+          </select>
+        </label>
 
-            {/* Node click area - would use react-force-graph-2d in production */}
-            <div
-              ref={graphRef}
-              className="min-h-64 border rounded-lg bg-gray-100 p-4"
-              onClick={(e) => {
-                // In a real implementation, this would identify clicked node
-                // and call handleNodeClick(nodeId)
-                console.log("Graph clicked at:", e.clientX, e.clientY);
-              }}
-            >
-              {/* Placeholder: would render react-force-graph-2d here */}
-              <p className="text-muted-foreground text-center py-8">
-                Graph visualization would appear here
-                <br />
-                using react-force-graph-2d
-              </p>
-            </div>
-          </div>
+        <label className="text-sm">
+          <span className="mb-1 block text-xs text-muted-foreground">
+            Graph state at (UTC)
+          </span>
+          <input
+            type="date"
+            value={at}
+            onChange={(event) => setAt(event.target.value)}
+            className="rounded border border-gray-300 px-3 py-2 text-sm"
+          />
+        </label>
+
+        <button
+          type="button"
+          onClick={loadHistory}
+          disabled={isLoading}
+          className="rounded bg-primary-600 px-4 py-2 text-sm text-white hover:bg-primary-700 disabled:opacity-50"
+        >
+          Load temporal state
+        </button>
+
+        <span className="text-xs text-muted-foreground">
+          {isLoading ? "loading…" : `${nodes.length} of ${total} ${label} nodes`}
+        </span>
+      </div>
+
+      {error && (
+        <p className="rounded border-l-4 border-error-600 bg-error-50 p-3 text-sm text-error-600">
+          {error}
+        </p>
+      )}
+
+      <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
+        <div ref={containerRef} className="card overflow-hidden">
+          <ForceGraph2D
+            graphData={graphData}
+            width={width}
+            height={420}
+            nodeLabel={(node) => String((node as { name?: string }).name ?? "")}
+            nodeAutoColorBy="type"
+            linkDirectionalArrowLength={3}
+            onNodeClick={(node) => {
+              const id = String((node as { id?: string }).id ?? "");
+              const found = nodes.find((candidate) => candidate.id === id);
+              if (found) selectNode(found);
+            }}
+          />
         </div>
 
-        {/* Right panel - selected node details */}
-        <div className="w-full lg:w-80 space-y-4">
-          {selectedNode && (
-            <div className="card bg-gray-50 p-4 rounded-lg">
-              <h3 className="text-lg font-medium">{selectedNode.name}</h3>
-              <p className="text-muted-foreground text-sm">
-                {selectedNode.label || "No label"}
-              </p>
-              <div className="mt-3 pt-3 border-t">
-                <p className="text-xs text-muted-foreground">Confidence:{" "}</p>
-                <div className="w-full bg-gray-200 rounded-h-full h-2">
-                  <div
-                    className={`h-2 rounded-h-full bg-primary-500 w-${Math.min(
-                      Math.max((selectedNode.confidence || 0) * 100, 0),
-                      100
-                    )}%`}
-                  ></div>
-                </div>
+        <aside className="card h-fit p-4">
+          {selected ? (
+            <div className="space-y-3">
+              <div>
+                <h3 className="text-base font-medium">{selected.node.id}</h3>
+                <p className="text-xs text-muted-foreground">{selected.node.type}</p>
               </div>
+
+              <div>
+                <h4 className="mb-1 text-xs font-medium uppercase text-muted-foreground">
+                  Properties
+                </h4>
+                <dl className="space-y-1 text-xs">
+                  {Object.entries(selected.node.properties).map(([key, value]) => (
+                    <div key={key} className="flex gap-2">
+                      <dt className="shrink-0 text-muted-foreground">{key}</dt>
+                      <dd className="break-all">{String(value)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+
+              <p className="text-xs text-muted-foreground">
+                relationships: {selected.relationships.length} · sources:{" "}
+                {selected.sources.length}
+              </p>
+
               <button
-                onClick={() => setSelectedNode(null)}
-                className="mt-2 text-sm text-primary-600 hover:text-primary-700"
+                type="button"
+                onClick={() => setSelected(null)}
+                className="text-xs text-primary-600 hover:text-primary-700"
               >
                 Close
               </button>
             </div>
-          }}
-
-          {/* Expert lookup for concept */}
-          <div>
-            <label className="text-sm text-muted-foreground mb-1">
-              Look up experts for concept:
-            </label>
-            <select
-              onChange={(e) => {
-                const concept = e.target.value;
-                if (concept) {
-                  // In a real implementation, would fetch /experts/:concept
-                  console.log("Experts for:", concept);
-                }
-              }}
-            >
-              <option value="">-- Select Concept --</option>
-              {[...nodes]
-                .filter((n) => n.type === "concept")
-                .map((n) => (<option key={n.id} value={n.name}>{n.name}</option>))}
-            </select>
-          </div>
-        </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              Click a node to load its detail from /graph/node/:id.
+            </p>
+          )}
+        </aside>
       </div>
 
-      {/* History panel - shows changes over time */}
-      {history.length > 0 && (
-        <div className="mt-4 card bg-white rounded-lg p-4">
-          <h3 className="text-xl font-semibold mb-3">Decision History</h3>
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-gray-200">
-                  <th className="text-left py-2">Timestamp</th>
-                  <th className="text-left py-2">Added Nodes</th>
-                  <th className="text-left py-2">Removed Nodes</th>
-                </tr>
-              </thead>
-              <tbody>
-                {history.map((entry, i) => (
-                  <tr
-                    key={i}
-                    className={`border-b border-gray-100 hover:bg-gray-50 transition-colors`}
-                  >
-                    <td className="py-2">
-                      {new Date(entry.timestamp).toLocaleString()}
-                    </td>
-                    <td className="py-2">
-                      {entry.added_nodes
-                        .map((n) => `<span className="capitalize">${n.name}</span>`)
-                        .join(", ") || "-"}
-                    </td>
-                    <td className="py-2">
-                      {entry.removed_nodes
-                        .map((n) => `<span className="capitalize text-error">${n.name}</span>`)
-                        .join(", ") || "-"}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+      {history && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          <div className="card p-4">
+            <h3 className="mb-2 text-sm font-medium">
+              State at {history.node_state_at_timestamp?.at ?? toIso(at)}
+            </h3>
+            <ul className="space-y-1 text-xs text-muted-foreground">
+              {Object.entries(history.node_state_at_timestamp?.counts ?? {}).map(
+                ([key, value]) => (
+                  <li key={key}>
+                    {key}: {value}
+                  </li>
+                )
+              )}
+              {historyNodes.length === 0 && <li>No nodes were valid at this time.</li>}
+              {historyNodes.slice(0, 10).map((row, index) => (
+                <li key={`${describe(row)}-${index}`}>{describe(row)}</li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="card p-4">
+            <h3 className="mb-2 text-sm font-medium">
+              Changed since ({history.changes_since.length})
+            </h3>
+            <ul className="space-y-1 text-xs text-muted-foreground">
+              {history.changes_since.length === 0 && <li>Nothing ended after this date.</li>}
+              {history.changes_since.map((row, index) => (
+                <li key={`${describe(row)}-${index}`}>{describe(row)}</li>
+              ))}
+            </ul>
           </div>
         </div>
       )}
-    </div>
+    </section>
   );
-};
+}
 
 export default KnowledgeGraph;
