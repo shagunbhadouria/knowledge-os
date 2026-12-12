@@ -35,9 +35,6 @@ from app.agents.state import (
     with_answer,
     with_confidence,
 )
-from app.shared.logger import get_logger
-
-logger = get_logger(__name__)
 
 # ---------------------------------------------------------------------------
 # Bounded reflection-loop constant (Blueprint 8.1)
@@ -102,6 +99,7 @@ def run_agent_pipeline(
     query: str,
     query_type: str | None = None,
     max_reflection_loops: int = MAX_REFLECTION_LOOPS,
+    retrieved_context: list[dict[str, Any]] | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Run a user query through the LangGraph agent pipeline.
@@ -112,15 +110,19 @@ def run_agent_pipeline(
             it will be classified by the query_intent node.
         max_reflection_loops: Maximum number of reflection loop iterations.
             Bounded by MAX_REFLECTION_LOOPS (default 3).
+        retrieved_context: Fused retrieval results from the caller. The
+            pipeline starts from this context; without it every
+            specialist and the synthesis node have no evidence.
 
     Returns:
         Final state dict with answer, citations, confidence, and agent usage.
     """
 
-    # Start from initial state
-    # Note: retrieved_context is populated by the caller (service layer)
-    # via initial_state or process_query before this function runs
-    state = initial_state(query=query, query_type=query_type or "FACTUAL")
+    state = initial_state(
+        query=query,
+        query_type=query_type or "FACTUAL",
+        retrieved_context=retrieved_context,
+    )
     # Compose pipeline
     compose = compose_state(query_intent, specialist_dispatch, synthesize, reflection)
     # Run the pipeline
@@ -146,22 +148,9 @@ def run_agent_pipeline(
         state = with_answer(state, answer, citations)
         state = with_confidence(state, 0.3)
 
-    # Publish agent_status event (structured; actual publish via Redis in production)
-    _publish_agent_status(state, query)
-
     return state
 
 
-def _publish_agent_status(state: dict[str, Any], question: str) -> None:
-    """Publish agent_status event (placeholder - Redis publishing deferred to Phase 8).
-
-    In a full implementation, this would publish to AGENT_STATUS_CHANNEL
-    via Redis pub/sub so the SSE stream can display agent status.
-    For now, just log that it should be published.
-
-    Args:
-    state: The agent pipeline state dict.
-    question: The original user question.
-    """
-    logger = get_logger(__name__)
-    logger.warning("agent_status.publish_deferred", question=question[:50])
+# The agent_status event is published by the query service
+# (app/query/service.py::_publish_agent_status) after this pipeline
+# returns, so this module stays a pure state transformer.

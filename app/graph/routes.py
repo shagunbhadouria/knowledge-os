@@ -59,6 +59,9 @@ from app.auth.dependencies import require_auth
 from app.auth.jwt_service import AccessTokenClaims
 from app.graph import repository, temporal_repository
 from app.shared.constants import (
+    GAP_RISK_HIGH,
+    GAP_RISK_LOW,
+    GAP_RISK_MEDIUM,
     RATE_LIMIT_EXPERTS,
     RATE_LIMIT_GRAPH_DRIFT,
     RATE_LIMIT_GRAPH_NODE,
@@ -140,6 +143,26 @@ async def workspace_status(
     return Envelope.ok(data, request_id=request.state.request_id)
 
 
+def gap_risk_for_experts(experts: list[Expert]) -> str:
+    """Gap risk for a concept's expert list.
+
+    - no expert at all: high, nobody can answer the question
+    - fewer than 3 experts: medium, a single point of failure
+    - 3+ experts but the top contributor has under half the weight: high,
+      knowledge is spread thin
+    - otherwise: low
+    """
+    if not experts:
+        return GAP_RISK_HIGH
+    total_score = sum(e.contribution_score for e in experts)
+    top_share = experts[0].contribution_score / total_score if total_score > 0 else 1.0
+    if len(experts) < 3:
+        return GAP_RISK_MEDIUM
+    if top_share < 0.5:
+        return GAP_RISK_HIGH
+    return GAP_RISK_LOW
+
+
 @router.get("/experts/{concept}", response_model=Envelope[ExpertsResponse])
 @limiter.limit(RATE_LIMIT_EXPERTS)
 async def experts_for_concept(
@@ -149,18 +172,13 @@ async def experts_for_concept(
     Rate limit: 60/min. Implemented in Phase 9.
 
     Query Neo4j for (Entity)-[r:EXPERTISE_IN]->(Concept {name: $name})
-    ordered by contribution_score desc. Gap risk: medium if expert count < 3,
-    high if >= 3 and top contributor share < 0.5, else low.
-    NotFoundError if concept does not exist.
+    ordered by contribution_score desc. Gap risk (see
+    gap_risk_for_experts): high with no expert, medium below 3 experts,
+    high when 3+ experts split the weight and the top contributor holds
+    under half, else low. NotFoundError if concept does not exist.
     """
 
     # The read lives in the repository layer (R-48): routes issue no Cypher.
-    from app.shared.constants import (
-        GAP_RISK_HIGH,
-        GAP_RISK_LOW,
-        GAP_RISK_MEDIUM,
-    )
-
     rows = await repository.list_experts_for_concept(concept)
 
     if rows is None:
@@ -177,28 +195,9 @@ async def experts_for_concept(
         for row in rows
     ]
 
-    # Calculate gap_risk
-    total_experts = len(experts)
-    if total_experts == 0:
-        gap_risk = GAP_RISK_MEDIUM
-    else:
-        # Find top contributor's share of total score
-        total_score = sum(e.contribution_score for e in experts)
-        if total_score > 0:
-            top_share = experts[0].contribution_score / total_score
-        else:
-            top_share = 1.0
-
-        if total_experts < 3:
-            gap_risk = GAP_RISK_HIGH
-        elif total_experts >= 3 and top_share < 0.5:
-            gap_risk = GAP_RISK_MEDIUM
-        else:
-            gap_risk = GAP_RISK_LOW
-
     data = ExpertsResponse(
         experts=experts,
-        gap_risk=gap_risk,
+        gap_risk=gap_risk_for_experts(experts),
     )
     return Envelope.ok(data, request_id=request.state.request_id)
 

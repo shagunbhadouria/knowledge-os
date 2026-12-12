@@ -75,8 +75,11 @@ async def query(
     # Handle both hybrid retrieval result and agent pipeline result
     citations: list[Citation] = []
 
-    if result.get("formatted_output"):
-        # Agent pipeline result (Phase 8)
+    if result.get("formatted_output") is not None:
+        # Agent pipeline result (Phase 8). process_query_agent_pipeline
+        # always builds this from retrieved nodes, so agents_used here is
+        # the coordinator plus the specialists that ran - never
+        # "retrieval-phase7", which belongs to the hybrid path below.
         formatted = result["formatted_output"]
         answer = str(formatted.get("answer", ""))
         citations = [
@@ -130,6 +133,7 @@ async def query(
         from app.retrieval.confidence_scorer import score_from_retrieval
 
         confidence = score_from_retrieval(fused)
+        # Hybrid path only: the agent path never reaches this branch.
         agents_used = ["retrieval-phase7"]
 
     response_model = QueryResponse(
