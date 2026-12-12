@@ -20,10 +20,11 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from bson import ObjectId
 
 from app.database import mongo_repository
-from app.shared.constants import EMBEDDING_MODEL_NAME
+from app.shared.constants import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL_NAME
 
 
 class TestRawEvents:
@@ -139,14 +140,32 @@ class TestEmbeddings:
                 neo4j_node_id="node-1",
                 node_type="Concept",
                 content_text="PostgreSQL",
-                embedding=[0.1, 0.2, 0.3],
+                embedding=[0.1] * EMBEDDING_DIMENSIONS,
             )
 
         assert collection.insert_one.await_args is not None
         written = collection.insert_one.await_args.args[0]
         assert written["embedding_model"] == EMBEDDING_MODEL_NAME
         assert written["node_type"] == "Concept"
-        assert written["embedding"] == [0.1, 0.2, 0.3]
+        assert len(written["embedding"]) == EMBEDDING_DIMENSIONS
+
+    async def test_insert_embedding_rejects_a_wrong_length(self) -> None:
+        collection = MagicMock()
+        collection.insert_one = AsyncMock()
+
+        with patch.object(
+            mongo_repository, "get_embeddings_collection", return_value=collection
+        ):
+            with pytest.raises(ValueError, match="384 dimensions"):
+                await mongo_repository.insert_embedding(
+                    raw_event_id="raw-1",
+                    neo4j_node_id="node-1",
+                    node_type="Concept",
+                    content_text="PostgreSQL",
+                    embedding=[0.1, 0.2, 0.3],
+                )
+
+        collection.insert_one.assert_not_awaited()
 
     async def test_find_embedding_by_neo4j_node_id(self) -> None:
         collection = MagicMock()

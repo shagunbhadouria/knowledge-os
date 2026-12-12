@@ -1,4 +1,10 @@
 
+## 2026-12-12 — fix(phase4): 384-dim embeddings, retry completes the write, real ask_count
+
+Built: concept embeddings are stored as the full 384-d vector (`encode(...).tolist()`, was `[0].tolist()` which stored a float) in the writer and the seed script, and `insert_embedding` now rejects any vector whose length is not EMBEDDING_DIMENSIONS; a retried event no longer returns early — every write is idempotent per event (Decision uid derived from external_id, expertise credited only for a new MENTIONED_IN, Question MERGE'd on text and counted once per source), so a retry finishes a partial write; Question.ask_count now rises with each distinct source asking the same text, so /gaps can see it.
+Decision: the Decision node is MERGE'd on a `uuid5(NAMESPACE_URL, external_id)` uid instead of CREATE, because a retry must not duplicate decisions; reversal detection is skipped when that Decision already exists, so a replay cannot retire an unrelated active decision. Question aggregation is exact-text only (no fuzzy matching), the same rule concept resolution uses.
+NOT RUN: local pytest -m integration (tests/conftest.py wipes Neo4j and local Redis is on 6380); no live ingestion-retry run, so the partial-write retry path was not seen against a real Neo4j.
+
 ## 2026-12-12 — fix(phase3): real node counts on /ingest/status, privacy decision logged
 
 Built: process_raw_event now stores the node ids each graph write created (writer.neo4j_node_ids — source/concept/entity/decision/question, using the same `concept:{name}` prefix the embeddings collection already uses), so GET /ingest/status reports neo4j_nodes_created instead of always 0.

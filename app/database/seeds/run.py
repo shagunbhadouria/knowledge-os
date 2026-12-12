@@ -191,8 +191,10 @@ async def run_seed(driver: AsyncDriver | None = None) -> None:
             existing = await find_embedding_by_neo4j_node_id(f"concept:{concept_name}")
             if not existing:
                 model = get_embedding_model()
+                # One text in, one 384-d row out: indexing [0] would store
+                # a float instead of the embedding (Phase 4 fix).
                 encoded = model.encode(concept_name, normalize_embeddings=True)
-                vector = encoded[0].tolist()
+                vector = encoded.tolist()
                 await insert_embedding(
                     raw_event_id=concept.get("external_id", "seed"),
                     neo4j_node_id=f"concept:{concept_name}",

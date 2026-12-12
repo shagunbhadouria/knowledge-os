@@ -302,6 +302,25 @@ async def increment_expertise(
         )
 
 
+async def decision_exists(uid: str, *, driver: AsyncDriver | None = None) -> bool:
+    """True when a Decision with this uid is already in the graph.
+
+    The writer derives the uid from the source event, so this is the
+    retry check: an existing Decision means the decision step already ran
+    and must not run its reversal logic a second time.
+    """
+
+    driver = driver or get_driver()
+    async with driver.session() as session:
+        result = await session.run(
+            "MATCH (d:Decision {uid: $uid}) RETURN count(d) > 0 AS exists",
+            uid=uid,
+        )
+        record = await result.single()
+
+    return bool(record and record["exists"])
+
+
 async def create_decision(
     *,
     statement: str,
@@ -309,16 +328,18 @@ async def create_decision(
     source_url: str | None,
     decided_at: datetime,
     status: str = "active",
+    uid: str | None = None,
     driver: AsyncDriver | None = None,
 ) -> str:
-    """Create a Decision node and return its `uid`.
+    """Create a Decision node, or return the one with this `uid`.
 
     A Decision has no natural key (two identical statements at different
-    times are two decisions), so this is CREATE, not MERGE. Idempotency for
-    redelivered events comes from the Source.external_id check that the
-    writer performs BEFORE calling this.
+    times are two decisions), but a retry must not duplicate one. The writer
+    passes a uid derived from the source event's external_id, so MERGE makes
+    the retry converge on the same node; without a uid a fresh uuid4 is used
+    and the call creates a new Decision as before.
 
-    `uid` is a application-generated uuid4, not Neo4j's internal element id:
+    `uid` is an application-generated id, not Neo4j's internal element id:
     `elementId` is a Neo4j 5 function (absent in the pinned 4.4) and
     `id()` is documented as reusable after deletes, so neither is a safe
     identifier to store in `superseded_by` or return to callers. The
@@ -328,13 +349,15 @@ async def create_decision(
     driver = driver or get_driver()
     async with driver.session() as session:
         result = await session.run(
-            "CREATE (d:Decision {uid: $uid, statement: $statement, "
-            "    decided_at: datetime($decided_at), "
-            "    decided_by: $decided_by, source_url: $source_url, status: $status, "
-            "    reversed_at: NULL, superseded_by: NULL, "
-            "    valid_from: datetime($decided_at), valid_until: NULL}) "
+            "MERGE (d:Decision {uid: $uid}) "
+            "ON CREATE SET d.statement = $statement, "
+            "    d.decided_at = datetime($decided_at), "
+            "    d.decided_by = $decided_by, d.source_url = $source_url, "
+            "    d.status = $status, d.reversed_at = NULL, "
+            "    d.superseded_by = NULL, "
+            "    d.valid_from = datetime($decided_at), d.valid_until = NULL "
             "RETURN d.uid AS id",
-            uid=uuid4().hex,
+            uid=uid or uuid4().hex,
             statement=statement,
             decided_by=decided_by,
             source_url=source_url,
@@ -479,32 +502,50 @@ async def create_question(
     text: str,
     asked_by: str,
     asked_at: datetime,
+    source_external_id: str,
     driver: AsyncDriver | None = None,
 ) -> str:
-    """Question node for an unanswered QUESTION (Blueprint 2.3).
+    """Question node for an unanswered QUESTION, aggregated by text.
 
     Blueprint says a Question is created "when classified as QUESTION and no
     SOLUTION linked in the same thread within 24 hours". Phase 6 has no
     thread-answer linking yet (ANSWERS is Phase 9's gap detection), so the
-    question is created immediately with answered=false and `ask_count` 1;
-    the 24-hour rule is enforced when ANSWERS linking exists. Stated rather
-    than silently assumed.
+    question is created immediately with answered=false; the 24-hour rule is
+    enforced when ANSWERS linking exists.
 
-    Returns the new Question's `uid` for the same reason `create_decision`
-    does: elementId is Neo4j 5-only and id() is reusable.
+    Blueprint 2.3 also requires the repeat count (`ask_count`) that /gaps
+    reads, and CREATE with a fixed 1 never raised it. The MERGE on `text`
+    counts distinct sources that ask the same question: a redelivered source
+    does not count twice (retry idempotency), and a second source asking the
+    same text raises ask_count to 2.
+
+    Returns the Question's `uid` for the same reason `create_decision` does:
+    elementId is Neo4j 5-only and id() is reusable.
     """
 
     driver = driver or get_driver()
     async with driver.session() as session:
         result = await session.run(
-            "CREATE (q:Question {uid: $uid, text: $text, asked_by: $asked_by, "
-            "    asked_at: datetime($asked_at), answered: false, "
-            "    answer_source_id: NULL, ask_count: 1}) "
+            "MERGE (q:Question {text: $text}) "
+            "ON CREATE SET q.uid = $uid, q.asked_by = $asked_by, "
+            "    q.asked_at = datetime($asked_at), q.answered = false, "
+            "    q.answer_source_id = NULL, q.ask_count = 1, "
+            "    q.asked_source_ids = [$source] "
+            "ON MATCH SET "
+            "    q.ask_count = CASE "
+            "        WHEN $source IN coalesce(q.asked_source_ids, []) "
+            "        THEN coalesce(q.ask_count, 1) "
+            "        ELSE coalesce(q.ask_count, 1) + 1 END, "
+            "    q.asked_source_ids = CASE "
+            "        WHEN $source IN coalesce(q.asked_source_ids, []) "
+            "        THEN coalesce(q.asked_source_ids, []) "
+            "        ELSE coalesce(q.asked_source_ids, []) + $source END "
             "RETURN q.uid AS id",
             uid=uuid4().hex,
             text=text,
             asked_by=asked_by,
             asked_at=asked_at.isoformat(),
+            source=source_external_id,
         )
         record = await result.single()
 

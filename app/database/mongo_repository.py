@@ -36,7 +36,7 @@ from app.database.mongodb import (
     get_generated_documents_collection,
     get_raw_events_collection,
 )
-from app.shared.constants import EMBEDDING_MODEL_NAME
+from app.shared.constants import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL_NAME
 from app.shared.event_schema import ProcessingState
 
 ProcessingStatus = Literal["pending", "processed", "failed", "excluded_private"]
@@ -159,7 +159,17 @@ async def insert_embedding(
     project (Blueprint 8.2, Rule R-101) — a caller would have to pass
     a different value deliberately, which is the point: changing the
     embedding model is a migration, not something that should happen
-    by an un-noticed default drifting."""
+    by an un-noticed default drifting.
+
+    The vector length is checked here, at the one write choke point, so a
+    caller that stores a scalar or a wrong-length vector fails loudly
+    instead of poisoning vector search with unsearchable rows."""
+
+    if len(embedding) != EMBEDDING_DIMENSIONS:
+        raise ValueError(
+            f"embedding must have {EMBEDDING_DIMENSIONS} dimensions, "
+            f"got {len(embedding)}"
+        )
 
     collection = get_embeddings_collection()
     result = await collection.insert_one(

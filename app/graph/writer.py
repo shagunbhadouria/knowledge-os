@@ -38,6 +38,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from uuid import NAMESPACE_URL, uuid5
 
 from neo4j import AsyncDriver
 
@@ -66,6 +67,18 @@ from app.shared.logger import get_logger
 logger = get_logger(__name__)
 
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+
+
+def _decision_uid(external_id: str) -> str:
+    """Stable Decision uid for the source event that decided it.
+
+    A Decision has no natural key, and retries must not create a second
+    copy of the same decision. Deriving the uid from external_id gives the
+    graph writer a natural key without changing the schema.
+    """
+
+    return uuid5(NAMESPACE_URL, f"omnirag:decision:{external_id}").hex
+
 
 _EXPERTISE_WEIGHTS: dict[MessageType, float] = {
     MessageType.DECISION: EXPERTISE_WEIGHT_DECISION,
@@ -178,14 +191,15 @@ async def write_event(
     existing = await repository.get_source_by_external_id(
         event.external_id, driver=driver
     )
-    if existing is not None:
+    replayed = existing is not None
+    if replayed:
+        # A retry after a partial write used to return here, so the
+        # concepts, decision or question the first attempt never wrote were
+        # lost and /ingest/status reported zero nodes. Every write below is
+        # idempotent for one event (MERGE on natural keys, a Decision uid
+        # derived from external_id, expertise credited only for a new
+        # mention), so a retry completes the write instead of dropping it.
         logger.info("graph.write_replayed", external_id=event.external_id)
-        return GraphWriteResult(
-            external_id=event.external_id,
-            source_created=False,
-            entity_canonical_name=root,
-            classification=classification,
-        )
 
     now = datetime.now(UTC)
     concept_names = extract_concepts(event)
@@ -236,9 +250,11 @@ async def write_event(
         )
         if created:
             await write_repository.increment_concept_source_count(name, driver=driver)
-        await write_repository.increment_expertise(
-            entity=root, concept_name=name, delta=weight, now=now, driver=driver
-        )
+            # One contribution per event: a retry must not earn expertise
+            # twice for the same source, so only a new MENTIONED_IN counts.
+            await write_repository.increment_expertise(
+                entity=root, concept_name=name, delta=weight, now=now, driver=driver
+            )
         linked_concepts.append(name)
 
     # --- DEBT-008: Insert embedding for the concept (idempotent) ---
@@ -252,7 +268,10 @@ async def write_event(
         if not existing_emb:
             # Embed the concept text and insert into MongoDB
             model = get_embedding_model()
-            vector = model.encode(concept_name, normalize_embeddings=True)[0].tolist()
+            # encode() returns one row per input text. A single text is one
+            # row, so the vector IS the result: indexing [0] stored a float
+            # instead of the 384-d embedding (Phase 4 fix).
+            vector = model.encode(concept_name, normalize_embeddings=True).tolist()
             await insert_embedding(
                 raw_event_id=event.external_id,
                 neo4j_node_id=f"concept:{concept_name}",
@@ -273,6 +292,7 @@ async def write_event(
             text=event.content[:DECISION_STATEMENT_MAX_CHARS],
             asked_by=root,
             asked_at=event.occurred_at,
+            source_external_id=event.external_id,
             driver=driver,
         )
 
@@ -292,7 +312,7 @@ async def write_event(
     )
     return GraphWriteResult(
         external_id=event.external_id,
-        source_created=True,
+        source_created=not replayed,
         entity_canonical_name=root,
         concept_names=linked_concepts,
         decision_id=decision_id,
@@ -318,11 +338,20 @@ async def _write_decision(
     """
 
     statement = decision_statement(event)
+    decision_uid = _decision_uid(event.external_id)
+    # The uid is stable per event, so an existing node means this step ran
+    # before. Reversal detection must not run twice: on a retry the
+    # original target is already superseded, and picking the newest active
+    # decision again could retire an unrelated one.
+    decision_existed = await write_repository.decision_exists(
+        decision_uid, driver=driver
+    )
     decision_id = await write_repository.create_decision(
         statement=statement,
         decided_by=author,
         source_url=event.url,
         decided_at=event.occurred_at,
+        uid=decision_uid,
         driver=driver,
     )
     await write_repository.link_decided(
@@ -344,7 +373,7 @@ async def _write_decision(
     )
 
     reversal = is_reversal(event.content)
-    if reversal is None or not concept_names:
+    if decision_existed or reversal is None or not concept_names:
         return decision_id, []
 
     active = await write_repository.active_decisions_for_concepts(

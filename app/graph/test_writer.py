@@ -92,6 +92,7 @@ class _Graph:
             "link_mentioned_in",
             AsyncMock(side_effect=lambda **kwargs: self.mention_created),
         )
+        monkeypatch.setattr(repo, "decision_exists", AsyncMock(return_value=False))
         monkeypatch.setattr(
             repo, "create_decision", AsyncMock(return_value="decision-1")
         )
@@ -171,7 +172,9 @@ class TestPureHelpers:
 
 
 class TestWriteEvent:
-    async def test_replay_writes_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_replay_completes_the_write_without_a_new_source(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         graph = _Graph()
         graph.install(monkeypatch)
         monkeypatch.setattr(
@@ -185,7 +188,9 @@ class TestWriteEvent:
         )
 
         assert result.source_created is False
-        assert graph.called("upsert_source") == []
+        # The retry re-runs the idempotent writes instead of returning
+        # early, so a partial first attempt is completed (Phase 4 fix).
+        assert graph.called("upsert_source") != []
 
     async def test_contradictions_reach_the_result(
         self, monkeypatch: pytest.MonkeyPatch
