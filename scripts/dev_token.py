@@ -140,7 +140,7 @@ def generate_token(private_key: str, subject: str = "demo-user") -> str:
         "iat": datetime.now(UTC),
         "exp": expires,
         "iss": "omnirag",
-        "aud": "omnirag-api",
+        "email": "demo@omnirag.local",
         # Workspace-scoped claims per Blueprint 2.5
         "workspace_id": "default",
         # Token type
