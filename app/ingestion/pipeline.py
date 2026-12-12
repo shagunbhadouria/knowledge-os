@@ -56,7 +56,7 @@ _FINISHED_STATES = frozenset(
 ClassifierFn = Callable[[UnifiedEvent], Awaitable[Classification]]
 AuthorResolverFn = Callable[[UnifiedEvent], Awaitable[str | None]]
 GraphWriterFn = Callable[
-    [UnifiedEvent, Classification, str | None], Awaitable[GraphWriteResult]
+    [UnifiedEvent, Classification, str | None, str], Awaitable[GraphWriteResult]
 ]
 
 
@@ -94,10 +94,16 @@ async def _default_resolve_author(event: UnifiedEvent) -> str | None:
 
 
 async def _default_write(
-    event: UnifiedEvent, classification: Classification, canonical_entity: str | None
+    event: UnifiedEvent,
+    classification: Classification,
+    canonical_entity: str | None,
+    privacy_level: str,
 ) -> GraphWriteResult:
     return await write_event(
-        event, classification=classification, canonical_entity=canonical_entity
+        event,
+        classification=classification,
+        canonical_entity=canonical_entity,
+        privacy_level=privacy_level,
     )
 
 
@@ -153,7 +159,9 @@ async def process_raw_event(
 
     classification = await (classify or _default_classify)(event)
     canonical_entity = await (resolve_author or _default_resolve_author)(event)
-    result = await (write or _default_write)(event, classification, canonical_entity)
+    result = await (write or _default_write)(
+        event, classification, canonical_entity, level.value
+    )
 
     # Blueprint 2.7 step 12: store the node ids the write created. They
     # were never persisted, so GET /ingest/status always said 0 nodes.

@@ -18,12 +18,11 @@ from unittest.mock import AsyncMock
 import numpy as np
 import pytest
 
-from app.database import mongo_repository
 from app.entity_resolution import merge_repository, stage2_semantic
-from app.graph import repository, write_repository
+from app.graph import embedding_writer, repository, write_repository
 from app.graph import writer as writer_module
 from app.graph.classifier import Classification, MessageType
-from app.graph.writer import _decision_uid, write_event
+from app.graph.decision_writer import decision_uid
 from app.shared.constants import EMBEDDING_DIMENSIONS
 from app.shared.event_schema import SourceType, UnifiedEvent
 
@@ -63,11 +62,27 @@ def _classification(message_type: MessageType) -> Classification:
     return Classification(message_type, 0.8, "rule_based")
 
 
+async def _write(
+    event: UnifiedEvent,
+    *,
+    classification: Classification,
+    privacy_level: str = "public_knowledge",
+) -> Any:
+    """write_event with the privacy level explicit, as the pipeline passes it."""
+
+    return await writer_module.write_event(
+        event, classification=classification, privacy_level=privacy_level
+    )
+
+
 class _FakeModel:
     """Returns a real 384-d row, like all-MiniLM-L6-v2 does for one text."""
 
-    def encode(self, text: str, normalize_embeddings: bool = True) -> Any:
-        return np.zeros(EMBEDDING_DIMENSIONS, dtype=np.float32)
+    def encode(self, texts: Any, normalize_embeddings: bool = True) -> Any:
+        """One 384-d row per input text, like embed_many() expects."""
+
+        rows = len(texts) if isinstance(texts, list) else 1
+        return np.zeros((rows, EMBEDDING_DIMENSIONS), dtype=np.float32)
 
 
 class _Graph:
@@ -139,11 +154,13 @@ class _Graph:
             writer_module, "detect_contradictions", AsyncMock(return_value=[])
         )
         monkeypatch.setattr(
-            mongo_repository,
+            embedding_writer,
             "find_embedding_by_neo4j_node_id",
             AsyncMock(return_value=None),
         )
-        monkeypatch.setattr(writer_module, "insert_embedding", self._capture_embedding)
+        monkeypatch.setattr(
+            embedding_writer, "insert_embedding", self._capture_embedding
+        )
         monkeypatch.setattr(
             stage2_semantic, "get_embedding_model", lambda: _FakeModel()
         )
@@ -159,15 +176,61 @@ class TestConceptEmbedding:
         graph = _Graph()
         graph.install(monkeypatch)
 
-        await write_event(
+        await _write(
             _event(metadata={"concepts": ["MongoDB"]}),
             classification=_classification(MessageType.CONTEXT),
         )
 
-        assert len(graph.embeddings) == 1
-        vector = graph.embeddings[0]["embedding"]
+        by_node = {entry["neo4j_node_id"]: entry for entry in graph.embeddings}
+        concept = by_node["concept:MongoDB"]
+        assert concept["node_type"] == "Concept"
+        vector = concept["embedding"]
         assert isinstance(vector, list)
         assert len(vector) == EMBEDDING_DIMENSIONS
+
+
+class TestNodeEmbeddingCoverage:
+    async def test_decision_and_source_get_an_embedding(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        graph = _Graph()
+        graph.install(monkeypatch)
+
+        await _write(
+            _event(metadata={"concepts": ["MongoDB"]}),
+            classification=_classification(MessageType.DECISION),
+        )
+
+        node_ids = {entry["neo4j_node_id"] for entry in graph.embeddings}
+        assert node_ids == {
+            "concept:MongoDB",
+            "source:slack:C1:ts1",
+            "decision:decision-1",
+        }
+        for entry in graph.embeddings:
+            assert len(entry["embedding"]) == EMBEDDING_DIMENSIONS
+        by_type = {entry["node_type"]: entry for entry in graph.embeddings}
+        assert by_type["Decision"]["content_text"] == "We decided to move to MongoDB."
+        assert by_type["Source"]["content_text"] == "We decided to move to MongoDB."
+
+    async def test_a_retry_does_not_duplicate_the_embeddings(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        graph = _Graph()
+        graph.install(monkeypatch)
+        graph.source_exists = True
+        monkeypatch.setattr(
+            embedding_writer,
+            "find_embedding_by_neo4j_node_id",
+            AsyncMock(return_value={"neo4j_node_id": "already-stored"}),
+        )
+
+        await _write(
+            _event(metadata={"concepts": ["MongoDB"]}),
+            classification=_classification(MessageType.DECISION),
+        )
+
+        assert graph.embeddings == []
 
 
 class TestRetryCompletesTheWrite:
@@ -178,7 +241,7 @@ class TestRetryCompletesTheWrite:
         graph.install(monkeypatch)
         graph.source_exists = True
 
-        result = await write_event(
+        result = await _write(
             _event(metadata={"concepts": ["databases"]}),
             classification=_classification(MessageType.DECISION),
         )
@@ -203,7 +266,7 @@ class TestRetryCompletesTheWrite:
             AsyncMock(return_value=[]),
         )
 
-        await write_event(
+        await _write(
             _event(
                 content="We decided to revert to Postgres.",
                 metadata={"concepts": ["databases"]},
@@ -216,8 +279,8 @@ class TestRetryCompletesTheWrite:
         supersede.assert_not_awaited()
 
     async def test_decision_uid_is_stable_per_event(self) -> None:
-        assert _decision_uid("slack:C1:ts1") == _decision_uid("slack:C1:ts1")
-        assert _decision_uid("slack:C1:ts1") != _decision_uid("slack:C1:ts2")
+        assert decision_uid("slack:C1:ts1") == decision_uid("slack:C1:ts1")
+        assert decision_uid("slack:C1:ts1") != decision_uid("slack:C1:ts2")
 
     async def test_decision_is_created_with_the_stable_uid(
         self, monkeypatch: pytest.MonkeyPatch
@@ -225,13 +288,13 @@ class TestRetryCompletesTheWrite:
         graph = _Graph()
         graph.install(monkeypatch)
 
-        await write_event(
+        await _write(
             _event(metadata={"concepts": ["databases"]}),
             classification=_classification(MessageType.DECISION),
         )
 
         created = graph.called("create_decision")[0]
-        assert created["uid"] == _decision_uid("slack:C1:ts1")
+        assert created["uid"] == decision_uid("slack:C1:ts1")
 
     async def test_expertise_is_credited_once_per_event(
         self, monkeypatch: pytest.MonkeyPatch
@@ -240,7 +303,7 @@ class TestRetryCompletesTheWrite:
         graph.install(monkeypatch)
         graph.mention_created = False
 
-        await write_event(
+        await _write(
             _event(metadata={"concepts": ["auth"]}),
             classification=_classification(MessageType.CONTEXT),
         )
@@ -255,7 +318,7 @@ class TestQuestionAskCount:
         graph = _Graph()
         graph.install(monkeypatch)
 
-        await write_event(
+        await _write(
             _event(content="Does anyone know why the deploy fails?"),
             classification=_classification(MessageType.QUESTION),
         )

@@ -23,7 +23,6 @@ from app.graph.writer import (
     decision_statement,
     extract_concepts,
     is_reversal,
-    write_event,
 )
 from app.shared.event_schema import SourceType, UnifiedEvent
 
@@ -50,6 +49,19 @@ def _event(
 
 def _classification(message_type: MessageType) -> Classification:
     return Classification(message_type, 0.8, "rule_based")
+
+
+async def _write(
+    event: UnifiedEvent,
+    *,
+    classification: Classification,
+    privacy_level: str = "public_knowledge",
+) -> Any:
+    """write_event with the privacy level explicit, as the pipeline passes it."""
+
+    return await writer_module.write_event(
+        event, classification=classification, privacy_level=privacy_level
+    )
 
 
 class _Graph:
@@ -183,7 +195,7 @@ class TestWriteEvent:
             AsyncMock(return_value=object()),
         )
 
-        result = await write_event(
+        result = await _write(
             _event(), classification=_classification(MessageType.CONTEXT)
         )
 
@@ -207,7 +219,7 @@ class TestWriteEvent:
             writer_module, "detect_contradictions", AsyncMock(return_value=[finding])
         )
 
-        result = await write_event(
+        result = await _write(
             _event(), classification=_classification(MessageType.CONTEXT)
         )
 
@@ -224,7 +236,7 @@ class TestWriteEvent:
             AsyncMock(return_value="Priya Sharma"),
         )
 
-        result = await write_event(
+        result = await _write(
             _event(author="ps2024"), classification=_classification(MessageType.CONTEXT)
         )
 
@@ -253,7 +265,7 @@ class TestWriteEvent:
         graph = _Graph()
         graph.install(monkeypatch)
 
-        await write_event(
+        await _write(
             _event(
                 content="Substantive content about the auth service.",
                 metadata={"concepts": ["auth"]},
@@ -272,7 +284,7 @@ class TestWriteEvent:
         graph.install(monkeypatch)
         graph.mention_created = False
 
-        await write_event(
+        await _write(
             _event(metadata={"concepts": ["auth"]}),
             classification=_classification(MessageType.CONTEXT),
         )
@@ -286,7 +298,7 @@ class TestWriteEvent:
         graph.install(monkeypatch)
         graph.concept_lookup = {"auth": "authentication"}
 
-        result = await write_event(
+        result = await _write(
             _event(metadata={"concepts": ["auth"]}),
             classification=_classification(MessageType.CONTEXT),
         )
@@ -301,7 +313,7 @@ class TestWriteEvent:
         graph = _Graph()
         graph.install(monkeypatch)
 
-        result = await write_event(
+        result = await _write(
             _event(
                 content="We decided to move to MongoDB.",
                 metadata={"concepts": ["databases"]},
@@ -329,7 +341,7 @@ class TestWriteEvent:
             )
         ]
 
-        result = await write_event(
+        result = await _write(
             _event(
                 content="We decided to revert to Postgres.",
                 metadata={"concepts": ["databases"]},
@@ -360,7 +372,7 @@ class TestWriteEvent:
             )
         ]
 
-        result = await write_event(
+        result = await _write(
             _event(
                 content="We decided to add read replicas as well.",
                 metadata={"concepts": ["databases"]},
@@ -379,7 +391,7 @@ class TestWriteEvent:
         graph = _Graph()
         graph.install(monkeypatch)
 
-        result = await write_event(
+        result = await _write(
             _event(
                 content="Does anyone know why the deploy fails?",
                 metadata={"concepts": ["deploy"]},
@@ -394,13 +406,28 @@ class TestWriteEvent:
         assert call is not None
         assert call.kwargs["asked_by"] == "Priya Sharma"
 
+    async def test_privacy_level_reaches_the_source(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        graph = _Graph()
+        graph.install(monkeypatch)
+
+        await _write(
+            _event(),
+            classification=_classification(MessageType.CONTEXT),
+            privacy_level="sensitive_personal",
+        )
+
+        source_calls = graph.called("upsert_source")
+        assert source_calls[0]["privacy_level"] == "sensitive_personal"
+
     async def test_noise_writes_the_source_but_no_decision_or_question(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         graph = _Graph()
         graph.install(monkeypatch)
 
-        result = await write_event(
+        result = await _write(
             _event(content="lgtm", metadata={"concepts": ["auth"]}),
             classification=_classification(MessageType.NOISE),
         )

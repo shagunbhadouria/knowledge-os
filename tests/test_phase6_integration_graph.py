@@ -34,7 +34,8 @@ from app.entity_resolution.resolver import (
 )
 from app.graph import repository, temporal_repository, write_repository
 from app.graph.classifier import Classification, MessageType
-from app.graph.writer import decision_statement, write_event
+from app.graph.writer import decision_statement
+from app.graph.writer import write_event as _write_event
 from app.shared.event_schema import SourceType, UnifiedEvent
 
 pytestmark = pytest.mark.integration
@@ -52,6 +53,7 @@ async def _clean_phase6_state() -> AsyncIterator[None]:
     database = mongodb.get_database()
     await database["entity_review_queue"].delete_many({})
     await database["entity_merges"].delete_many({})
+    await database["embeddings"].delete_many({})
     yield
 
 
@@ -79,6 +81,19 @@ def _decision() -> Classification:
     return Classification(MessageType.DECISION, 0.8, "rule_based")
 
 
+async def _write(
+    event: UnifiedEvent,
+    *,
+    classification: Classification,
+    privacy_level: str = "public_knowledge",
+) -> Any:
+    """write_event with the privacy level explicit, as the pipeline passes it."""
+
+    return await _write_event(
+        event, classification=classification, privacy_level=privacy_level
+    )
+
+
 async def _count(label: str) -> int:
     driver = neo4j.get_driver()
     async with driver.session() as session:
@@ -89,7 +104,7 @@ async def _count(label: str) -> int:
 
 class TestGraphWrite:
     async def test_decision_node_carries_provenance(self) -> None:
-        result = await write_event(_event(), classification=_decision())
+        result = await _write(_event(), classification=_decision())
 
         assert result.decision_id is not None
         driver = neo4j.get_driver()
@@ -114,7 +129,7 @@ class TestGraphWrite:
         assert record["confidence"] == pytest.approx(0.8)
 
     async def test_expertise_weight_matches_message_type(self) -> None:
-        await write_event(
+        await _write(
             _event(content="We decided to move to MongoDB."),
             classification=Classification(MessageType.DECISION, 0.8, "rule_based"),
         )
@@ -134,8 +149,8 @@ class TestGraphWrite:
         assert record["count"] == 1
 
     async def test_replay_is_idempotent(self) -> None:
-        await write_event(_event(), classification=_decision())
-        await write_event(_event(), classification=_decision())
+        await _write(_event(), classification=_decision())
+        await _write(_event(), classification=_decision())
 
         assert await _count("Source") == 1
         assert await _count("Decision") == 1
@@ -154,14 +169,14 @@ class TestGraphWrite:
         assert record["count"] == 1
 
     async def test_reversal_closes_the_previous_decision(self) -> None:
-        first = await write_event(
+        first = await _write(
             _event(
                 content="We decided to move to MongoDB for analytics.",
                 external_id="slack:C1:ts1",
             ),
             classification=_decision(),
         )
-        second = await write_event(
+        second = await _write(
             _event(
                 content="We are no longer using MongoDB for analytics.",
                 external_id="slack:C1:ts2",
@@ -192,14 +207,14 @@ class TestGraphWrite:
         assert record["reason"] == "reversal"
 
     async def test_contradiction_node_links_both_sources_concepts(self) -> None:
-        await write_event(
+        await _write(
             _event(
                 content="We decided to use MongoDB for analytics.",
                 external_id="slack:C1:ts1",
             ),
             classification=_decision(),
         )
-        conflicting = await write_event(
+        conflicting = await _write(
             _event(
                 content="We decided to use PostgreSQL for analytics.",
                 external_id="github:commit:abc",
@@ -231,7 +246,7 @@ class TestGraphWrite:
         assert "PostgreSQL" in records[0]["description"]
 
     async def test_contradiction_is_not_duplicated_by_replay(self) -> None:
-        await write_event(
+        await _write(
             _event(
                 content="We decided to use MongoDB for analytics.",
                 external_id="slack:C1:ts1",
@@ -244,15 +259,61 @@ class TestGraphWrite:
             source_type=SourceType.GITHUB,
             metadata={"channel": "#databases"},
         )
-        await write_event(event, classification=_decision())
-        await write_event(event, classification=_decision())
+        await _write(event, classification=_decision())
+        await _write(event, classification=_decision())
 
         assert await _count("Contradiction") == 1
 
 
+class TestPrivacyAndEmbeddingCoverage:
+    async def test_source_privacy_level_is_the_caller_result(self) -> None:
+        await _write(
+            _event(),
+            classification=_decision(),
+            privacy_level="sensitive_personal",
+        )
+
+        driver = neo4j.get_driver()
+        async with driver.session() as session:
+            record = await (
+                await session.run(
+                    "MATCH (s:Source {external_id: $id}) "
+                    "RETURN s.privacy_level AS level",
+                    id="slack:C1:ts1",
+                )
+            ).single()
+
+        assert record is not None
+        assert record["level"] == "sensitive_personal"
+
+    async def test_source_and_decision_vectors_are_stored_in_mongodb(self) -> None:
+        result = await _write(
+            _event(
+                content="We decided to move to MongoDB for analytics.",
+                metadata={"concepts": ["MongoDB"]},
+            ),
+            classification=_decision(),
+        )
+        assert result.decision_id is not None
+
+        collection = mongodb.get_embeddings_collection()
+        cursor = collection.find({"raw_event_id": "slack:C1:ts1"})
+        docs = {doc["neo4j_node_id"]: doc async for doc in cursor}
+
+        assert set(docs) == {
+            "concept:MongoDB",
+            "source:slack:C1:ts1",
+            f"decision:{result.decision_id}",
+        }
+        for doc in docs.values():
+            assert len(doc["embedding"]) == 384
+        assert docs["source:slack:C1:ts1"]["node_type"] == "Source"
+        assert docs[f"decision:{result.decision_id}"]["node_type"] == "Decision"
+
+
 class TestTemporalReads:
     async def test_history_returns_the_state_at_a_past_timestamp(self) -> None:
-        await write_event(_event(), classification=_decision())
+        await _write(_event(), classification=_decision())
 
         past = await temporal_repository.nodes_valid_at(
             "Decision", _NOW - timedelta(days=1)
@@ -266,8 +327,8 @@ class TestTemporalReads:
         assert now[0]["statement"]
 
     async def test_changes_since_lists_nodes_closed_after_the_timestamp(self) -> None:
-        await write_event(_event(), classification=_decision())
-        await write_event(
+        await _write(_event(), classification=_decision())
+        await _write(
             _event(
                 content="We are no longer using MongoDB.",
                 external_id="slack:C1:ts2",
@@ -286,9 +347,7 @@ class TestTemporalReads:
     async def test_alias_root_is_followed_before_writing(self) -> None:
         # Two identities for one person, merged, then a new event from the
         # stale handle: the relationships must land on the kept node.
-        await write_event(
-            _event(external_id="slack:C1:ts1"), classification=_decision()
-        )
+        await _write(_event(external_id="slack:C1:ts1"), classification=_decision())
         driver = neo4j.get_driver()
         async with driver.session() as session:
             await session.run(
@@ -301,7 +360,7 @@ class TestTemporalReads:
 
         assert await merge_repository.find_alias_root("Priya S.") == "Priya Sharma"
 
-        await write_event(
+        await _write(
             _event(
                 content="We decided to use Redis for caching.",
                 external_id="slack:C1:ts9",
@@ -386,7 +445,7 @@ class TestMergeLifecycle:
 
 class TestClaimStorage:
     async def test_source_stores_the_asserted_choice(self) -> None:
-        await write_event(
+        await _write(
             _event(content="We decided to use PostgreSQL for analytics."),
             classification=_decision(),
         )

@@ -1,3 +1,9 @@
+## 2026-12-12 — fix(phase6): real privacy level, Decision/Source embeddings, split write_event
+
+Built: `write_event` now takes `privacy_level` from the privacy classifier (the pipeline passes `level.value`) instead of writing the literal `internal_knowledge` on every Source; Decision statements and Source content get 384-d embeddings in the same `embeddings` collection as Concepts, so retrieval can match a decision or a message, not only a concept name; `write_event` is split into `_write_entity_and_source`, `_write_concepts`, `_write_question`, and the Decision write moved to `app/graph/decision_writer.py` (new) with embeddings in `app/graph/embedding_writer.py` (new). `app/graph/writer.py` is 299 lines, `write_event` 55 lines.
+Decision: `privacy_level` is a required keyword of `write_event` instead of a default, because a default is the same silent fallback the plan flagged. Embeddings are keyed by node id (`source:{external_id}`, `decision:{uid}`, `concept:{name}`) and skipped when one already exists, so a retry never writes a second row.
+Checked: `ruff check`, `ruff format --check`, `mypy app` pass; `pytest -m integration tests/test_phase6_integration_graph.py` 15 passed against real Neo4j and MongoDB; `pytest -m "not integration"` 544 passed.
+NOT DONE: `tests/test_step0_end_to_end.py` still fails (Phase 7); the Neo4j backup script failed on Neo4j DateTime values, so the wiped graph was restored with `python -m app.database.seeds` (24 nodes, 23 relationships).
 
 ## 2026-12-12 — fix(phase4): 384-dim embeddings, retry completes the write, real ask_count
 
