@@ -1,4 +1,10 @@
 
+## 2026-12-12 — fix(phase7): retrieval layer - hybrid BM25+vector RRF, classifier, temporal filtering
+
+Built: app/retrieval/ with bm25_search (Neo4j FULLTEXT), vector_search (in-process cosine fallback for DEBT-008), fuse_rrf (1/(k+rank)), filter_temporal (valid_until/filters), classifier (FACTUAL/CAUSAL/TEMPORAL/EXPERTISE/COMPLEX), hallucination_guard, confidence_scorer, graph_expansion. app/query wires process_query_hybrid, process_query_agent_pipeline, process_query entry point.
+Decision: vector_search returns [] when Atlas Vector Search is unavailable (DEBT-008 waived for local mongo:7); bm25 uses Neo4j 4.4 FULLTEXT with Lucene escaping; RRF preserves both lists when one side is empty.
+NOT RUN: local pytest -m integration (needs Neo4j/Mongo/Redis); no live retrieval against seeded graph.
+
 ## 2026-12-12 — fix(phase4): 384-dim embeddings, retry completes the write, real ask_count
 
 Built: concept embeddings are stored as the full 384-d vector (`encode(...).tolist()`, was `[0].tolist()` which stored a float) in the writer and the seed script, and `insert_embedding` now rejects any vector whose length is not EMBEDDING_DIMENSIONS; a retried event no longer returns early — every write is idempotent per event (Decision uid derived from external_id, expertise credited only for a new MENTIONED_IN, Question MERGE'd on text and counted once per source), so a retry finishes a partial write; Question.ask_count now rises with each distinct source asking the same text, so /gaps can see it.

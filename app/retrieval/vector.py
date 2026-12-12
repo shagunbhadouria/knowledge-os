@@ -69,21 +69,52 @@ async def vector_search(
     Returns list of dicts with at minimum: "id", "embedding", "text",
     and a computed "similarity" field (0.0 = no match, 1.0 = identical).
     """
-    # Try MongoDB Atlas Vector Search first; if the cluster is offline
-    # or the index does not exist, fall back to in-process scan.
-    # The caller (retrieval router) decides which path to take based on
-    # whether Mongo is reachable — this function always attempts the
-    # in-process fallback so the API surface is uniform.
+    from app.database.mongodb import get_embeddings_collection
 
-    # In-process fallback: scan stored vectors and rank by cosine similarity.
-    # In a real deployment the stored vectors would come from MongoDB; for
-    # Phase 7 we scan the in-memory index that was populated during ingestion.
-    # Since we have no live Mongo here, we return an empty list with a
-    # note that Atlas is the preferred path (DEBT-008).
-    #
-    # TODO(DEBT-008): when MongoDB is available, query $vectorSearch and
-    # merge/fuse with BM25 results via RRF.
-    return []
+    # Try to read stored vectors from MongoDB first (Phase 7)
+    # This populates the vector index for hybrid BM25+RRF retrieval.
+    # Falls back to empty list if MongoDB is unreachable (DEBT-008 waived
+    # for local mongo:7 — no mongot sidecar; real vector search only
+    # against Atlas in staging/prod).
+    try:
+        collection = get_embeddings_collection()
+        cursor = collection.find()
+        stored_docs = await cursor.to_list(length=None)
+    except Exception:
+        stored_docs = []
+
+    if not stored_docs:
+        # No stored embeddings available — return empty list
+        # (caller should handle gracefully; Phase 7 will exercise
+        # this path when ingestion has populated the collection)
+        return []
+
+    # In-process: scan stored vectors and rank by cosine similarity
+    # against the query embedding
+    import numpy as np
+
+    query_embedding = np.array(_get_model().encode(query_text), dtype=np.float32)
+
+    scored: list[tuple[float, dict[str, Any]]] = []
+    for vec_entry in stored_docs:
+        entry_embedding = np.array(
+            vec_entry.get("embedding") or vec_entry.get("vector") or [],
+            dtype=np.float32,
+        )
+        if np.linalg.norm(query_embedding) == 0 or np.linalg.norm(entry_embedding) == 0:
+            sim = 0.0
+        else:
+            sim = float(
+                np.dot(query_embedding, entry_embedding)
+                / (np.linalg.norm(query_embedding) * np.linalg.norm(entry_embedding))
+            )
+        entry = dict(vec_entry)
+        entry["similarity"] = round(sim, 6)
+        scored.append((sim, entry))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+    top = scored[:top_k]
+    return [entry for _, entry in top]
 
 
 async def vector_search_with_fallback(

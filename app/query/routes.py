@@ -163,6 +163,9 @@ async def query_stream(
     response: Response,
     claims: _Claims,
     question: str = Query(..., description="Query to stream"),
+    date_from: str | None = Query(None, description="date_from filter"),
+    date_to: str | None = Query(None, description="date_to filter"),
+    source_type: str | None = Query(None, description="source_type filter"),
 ) -> StreamingResponse:
     """Server-Sent Events token stream for a query.
 
@@ -179,7 +182,18 @@ async def query_stream(
     """
     from app.query.streaming import stream_query
 
+    filters: dict[str, str | None] | None = None
+    if date_from:
+        filters = filters or {}
+        filters["date_from"] = date_from
+    if date_to:
+        filters = filters or {}
+        filters["date_to"] = date_to
+    if source_type:
+        filters = filters or {}
+        filters["source_type"] = source_type
+
     return StreamingResponse(
-        stream_query(question),
+        stream_query(question, filters=filters),
         media_type="text/event-stream",
     )

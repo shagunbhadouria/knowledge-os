@@ -76,6 +76,10 @@ async def bm25_search(
             result = await session.run(cypher, search_text=escaped, top_k=top_k)
             records = await result.data()
     except Exception:
+        # Log and return empty rather than silently swallowing; callers
+        # should handle a BM25 miss gracefully (Phase 7 retrieval path).
+        logger = __import__("logging").getLogger(__name__)
+        logger.warning("bm25_search_failed: %s", query[:60])
         records = []
     return [{**dict(r.get("c", r)), "relevance": r.get("relevance")} for r in records]
 
@@ -104,6 +108,8 @@ async def bm25_search_aliases(
             result = await session.run(cypher, search_text=escaped, top_k=top_k)
             records = await result.data()
     except Exception:
+        logger = __import__("logging").getLogger(__name__)
+        logger.warning("bm25_search_aliases_failed", query=query[:60])
         records = []
     return [{**dict(r.get("c", r)), "relevance": r.get("relevance")} for r in records]
 

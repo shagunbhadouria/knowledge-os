@@ -21,7 +21,9 @@ def sse(event: str, data: dict[str, Any]) -> str:
     return f"data: {json.dumps({'event': event, **data})}\n\n"
 
 
-async def stream_query(question: str) -> AsyncGenerator[str, None]:
+async def stream_query(
+    question: str, filters: dict[str, str | None] | None = None
+) -> AsyncGenerator[str, None]:
     """Full Blueprint 2.4 SSE token stream for a user question.
 
     Events emitted (in order):
@@ -50,7 +52,7 @@ async def stream_query(question: str) -> AsyncGenerator[str, None]:
 
     # Step 1: Run retrieval once
     try:
-        result = await process_query_hybrid(question)
+        result = await process_query_hybrid(question, filters=filters)
         fused = result.get("fused_results", [])
         query_type = result.get("query_type", "FACTUAL")
     except Exception as e:
