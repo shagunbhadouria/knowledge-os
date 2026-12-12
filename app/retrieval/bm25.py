@@ -109,7 +109,7 @@ async def bm25_search_aliases(
             records = await result.data()
     except Exception:
         logger = __import__("logging").getLogger(__name__)
-        logger.warning("bm25_search_aliases_failed", query=query[:60])
+        logger.warning("bm25_search_aliases_failed: %s", query[:60])
         records = []
     return [{**dict(r.get("c", r)), "relevance": r.get("relevance")} for r in records]
 
