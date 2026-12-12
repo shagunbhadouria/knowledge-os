@@ -156,6 +156,7 @@ async def process_query_agent_pipeline(
     *,
     query_type: str | None = None,
     max_reflection_loops: int = MAX_REFLECTION_LOOPS,
+    filters: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
     """Process a query through the LangGraph agent pipeline (Phase 8).
 
@@ -169,13 +170,15 @@ async def process_query_agent_pipeline(
         query_type: Optional pre-classified query type.
         max_reflection_loops: Maximum reflection loop iterations (bounded
             by MAX_REFLECTION_LOOPS, default 3).
+        filters: Optional {date_from?, date_to?, source_type?} from the
+            POST /query body (Blueprint 2.4).
 
     Returns:
         Final state dict whose formatted_output always carries a non-empty
         answer, citations, confidence, query_type and agents_used.
     """
 
-    retrieval = await retrieve_and_fuse(question)
+    retrieval = await retrieve_and_fuse(question, filters=filters)
     fused = list(retrieval.get("fused_results") or [])
 
     state = run_agent_pipeline(
@@ -368,6 +371,7 @@ async def process_query_hybrid(
     k_rrf: int = 60,
     apply_temporal: bool = True,
     now: datetime | None = None,
+    filters: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
     """Process a query through the Phase 7 hybrid retrieval path.
 
@@ -381,6 +385,8 @@ async def process_query_hybrid(
         k_rrf: RRF constant.
         apply_temporal: Whether to apply temporal filtering.
         now: Current time for temporal filtering.
+        filters: Optional {date_from?, date_to?, source_type?} from the
+            POST /query body (Blueprint 2.4).
 
     Returns:
         Retrieval result dict with fused results, query_type, etc.
@@ -393,6 +399,7 @@ async def process_query_hybrid(
         k_rrf=k_rrf,
         apply_temporal=apply_temporal,
         now=now or datetime.now(),
+        filters=filters,
     )
     return result
 
@@ -409,6 +416,7 @@ async def process_query(
     question: str,
     *,
     use_agent_pipeline: bool | None = None,
+    filters: dict[str, str | None] | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:  # noqa: E501
     """Main query entry point: chooses between agent pipeline and hybrid retrieval.
@@ -422,6 +430,8 @@ async def process_query(
         question: The user's question.
         use_agent_pipeline: Explicit override. If None, auto-detect based on
             query type.
+        filters: Optional {date_from?, date_to?, source_type?} from the
+            POST /query body. Passed to both paths.
 
     Returns:
         Either a hybrid retrieval result or an agent pipeline result.
@@ -442,5 +452,7 @@ async def process_query(
         pass
 
     if use_agent_pipeline:
-        return await process_query_agent_pipeline(question, query_type=query_type)
-    return await process_query_hybrid(question)
+        return await process_query_agent_pipeline(
+            question, query_type=query_type, filters=filters
+        )
+    return await process_query_hybrid(question, filters=filters)

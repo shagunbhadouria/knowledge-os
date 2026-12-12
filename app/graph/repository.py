@@ -273,6 +273,98 @@ async def get_node_by_label_and_key(
         return _coerce_neo4j_datetimes(_record_properties(record, "n"))
 
 
+async def get_node_relationships(
+    label: NodeLabel,
+    key_property: str,
+    key_value: str,
+    *,
+    driver: AsyncDriver | None = None,
+) -> list[dict[str, Any]]:
+    """Every relationship attached to one node, in either direction.
+
+    Backs GET /graph/node/{id}'s `relationships` field, which used to be
+    returned as an empty list on every call. Generic on purpose: it does
+    not hardcode the relationship types, so CAUSED, DECIDED,
+    EXPERTISE_IN, MENTIONED_IN, CONTRADICTS and ALIAS_OF all surface
+    without a change here. `label` is the closed NodeLabel Literal and
+    `key_property` is allowlisted by the caller's route, same guarantee
+    as get_node_by_label_and_key above.
+    """
+
+    driver = driver or get_driver()
+    async with driver.session() as session:
+        result = await session.run(
+            f"MATCH (n:{label} {{{key_property}: $key_value}})-[r]-(m) "
+            "RETURN type(r) AS type, startNode(r) = n AS outgoing, "
+            "labels(m)[0] AS node_type, "
+            "coalesce(m.name, m.canonical_name, m.external_id, m.text, "
+            "toString(id(m))) AS node_id "
+            "ORDER BY type, node_id",
+            key_value=key_value,
+        )
+        records = await result.data()
+
+    return [
+        {
+            "type": r["type"],
+            "direction": "outgoing" if r["outgoing"] else "incoming",
+            "node_type": r["node_type"],
+            "node_id": str(r["node_id"]),
+        }
+        for r in records
+    ]
+
+
+async def get_node_support_facts(
+    label: NodeLabel,
+    key_property: str,
+    key_value: str,
+    *,
+    driver: AsyncDriver | None = None,
+) -> dict[str, Any]:
+    """Sources and contradictions within two hops of one node.
+
+    Backs GET /graph/node/{id}'s `sources` and
+    `confidence_breakdown` fields, which used to be empty. Returns
+    source_ids (Source.external_id, or url, or the internal id as a last
+    resort), the newest Source.ingested_at among them, and the number of
+    distinct Contradiction nodes reachable from the node. Both queries
+    are value-parameterised (R-54) and use the same closed label plus
+    allowlisted property the caller already validated.
+    """
+
+    driver = driver or get_driver()
+    async with driver.session() as session:
+        sources_result = await session.run(
+            f"MATCH (n:{label} {{{key_property}: $key_value}})-[*0..2]-(s:Source) "
+            "RETURN DISTINCT coalesce(s.external_id, s.url, toString(id(s))) "
+            "AS source_id, s.ingested_at AS ingested_at",
+            key_value=key_value,
+        )
+        source_rows = await sources_result.data()
+
+        contradiction_result = await session.run(
+            f"MATCH (n:{label} {{{key_property}: $key_value}})"
+            "-[*1..2]-(c:Contradiction) "
+            "RETURN count(DISTINCT c) AS c",
+            key_value=key_value,
+        )
+        contradiction_record = await contradiction_result.single()
+
+    ingested = [
+        row["ingested_at"].to_native()
+        for row in source_rows
+        if row["ingested_at"] is not None
+    ]
+    return {
+        "source_ids": [str(row["source_id"]) for row in source_rows],
+        "latest_source_ingested_at": max(ingested) if ingested else None,
+        "contradiction_count": int(contradiction_record["c"])
+        if contradiction_record
+        else 0,
+    }
+
+
 async def get_source_by_external_id(
     external_id: str, *, driver: AsyncDriver | None = None
 ) -> SourceNode | None:

@@ -1,4 +1,11 @@
 
+## 2026-12-12 — fix(phase2): query filters, drift params, real node detail, refresh email
+
+Built: POST /query passes body.filters (date_from/date_to/source_type) into retrieve_and_fuse and filter_temporal; GET /graph/drift/{concept} takes ?from=&to= and raises ValidationError; /documents/{id}/approve raises ValidationError/NotFoundError/OmniRAGError instead of HTTPException; GET /graph/node/{id} returns real relationships, sources and a ConfidenceScorer breakdown (repository.get_node_relationships, get_node_support_facts, app/graph/node_detail.py, confidence_scorer.build_breakdown); /auth/refresh keeps the email and name claims (DEBT-009).
+Decision: access tokens now carry a jti, because with the email claim fixed a refresh in the same second returned a byte-identical token.
+Still differs from 2.4 (logged): /graph/node/{id} keeps its required ?type=; /graph/history takes ?at=&type=, not ?node_id=&timestamp=; drift validates the concept name as a node label, so a real call still raises ValueError (Phase 9); a repeat approval still returns 200, not ALREADY_APPROVED (Phase 9); /query/stream takes no filters yet (Phase 7).
+NOT RUN: local pytest -m integration (tests/conftest.py wipes Neo4j and local Redis is on 6380); the CI integration job runs it on fresh containers. graph/routes.py (466), query/service.py (458) and graph/repository.py (435) are still over 300 lines — the plan's code-quality phase owns the split.
+
 ## 2026-12-12 — fix(phase1): one CI workflow, no junk file
 
 Built: deleted `.github/workflows/ci.yaml` (its `run:` blocks had no `|`, so ruff, mypy, pytest and pip-audit were passed as arguments to `activate` and never ran) and the committed junk file `0`; `ci.yml` is now the only workflow.

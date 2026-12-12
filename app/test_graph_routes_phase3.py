@@ -23,7 +23,7 @@ responses (401, 400, 404) were already enveloped before this session
 and are unaffected.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -162,10 +162,40 @@ async def test_get_node_returns_404_when_repository_finds_nothing(
 async def test_get_node_returns_node_detail_when_found(
     _auth_headers: dict[str, str],
 ) -> None:
-    with patch.object(
-        repository,
-        "get_node_by_label_and_key",
-        new=AsyncMock(return_value={"name": "PostgreSQL", "confidence_score": 0.9}),
+    """Phase 2: relationships, sources and confidence_breakdown are real.
+
+    All three used to be returned empty on every call, so this test
+    asserted emptiness. It now asserts the exact graph facts the
+    repository reports come back on the wire.
+    """
+
+    relationships = [
+        {
+            "type": "MENTIONED_IN",
+            "direction": "outgoing",
+            "node_type": "Source",
+            "node_id": "gh-commit-1",
+        }
+    ]
+    support = {
+        "source_ids": ["gh-commit-1"],
+        "latest_source_ingested_at": datetime.now(UTC) - timedelta(days=10),
+        "contradiction_count": 1,
+    }
+    with (
+        patch.object(
+            repository,
+            "get_node_by_label_and_key",
+            new=AsyncMock(return_value={"name": "PostgreSQL", "confidence_score": 0.9}),
+        ),
+        patch.object(
+            repository,
+            "get_node_relationships",
+            new=AsyncMock(return_value=relationships),
+        ),
+        patch.object(
+            repository, "get_node_support_facts", new=AsyncMock(return_value=support)
+        ),
     ):
         async with api_client() as client:
             response = await client.get(
@@ -177,6 +207,11 @@ async def test_get_node_returns_node_detail_when_found(
     assert response.status_code == 200
     body = response.json()["data"]
     assert body["node"]["properties"]["name"] == "PostgreSQL"
-    assert body["relationships"] == []
-    assert body["sources"] == []
-    assert body["confidence_breakdown"] == {}
+    assert body["relationships"] == relationships
+    assert body["sources"] == ["gh-commit-1"]
+    assert body["confidence_breakdown"] == {
+        "source_count": 1,
+        "recency_score": 0.973,
+        "contradiction_penalty": 0.15,
+        "verification_bonus": 0.0,
+    }

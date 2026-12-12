@@ -70,7 +70,10 @@ async def query(
 
     Rate limit: 30/min (Blueprint 2.4).
     """
-    result = await process_query(body.question)
+    # Blueprint 2.4: the body carries optional {date_from, date_to,
+    # source_type} filters. They used to be accepted and dropped here.
+    filters = body.filters.model_dump(exclude_none=True) if body.filters else None
+    result = await process_query(body.question, filters=filters)
 
     # Handle both hybrid retrieval result and agent pipeline result
     citations: list[Citation] = []

@@ -45,20 +45,28 @@ async def retrieve_and_fuse(
     k_rrf: int = 60,
     apply_temporal: bool = True,
     now: datetime | None = None,
+    filters: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
     """End-to-end Phase 7 retrieval: classify, search, fuse, filter.
 
     1. Classify the query type.
     2. Run BM25 and vector search in parallel.
     3. Fuse ranks via RRF.
-    4. Apply temporal filtering if the query type supports it.
+    4. Apply temporal filtering if the query type supports it, and the
+       caller's POST /query filters (Blueprint 2.4) in every case.
     5. Return the fused, filtered result set plus the detected query type.
+
+    Args:
+        filters: Optional {date_from?, date_to?, source_type?} from the
+            request body. Before this, POST /query accepted filters and
+            silently ignored them.
 
     Returns dict with keys:
         query_type: QueryType label
         fused_results: list of result dicts sorted by fused_score (desc)
         temporal_score_adjustment_applied: bool
         simple_query: bool (True if query type allows bypass)
+        filters_applied: bool (True if any filter value reached the filter)
     """
     qtype = classify_query_type(question)
     simple = is_simple_query(question)
@@ -71,17 +79,41 @@ async def retrieve_and_fuse(
     # Fuse via RRF
     fused = fuse_rrf(bm25_results, vector_results, k=k_rrf)
 
+    date_from = (filters or {}).get("date_from")
+    date_to = (filters or {}).get("date_to")
+    source_type = (filters or {}).get("source_type")
+    filters_applied = any(
+        value is not None for value in (date_from, date_to, source_type)
+    )
+
     # Apply temporal filtering for types that support it
     temporal_applied = False
     # qtype from classify_query_type is uppercase; ensure lowercase comparison
     if apply_temporal and qtype.lower() in ("causal", "temporal", "semantic"):
-        fused = filter_temporal(fused, now=now)
+        fused = filter_temporal(
+            fused,
+            now=now,
+            date_from=date_from,
+            date_to=date_to,
+            source_type=source_type,
+        )
         fused = temporal_score_adjustment(fused, now=now)
         temporal_applied = True
+    elif filters_applied:
+        # Blueprint 2.4: POST /query filters must apply on every query type,
+        # including FACTUAL queries, which the temporal branch above skips.
+        fused = filter_temporal(
+            fused,
+            now=now,
+            date_from=date_from,
+            date_to=date_to,
+            source_type=source_type,
+        )
 
     return {
         "query_type": qtype,
         "fused_results": fused,
         "temporal_score_adjustment_applied": temporal_applied,
         "simple_query": simple,
+        "filters_applied": filters_applied,
     }

@@ -50,7 +50,7 @@ Decision Log.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -58,6 +58,8 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from app.auth.dependencies import require_auth
 from app.auth.jwt_service import AccessTokenClaims
 from app.graph import repository, temporal_repository
+from app.graph.node_detail import is_verified, recency_days
+from app.retrieval.confidence_scorer import build_breakdown
 from app.shared.constants import (
     GAP_RISK_HIGH,
     GAP_RISK_LOW,
@@ -332,10 +334,8 @@ async def get_node(
     contract deviation"; user-confirmed, logged in CHANGELOG's
     Decision Log.
 
-    relationships/sources/confidence_breakdown are returned empty, not
-    omitted, to match NodeDetailResponse's locked shape - real data
-    lands in Phase 6 (relationship writer) and Phase 7
-    (ConfidenceScorer) respectively.
+    relationships, sources and confidence_breakdown come from the real
+    graph (Phase 2 fix). They used to be returned empty on every call.
     """
 
     try:
@@ -348,11 +348,21 @@ async def get_node(
     if properties is None:
         raise NotFoundError(f"No {type} node found where {key_property} = {node_id!r}")
 
+    relationships = await repository.get_node_relationships(type, key_property, node_id)
+    support = await repository.get_node_support_facts(type, key_property, node_id)
+    latest_ingested = support["latest_source_ingested_at"]
+    breakdown = build_breakdown(
+        source_count=len(support["source_ids"]),
+        contradiction_count=support["contradiction_count"],
+        verified=is_verified(properties),
+        recency_days=recency_days(latest_ingested, now=datetime.now(UTC)),
+    )
+
     data = NodeDetailResponse(
         node=GraphNode(id=node_id, type=type, properties=properties),
-        relationships=[],
-        sources=[],
-        confidence_breakdown={},
+        relationships=relationships,
+        sources=support["source_ids"],
+        confidence_breakdown=breakdown,
     )
     return Envelope.ok(data, request_id=request.state.request_id)
 
@@ -408,43 +418,32 @@ async def concept_drift(
     response: Response,
     claims: _Claims,
     concept: str,
+    from_: datetime = Query(
+        ...,
+        alias="from",
+        description="Window start, ISO-8601 (inclusive)",
+    ),
+    to: datetime = Query(
+        ...,
+        alias="to",
+        description="Window end, ISO-8601 (exclusive)",
+    ),
 ) -> Envelope[DriftResponse]:
     """Semantic drift narrative for a concept between two timestamps.
     Rate limit: 30/min. Implemented in Phase 9.
 
     Query params:
-    - `earlier`: ISO-8601 timestamp (inclusive)
-    - `later`: ISO-8601 timestamp (exclusive)
+    - `from`: ISO-8601 timestamp (inclusive)
+    - `to`: ISO-8601 timestamp (exclusive)
     Both required; no default — full history requires explicit range.
+    Names match the Blueprint 2.4 table (`?from=...&to=...`); they used
+    to be `earlier`/`later`.
     """
 
-    earlier_str = request.query_params.get("earlier")
-    later_str = request.query_params.get("later")
+    if to <= from_:
+        raise ValidationError("'to' must be after 'from'")
 
-    if not earlier_str or not later_str:
-        from fastapi import HTTPException
-
-        raise HTTPException(
-            status_code=400,
-            detail="Both 'earlier' and 'later' query parameters are required",
-        )
-
-    try:
-        earlier = datetime.fromisoformat(earlier_str)
-        later = datetime.fromisoformat(later_str)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="'earlier' and 'later' must be ISO-8601 timestamps",
-        ) from None
-
-    if later <= earlier:
-        raise HTTPException(
-            status_code=400,
-            detail="'later' must be after 'earlier'",
-        ) from None
-
-    drift = await temporal_repository.drift_at_timestamp(concept, earlier, later)
+    drift = await temporal_repository.drift_at_timestamp(concept, from_, to)
 
     # Build a deterministic structured diff string as the non-AI fallback
     # (Blueprint non-AI fallback: structured diff, LLM narrative optional)

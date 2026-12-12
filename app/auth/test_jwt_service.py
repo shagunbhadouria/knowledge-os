@@ -133,6 +133,20 @@ async def test_refresh_token_rotation_issues_new_pair_and_invalidates_old_one() 
         await jwt_service.rotate_refresh_token(pair.refresh_token)
 
 
+async def test_rotated_access_token_keeps_the_email_claim() -> None:
+    """DEBT-009: /auth/refresh used to reissue the access token with an
+    empty email claim. The refresh record now carries email and name."""
+
+    pair = await jwt_service.issue_token_pair("user-1", "default", "a@b.com", "Alice")
+
+    rotated = await jwt_service.rotate_refresh_token(pair.refresh_token)
+    claims = jwt_service.decode_access_token(rotated.access_token)
+
+    assert claims.email == "a@b.com"
+    assert rotated.email == "a@b.com"
+    assert rotated.name == "Alice"
+
+
 async def test_rotated_access_token_carries_correct_workspace_id() -> None:
     pair = await jwt_service.issue_token_pair("user-1", "acme-workspace", "a@b.com")
 

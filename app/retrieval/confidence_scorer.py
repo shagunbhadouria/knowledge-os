@@ -121,6 +121,37 @@ def confidence_level(score: float) -> str:
     return "low"
 
 
+def build_breakdown(
+    *,
+    source_count: int,
+    contradiction_count: int = 0,
+    verified: bool = False,
+    recency_days: int | None = None,
+) -> dict[str, float | int]:
+    """Blueprint 8.5 ConfidenceScorer breakdown, as its own dict.
+
+    Keys are exactly the four Blueprint 2.4/8.5 names:
+    source_count, recency_score, contradiction_penalty,
+    verification_bonus. Backs GET /graph/node/{id}'s
+    confidence_breakdown field, which used to be an empty dict.
+    """
+
+    return {
+        "source_count": source_count,
+        "recency_score": round(_recency_factor(recency_days), 3),
+        "contradiction_penalty": round(
+            min(
+                CONFIDENCE_CONTRADICTION_PENALTY_MAX,
+                contradiction_count * CONFIDENCE_CONTRADICTION_PENALTY_PER,
+            ),
+            3,
+        ),
+        "verification_bonus": round(CONFIDENCE_VERIFIED_MULTIPLIER - 1.0, 3)
+        if verified
+        else 0.0,
+    }
+
+
 def score_from_retrieval(
     fused_results: list[dict[str, Any]],
     contradiction_count: int = 0,

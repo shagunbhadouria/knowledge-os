@@ -22,6 +22,7 @@ from app.auth.jwt_service import AccessTokenClaims
 from app.database.mongo_repository import list_generated_documents
 from app.database.mongodb import get_generated_documents_collection
 from app.shared.constants import KTD_APPROVALS_REQUIRED
+from app.shared.errors import NotFoundError, OmniRAGError, ValidationError
 from app.shared.limiter import limiter
 from app.shared.logger import get_logger
 from app.shared.schemas import (
@@ -114,26 +115,22 @@ async def approve_document(
 
     collection = get_generated_documents_collection()
 
-    # Parse the document ID
+    # Parse the document ID. InvalidId/TypeError only - no bare except,
+    # and an OmniRAGError so the standard envelope is returned (Rule
+    # R-28): this used to raise a raw HTTPException, which bypassed it.
     try:
         from bson import ObjectId
+        from bson.errors import InvalidId
 
         obj_id = ObjectId(document_id)
-    except Exception:
-        from fastapi import HTTPException
-
-        raise HTTPException(
-            status_code=400, detail="Invalid document ID format"
-        ) from None
+    except (InvalidId, TypeError) as exc:
+        raise ValidationError("Invalid document ID format") from exc
 
     # Find the document
     doc = await collection.find_one({"_id": obj_id})
 
     if doc is None:
-        from fastapi import HTTPException
-
-        raise HTTPException(status_code=404, detail="Document not found")
-
+        raise NotFoundError("Document not found")
     user_id = claims.user_id
 
     # Check if this user has already approved this document
@@ -183,11 +180,7 @@ async def approve_document(
     updated_doc = await collection.find_one({"_id": obj_id})
 
     if updated_doc is None:
-        from fastapi import HTTPException
-
-        raise HTTPException(
-            status_code=500, detail="Document disappeared during approval"
-        )
+        raise OmniRAGError("Document disappeared during approval")
 
     data = DocumentApprovalResponse(
         document=_document_out(updated_doc),
