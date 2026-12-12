@@ -16,7 +16,13 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.database.seeds import run as seed_run
-from app.database.seeds.data import CONCEPTS, DECISIONS, ENTITIES, SOURCES
+from app.database.seeds.data import (
+    CONCEPTS,
+    DECISIONS,
+    ENTITIES,
+    QUESTIONS,
+    SOURCES,
+)
 
 
 class TestSeedData:
@@ -112,6 +118,31 @@ class TestSeedData:
         for source in SOURCES:
             assert source["source_type"] in {"github", "slack", "file"}
 
+    def test_every_question_has_the_blueprint_2_3_property_set(self) -> None:
+        required = {
+            "uid",
+            "text",
+            "asked_by",
+            "asked_at",
+            "answered",
+            "answer_source_id",
+            "ask_count",
+        }
+        for question in QUESTIONS:
+            assert set(question) == required
+
+    def test_seeded_questions_are_unanswered_above_the_gap_threshold(self) -> None:
+        from app.shared.constants import GAP_ASK_COUNT_THRESHOLD
+
+        assert len(QUESTIONS) == 2
+        for question in QUESTIONS:
+            assert question["answered"] is False
+            assert question["ask_count"] > GAP_ASK_COUNT_THRESHOLD
+
+    def test_question_uids_are_unique(self) -> None:
+        uids = [q["uid"] for q in QUESTIONS]
+        assert len(uids) == len(set(uids))
+
     def test_external_ids_are_unique(self) -> None:
         # The Source.external_id uniqueness constraint (app/database/
         # schema.py) would reject the seed script itself if two seed
@@ -157,6 +188,7 @@ class TestRunSeed:
             + len(ENTITIES)
             + len(DECISIONS)
             + len(SOURCES)
+            + len(QUESTIONS)
             + len(seed_run._CAUSAL_LINKS)
             + len(seed_run._SUPERSEDES_LINKS)
             + len(seed_run._EXPERTISE_IN_EDGES)

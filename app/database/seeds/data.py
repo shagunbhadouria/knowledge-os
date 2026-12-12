@@ -161,7 +161,6 @@ DECISIONS: list[dict[str, Any]] = [
 
 # 10 Sources across github/slack/file per Blueprint 6.2
 # 2 Contradictions tracked via contradiction_count on concepts
-# 2 unanswered Questions (ask_count 4 each)
 SOURCES: list[dict[str, Any]] = [
     {
         "source_type": "github",
@@ -252,5 +251,30 @@ SOURCES: list[dict[str, Any]] = [
         "content_preview": "Sprint planning: decide on Go vs Node.js for new service",
         "ingested_at": _T4.isoformat(),
         "privacy_level": "internal_knowledge",
+    },
+]
+
+# 2 unanswered Questions per Blueprint 6.2 (ask_count 4 each). These are
+# what GET /gaps surfaces: ask_count 4 is above GAP_ASK_COUNT_THRESHOLD (3).
+# uid is the natural key (schema.py: Question.uid IS UNIQUE); asked_by uses
+# the Blueprint 2.3 shape "entity id" and points at a seeded Entity.
+QUESTIONS: list[dict[str, Any]] = [
+    {
+        "uid": "seed-question-1",
+        "text": "How do we rotate the JWT signing keys without downtime?",
+        "asked_by": "Divya Rao",
+        "asked_at": _T3.isoformat(),
+        "answered": False,
+        "answer_source_id": None,
+        "ask_count": 4,
+    },
+    {
+        "uid": "seed-question-2",
+        "text": "Which team owns the deployment pipeline rollback runbook?",
+        "asked_by": "Sam Wilson",
+        "asked_at": _T4.isoformat(),
+        "answered": False,
+        "answer_source_id": None,
+        "ask_count": 4,
     },
 ]

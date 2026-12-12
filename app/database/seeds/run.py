@@ -27,6 +27,7 @@ from app.database.seeds.data import (
     CONCEPTS,
     DECISIONS,
     ENTITIES,
+    QUESTIONS,
     SOURCES,
 )
 from app.shared.logger import get_logger
@@ -80,6 +81,17 @@ MATCH (e:Entity {canonical_name: $author_id})
 MERGE (e)-[r:AUTHORED]->(s)
 SET r.authored_at = datetime($ingested_at),
     r.source_type = $source_type"""
+
+# uid is the unique key (schema.py: FOR (q:Question) REQUIRE q.uid IS UNIQUE),
+# so re-running `make seed` updates the same two questions in place. These
+# are the nodes GET /gaps lists once ask_count is above the threshold.
+_MERGE_QUESTION = """MERGE (q:Question {uid: $uid})
+SET q.text = $text,
+    q.asked_by = $asked_by,
+    q.asked_at = datetime($asked_at),
+    q.answered = $answered,
+    q.answer_source_id = $answer_source_id,
+    q.ask_count = $ask_count"""
 
 # Causal links between the seed Decision and the Concepts it affects -
 # this is what lets Phase 7's graph expansion and Phase 8's
@@ -162,6 +174,10 @@ async def run_seed(driver: AsyncDriver | None = None) -> None:
             await session.run(_MERGE_SOURCE, **source)
         logger.info("seed.sources_written", count=len(SOURCES))
 
+        for question in QUESTIONS:
+            await session.run(_MERGE_QUESTION, **question)
+        logger.info("seed.questions_written", count=len(QUESTIONS))
+
         # Write embeddings for concepts (DEBT-008)
         from app.database.mongo_repository import (
             find_embedding_by_neo4j_node_id,
@@ -223,4 +239,5 @@ async def run_seed(driver: AsyncDriver | None = None) -> None:
         entities=len(ENTITIES),
         decisions=len(DECISIONS),
         sources=len(SOURCES),
+        questions=len(QUESTIONS),
     )
