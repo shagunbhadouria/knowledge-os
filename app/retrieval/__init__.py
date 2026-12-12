@@ -18,8 +18,8 @@ from typing import Any
 
 from app.retrieval.bm25 import bm25_search
 from app.retrieval.classifier import QueryType, classify_query_type, is_simple_query
-from app.retrieval.graph_expansion import expand_graph
-from app.retrieval.results import item_id, item_text, make_item
+from app.retrieval.graph_expansion import expand_from_items
+from app.retrieval.results import item_id
 from app.retrieval.rrf import fuse_rrf
 from app.retrieval.temporal_filter import filter_temporal, temporal_score_adjustment
 from app.retrieval.vector import vector_search, vector_search_with_fallback
@@ -53,36 +53,23 @@ def query_type_name(qtype: Any) -> str:
 
 
 async def _expanded_neighbours(fused: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """1-2 hop Concept neighbours of the top fused results, as new items."""
+    """1-2 hop neighbours of the top fused results, as new items.
 
-    seeds = [
-        item_text(item)
-        for item in fused[:5]
-        if item.get("node_type") == "Concept" and item_text(item)
-    ]
-    if not seeds:
+    Seeds may be any retrieval type, and a neighbour may be a Decision or a
+    Source, not only a Concept: "why did we..." needs the Decision that
+    caused the Concept, which Concept-only expansion never returned.
+    """
+
+    if not fused:
         return []
 
     seen = {item_id(item) for item in fused}
     expanded: list[dict[str, Any]] = []
-    for neighbour in await expand_graph(seeds, hops=2, max_results=10):
-        name = neighbour.get("name")
-        if not isinstance(name, str) or not name:
+    for item in await expand_from_items(fused[:5], hops=2, max_results=10):
+        if item["id"] in seen:
             continue
-        node_id = f"concept:{name}"
-        if node_id in seen:
-            continue
-        seen.add(node_id)
-        expanded.append(
-            make_item(
-                node_id=node_id,
-                node_type="Concept",
-                text=name,
-                score=0.0,
-                origin="graph",
-                properties=neighbour,
-            )
-        )
+        seen.add(item["id"])
+        expanded.append(item)
     return expanded
 
 

@@ -31,6 +31,7 @@ from app.database.seeds.data import (
     SOURCES,
 )
 from app.shared.logger import get_logger
+from app.shared.node_ids import decision_uid_for_statement
 
 logger = get_logger(__name__)
 
@@ -53,7 +54,8 @@ SET e.known_aliases = $known_aliases,
     e.valid_from = datetime($valid_from)"""
 
 _MERGE_DECISION = """MERGE (d:Decision {statement: $statement})
-SET d.decided_at = datetime($decided_at),
+SET d.uid = $uid,
+    d.decided_at = datetime($decided_at),
     d.decided_by = $decided_by,
     d.source_url = $source_url,
     d.status = $status,
@@ -167,7 +169,14 @@ async def run_seed(driver: AsyncDriver | None = None) -> None:
         # Entities must exist before Decisions/Sources, since both
         # MERGE a relationship back to an Entity by canonical_name.
         for decision in DECISIONS:
-            await session.run(_MERGE_DECISION, **decision)
+            # A seeded Decision has no source event, so its uid comes from
+            # the statement. Without it the retrieval id was the statement
+            # text and no lookup could find the node by uid (Phase 7 fix).
+            await session.run(
+                _MERGE_DECISION,
+                **decision,
+                uid=decision_uid_for_statement(decision["statement"]),
+            )
         logger.info("seed.decisions_written", count=len(DECISIONS))
 
         for source in SOURCES:

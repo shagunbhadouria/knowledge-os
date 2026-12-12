@@ -87,7 +87,7 @@ async def test_bm25_search_aliases_returns_concepts_only():
 
 @pytest.mark.integration
 async def test_expand_graph_real():
-    """1-2 hop graph expansion from seed concepts."""
+    """1-2 hop expansion reaches the Concepts and the Decision around MongoDB."""
     from app.database.schema import apply_schema
     from app.database.seeds.run import run_seed
 
@@ -96,9 +96,14 @@ async def test_expand_graph_real():
 
     results = await expand_graph(["MongoDB"], hops=2, max_results=50)
 
-    # Every returned node is a real Concept from the graph, never a stub.
-    assert all(isinstance(item.get("name"), str) and item["name"] for item in results)
-    assert all(item["name"] != "MongoDB" for item in results)
+    names = {item["name"] for item in results if isinstance(item.get("name"), str)}
+    statements = [
+        item["statement"] for item in results if isinstance(item.get("statement"), str)
+    ]
+    assert names, results
+    assert "MongoDB" not in names
+    # The seed links the Decision that caused MongoDB to the Concept.
+    assert any("MongoDB" in statement for statement in statements), results
 
 
 # ---------------------------------------------------------------------------

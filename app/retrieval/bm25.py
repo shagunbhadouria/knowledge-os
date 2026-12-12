@@ -23,6 +23,7 @@ from neo4j import AsyncDriver
 from app.database.neo4j import get_driver
 from app.retrieval.results import make_item
 from app.shared.constants import RETRIEVAL_TOP_K_PER_SOURCE
+from app.shared.node_ids import decision_uid_for_statement
 
 
 @dataclass(frozen=True)
@@ -36,13 +37,12 @@ class _Target:
     id_prefix: str
 
 
-# Seeded Decisions carry no uid (only written Decisions do), so the statement
-# is the fallback natural key. It is unique in the schema's seed data.
+# Seeded Decisions now carry a uid too. A Decision written before that fix
+# still has none, so its id is derived from the statement instead of being
+# the statement text (never a text id).
 _TARGETS: tuple[_Target, ...] = (
     _Target("conceptSearch", "Concept", "name", ("name",), "concept"),
-    _Target(
-        "decisionSearch", "Decision", "statement", ("uid", "statement"), "decision"
-    ),
+    _Target("decisionSearch", "Decision", "statement", ("uid",), "decision"),
     _Target("sourceSearch", "Source", "content_preview", ("external_id",), "source"),
 )
 
@@ -92,6 +92,8 @@ async def bm25_search(
                 )
                 if not isinstance(text, str) or not text.strip():
                     continue
+                if not identifier and target.node_type == "Decision":
+                    identifier = decision_uid_for_statement(text)
                 if not identifier:
                     continue
                 items.append(
