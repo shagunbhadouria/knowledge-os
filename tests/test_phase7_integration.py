@@ -284,6 +284,9 @@ async def test_temporal_filter_drops_superseded_nodes_only_for_factual():
     with (
         patch("app.retrieval.bm25_search", new=searches),
         patch("app.retrieval.vector_search", new=AsyncMock(return_value=[])),
+        # A CAUSAL query expands from the graph. Expansion starts from a
+        # Decision now, so it would reach Neo4j; this unit test has no DB.
+        patch("app.retrieval.expand_from_items", new=AsyncMock(return_value=[])),
     ):
         factual = await retrieve_and_fuse("What is PostgreSQL?")
         causal = await retrieve_and_fuse("Why did we move to PostgreSQL?")
