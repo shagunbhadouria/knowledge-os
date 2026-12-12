@@ -67,7 +67,8 @@ class TestApplySchema:
 
         session = await driver.session.return_value.__aenter__()
         issued = [call.args[0] for call in session.run.await_args_list]
-        assert schema._FULLTEXT_INDEX in issued
+        for statement in schema._FULLTEXT_INDEXES:
+            assert statement in issued
 
     async def test_every_statement_uses_if_not_exists_for_idempotency(
         self,
@@ -78,7 +79,7 @@ class TestApplySchema:
         all_statements = [
             *schema._CONSTRAINTS,
             *schema._INDEXES,
-            schema._FULLTEXT_INDEX,
+            *schema._FULLTEXT_INDEXES,
         ]
 
         for statement in all_statements:

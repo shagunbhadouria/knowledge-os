@@ -1,14 +1,14 @@
 """Hybrid retrieval pipeline for Phase 7.
 
 Modules:
-  - bm25: Neo4j FULLTEXT BM25 search
-  - vector: In-process vector search with cosine fallback (DEBT-008)
+  - results: the one result shape every search returns
+  - bm25: Neo4j FULLTEXT search over Concept, Decision and Source text
+  - vector: in-process cosine search over the stored embeddings (DEBT-008)
   - rrf: Reciprocal Rank Fusion
-  - graph_expansion: Neo4j 1-2 hop graph expansion
-  - temporal_filter: Temporal validity filtering
-  - classifier: Rule-based query-type classifier
+  - graph_expansion: Neo4j 1-2 hop expansion
+  - temporal_filter: temporal validity filtering
 
-Exports the retrieval pipeline entry point: retrieve_and_fuse().
+Exports the pipeline entry point: retrieve_and_fuse().
 """
 
 from __future__ import annotations
@@ -16,15 +16,19 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from app.retrieval.bm25 import bm25_search, bm25_search_aliases
+from app.retrieval.bm25 import bm25_search
 from app.retrieval.classifier import QueryType, classify_query_type, is_simple_query
+from app.retrieval.graph_expansion import expand_graph
+from app.retrieval.results import item_id, item_text, make_item
 from app.retrieval.rrf import fuse_rrf
 from app.retrieval.temporal_filter import filter_temporal, temporal_score_adjustment
 from app.retrieval.vector import vector_search, vector_search_with_fallback
+from app.shared.logger import get_logger
+
+logger = get_logger(__name__)
 
 __all__ = [
     "bm25_search",
-    "bm25_search_aliases",
     "classify_query_type",
     "is_simple_query",
     "QueryType",
@@ -35,6 +39,51 @@ __all__ = [
     "vector_search_with_fallback",
     "retrieve_and_fuse",
 ]
+
+#: Query types whose answer needs history, so superseded nodes must stay.
+_HISTORICAL_TYPES = frozenset({"TEMPORAL", "CAUSAL"})
+#: Query types that benefit from 1-2 hop neighbours of the top results.
+_EXPANDED_TYPES = frozenset({"CAUSAL", "COMPLEX"})
+
+
+def query_type_name(qtype: Any) -> str:
+    """The classifier's label as an upper-case string (it returns an enum)."""
+
+    return str(getattr(qtype, "value", qtype)).upper()
+
+
+async def _expanded_neighbours(fused: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """1-2 hop Concept neighbours of the top fused results, as new items."""
+
+    seeds = [
+        item_text(item)
+        for item in fused[:5]
+        if item.get("node_type") == "Concept" and item_text(item)
+    ]
+    if not seeds:
+        return []
+
+    seen = {item_id(item) for item in fused}
+    expanded: list[dict[str, Any]] = []
+    for neighbour in await expand_graph(seeds, hops=2, max_results=10):
+        name = neighbour.get("name")
+        if not isinstance(name, str) or not name:
+            continue
+        node_id = f"concept:{name}"
+        if node_id in seen:
+            continue
+        seen.add(node_id)
+        expanded.append(
+            make_item(
+                node_id=node_id,
+                node_type="Concept",
+                text=name,
+                score=0.0,
+                origin="graph",
+                properties=neighbour,
+            )
+        )
+    return expanded
 
 
 async def retrieve_and_fuse(
@@ -47,36 +96,28 @@ async def retrieve_and_fuse(
     now: datetime | None = None,
     filters: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
-    """End-to-end Phase 7 retrieval: classify, search, fuse, filter.
+    """Classify, search, fuse, expand and filter one question.
 
-    1. Classify the query type.
-    2. Run BM25 and vector search in parallel.
-    3. Fuse ranks via RRF.
-    4. Apply temporal filtering if the query type supports it, and the
-       caller's POST /query filters (Blueprint 2.4) in every case.
-    5. Return the fused, filtered result set plus the detected query type.
+    Temporal filtering applies to FACTUAL queries, which ask for the current
+    state (Blueprint 8.2). TEMPORAL and CAUSAL queries ask about the past, so
+    superseded nodes must stay in their result set.
 
     Args:
         filters: Optional {date_from?, date_to?, source_type?} from the
-            request body. Before this, POST /query accepted filters and
-            silently ignored them.
+            request body. Applied on every query type.
 
-    Returns dict with keys:
-        query_type: QueryType label
-        fused_results: list of result dicts sorted by fused_score (desc)
-        temporal_score_adjustment_applied: bool
-        simple_query: bool (True if query type allows bypass)
-        filters_applied: bool (True if any filter value reached the filter)
+    Returns dict with keys: query_type, fused_results, simple_query,
+    temporal_score_adjustment_applied, filters_applied.
     """
+
     qtype = classify_query_type(question)
     simple = is_simple_query(question)
 
-    # Run BM25 and vector search in parallel
-    bm25_task = bm25_search(question, top_k=bm25_top_k)
-    vector_task = vector_search(question, top_k=vector_top_k)
-    bm25_results, vector_results = await bm25_task, await vector_task
+    bm25_results, vector_results = (
+        await bm25_search(question, top_k=bm25_top_k),
+        await vector_search(question, top_k=vector_top_k),
+    )
 
-    # Fuse via RRF
     fused = fuse_rrf(bm25_results, vector_results, k=k_rrf)
 
     date_from = (filters or {}).get("date_from")
@@ -86,22 +127,14 @@ async def retrieve_and_fuse(
         value is not None for value in (date_from, date_to, source_type)
     )
 
-    # Apply temporal filtering for types that support it
+    type_name = query_type_name(qtype)
     temporal_applied = False
-    # qtype from classify_query_type is uppercase; ensure lowercase comparison
-    if apply_temporal and qtype.lower() in ("causal", "temporal", "semantic"):
-        fused = filter_temporal(
-            fused,
-            now=now,
-            date_from=date_from,
-            date_to=date_to,
-            source_type=source_type,
-        )
+    if apply_temporal and type_name not in _HISTORICAL_TYPES:
+        fused = filter_temporal(fused, now=now)
         fused = temporal_score_adjustment(fused, now=now)
         temporal_applied = True
-    elif filters_applied:
-        # Blueprint 2.4: POST /query filters must apply on every query type,
-        # including FACTUAL queries, which the temporal branch above skips.
+
+    if filters_applied:
         fused = filter_temporal(
             fused,
             now=now,
@@ -110,10 +143,13 @@ async def retrieve_and_fuse(
             source_type=source_type,
         )
 
+    if type_name in _EXPANDED_TYPES and fused:
+        fused = [*fused, *await _expanded_neighbours(fused)]
+
     return {
-        "query_type": qtype,
+        "query_type": type_name,
         "fused_results": fused,
-        "temporal_score_adjustment_applied": temporal_applied,
         "simple_query": simple,
+        "temporal_score_adjustment_applied": temporal_applied,
         "filters_applied": filters_applied,
     }

@@ -191,43 +191,49 @@ async def chat_completion_stream(
     http = client or get_client()
     started = logger.bind(llm_model=model)
     started_at = time.perf_counter()
+    # http.stream, not http.post: post() buffers the whole response before
+    # returning, so "streaming" delivered every token at once at the end.
     try:
-        response = await http.post(
+        async with http.stream(
+            "POST",
             url,
             json=payload,
             headers={
                 "Authorization": f"Bearer {settings.nvidia_api_key}",
                 "Content-Type": "application/json",
             },
-        )
-        response.raise_for_status()
+        ) as response:
+            response.raise_for_status()
+            async for line in response.aiter_lines():
+                chunk = _stream_chunk(line, started, started_at)
+                if chunk:
+                    yield chunk
     except httpx2.HTTPError as exc:
         started.warning("llm.call_failed", error=type(exc).__name__)
         error_msg = f"provider call failed: {type(exc).__name__}"
-        yield json.dumps({"event": "error", "text": error_msg})
         raise LLMUnavailableError(error_msg) from exc
 
-    # Read chunks as they arrive
-    async for line in response.aiter_lines():
-        line = line.strip()
-        if not line:
-            continue
-        if line.startswith("data:"):
-            line = line[5:].strip()
-        if line == "[DONE]":
-            continue
-        try:
-            data = json.loads(line)
-            if "choices" in data and len(data["choices"]) > 0:
-                delta = data["choices"][0].get("delta", {})
-                chunk = delta.get("content", "")
-                if chunk:
-                    latency_ms = (time.perf_counter() - started_at) * 1000.0
-                    started.info(
-                        "llm.stream",
-                        latency_ms=round(latency_ms, 1),
-                        chunk_len=len(chunk),
-                    )
-                    yield chunk
-        except json.JSONDecodeError:
-            continue
+
+def _stream_chunk(line: str, log: Any, started_at: float) -> str:
+    """The text of one SSE line from the provider ("" for non-tokens)."""
+
+    line = line.strip()
+    if not line:
+        return ""
+    if line.startswith("data:"):
+        line = line[5:].strip()
+    if line == "[DONE]":
+        return ""
+    try:
+        data = json.loads(line)
+    except json.JSONDecodeError:
+        return ""
+    choices = data.get("choices") or []
+    if not choices:
+        return ""
+    chunk = (choices[0].get("delta") or {}).get("content") or ""
+    if not chunk:
+        return ""
+    latency_ms = (time.perf_counter() - started_at) * 1000.0
+    log.info("llm.stream", latency_ms=round(latency_ms, 1), chunk_len=len(chunk))
+    return chunk

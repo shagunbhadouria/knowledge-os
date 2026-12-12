@@ -75,76 +75,22 @@ async def query(
     filters = body.filters.model_dump(exclude_none=True) if body.filters else None
     result = await process_query(body.question, filters=filters)
 
-    # Handle both hybrid retrieval result and agent pipeline result
-    citations: list[Citation] = []
-
-    if result.get("formatted_output") is not None:
-        # Agent pipeline result (Phase 8). process_query_agent_pipeline
-        # always builds this from retrieved nodes, so agents_used here is
-        # the coordinator plus the specialists that ran - never
-        # "retrieval-phase7", which belongs to the hybrid path below.
-        formatted = result["formatted_output"]
-        answer = str(formatted.get("answer", ""))
-        citations = [
-            Citation(
-                source_id=str(c.get("source_id", "")),
-                url=c.get("url"),
-                excerpt=c.get("excerpt"),
-            )
-            for c in formatted.get("citations", [])
-        ]
-        confidence = float(formatted.get("confidence", 0.0))
-        query_type = str(formatted.get("query_type", "FACTUAL"))
-        agents_used = list(formatted.get("agents_used", []))
-    else:
-        # Hybrid retrieval result (Phase 7)
-        fused = result.get("fused_results", [])
-        query_type = result.get("query_type", "FACTUAL")
-
-        # Build citations from top results
-        citations = []
-        answer_parts: list[str] = []
-        for i, item in enumerate(fused[:3]):
-            props = item.get("properties") or {}
-            name = props.get("name", item.get("name", ""))
-            excerpt = (
-                props.get("statement") or (props.get("aliases") or [""])[0] or ""
-            )[:200]
-            citations.append(
-                Citation(
-                    source_id=str(item.get("id", f"result-{i}")),
-                    url=None,
-                    excerpt=excerpt,
-                )
-            )
-            if name:
-                answer_parts.append("- " + name + ": " + excerpt)
-
-        if answer_parts:
-            answer = "Based on the knowledge graph:\n" + "\n".join(answer_parts)
-        else:
-            answer = "No specific concepts found."
-
-        # Phase 7b: hallucination guard — cross-reference claims against
-        # the retrieved source nodes before returning.
-        from app.retrieval.hallucination_guard import guard_answer
-
-        guard_result = guard_answer(answer, fused)
-        answer = guard_result["filtered_answer"]
-
-        # Phase 7b: graph-derived confidence scoring.
-        from app.retrieval.confidence_scorer import score_from_retrieval
-
-        confidence = score_from_retrieval(fused)
-        # Hybrid path only: the agent path never reaches this branch.
-        agents_used = ["retrieval-phase7"]
-
+    # Both retrieval paths return the same payload (app/query/answer.py), so
+    # the JSON endpoint no longer builds its own answer or citations.
+    citations = [
+        Citation(
+            source_id=str(citation.get("source_id", "")),
+            url=citation.get("url"),
+            excerpt=citation.get("excerpt"),
+        )
+        for citation in result.get("citations", [])
+    ]
     response_model = QueryResponse(
-        answer=answer,
+        answer=str(result.get("answer", "")),
         citations=citations,
-        confidence=confidence,
-        query_type=query_type,
-        agents_used=agents_used,
+        confidence=float(result.get("confidence", 0.0)),
+        query_type=str(result.get("query_type", "FACTUAL")),
+        agents_used=list(result.get("agents_used", [])),
     )
 
     is_state = getattr(request, "state", None)

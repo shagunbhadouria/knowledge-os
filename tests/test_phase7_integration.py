@@ -10,7 +10,9 @@ Run with: pytest -m integration tests/test_phase7_integration.py
 
 from __future__ import annotations
 
-from unittest.mock import patch
+import json
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from app.config import get_settings
@@ -28,17 +30,54 @@ from app.shared.llm_client import LLMUnavailableError, chat_completion_stream
 
 
 @pytest.mark.integration
-async def test_bm25_search_real():
-    """BM25 search via Neo4j fulltext index against real data."""
-    results = await bm25_search("dynamic programming", top_k=5)
-    assert isinstance(results, list)
+async def test_bm25_search_finds_the_seeded_concept():
+    """A seeded Concept name comes back with its id and text."""
+
+    from app.database.schema import apply_schema
+    from app.database.seeds.run import run_seed
+
+    await apply_schema()
+    await run_seed()
+
+    results = await bm25_search("MongoDB", top_k=5)
+
+    ids = {item["id"] for item in results}
+    assert "concept:MongoDB" in ids, results
+    assert all(item["text"] for item in results)
 
 
 @pytest.mark.integration
-async def test_bm25_search_aliases_real():
-    """BM25 search on aliases index."""
-    results = await bm25_search_aliases("graph", top_k=5)
-    assert isinstance(results, list)
+async def test_bm25_search_finds_a_decision_statement():
+    """A Decision statement is searchable, not only Concept names."""
+
+    from app.database.schema import apply_schema
+    from app.database.seeds.run import run_seed
+
+    await apply_schema()
+    await run_seed()
+
+    results = await bm25_search("events service", top_k=10)
+
+    decision_hits = [item for item in results if item["node_type"] == "Decision"]
+    assert decision_hits, results
+    assert decision_hits[0]["id"].startswith("decision:")
+    assert "MongoDB" in decision_hits[0]["text"]
+
+
+@pytest.mark.integration
+async def test_bm25_search_aliases_returns_concepts_only():
+    """The alias helper filters to Concept results."""
+
+    from app.database.schema import apply_schema
+    from app.database.seeds.run import run_seed
+
+    await apply_schema()
+    await run_seed()
+
+    results = await bm25_search_aliases("MongoDB", top_k=5)
+
+    assert results, "the seeded concept must be found by its name"
+    assert all(item["node_type"] == "Concept" for item in results)
 
 
 # ---------------------------------------------------------------------------
@@ -49,8 +88,17 @@ async def test_bm25_search_aliases_real():
 @pytest.mark.integration
 async def test_expand_graph_real():
     """1-2 hop graph expansion from seed concepts."""
-    results = await expand_graph(["concept_name"], hops=2, max_results=50)
-    assert isinstance(results, list)
+    from app.database.schema import apply_schema
+    from app.database.seeds.run import run_seed
+
+    await apply_schema()
+    await run_seed()
+
+    results = await expand_graph(["MongoDB"], hops=2, max_results=50)
+
+    # Every returned node is a real Concept from the graph, never a stub.
+    assert all(isinstance(item.get("name"), str) and item["name"] for item in results)
+    assert all(item["name"] != "MongoDB" for item in results)
 
 
 # ---------------------------------------------------------------------------
@@ -162,7 +210,9 @@ def test_hallucination_guard_supported_claim():
     """Supported claim that appears in source nodes should be kept."""
 
     claims = ["Ontario is a province of Canada"]
-    source_nodes = [{"properties": {"name": "Ontario", "population": 14000000}}]
+    source_nodes = [
+        {"properties": {"name": "Ontario", "country": "Canada", "population": 14}}
+    ]
     result = check_claims(claims, source_nodes)
     # "Ontario" appears in source properties
     assert "Ontario is a province of Canada" in result["supported"]
@@ -173,24 +223,128 @@ def test_hallucination_guard_supported_claim():
 # ---------------------------------------------------------------------------
 
 
+def _item(node_id: str, node_type: str, text: str, **props: object) -> dict:
+    from app.retrieval.results import make_item
+
+    return make_item(
+        node_id=node_id,
+        node_type=node_type,
+        text=text,
+        score=1.0,
+        origin="bm25",
+        properties=dict(props),
+    )
+
+
 @pytest.mark.asyncio
-async def test_retrieve_and_fuse_unit():
-    """retrieve_and_fuse end-to-end — unit test, no DB required."""
-    from datetime import UTC, datetime
+async def test_retrieve_and_fuse_returns_the_injected_results():
+    """RRF over known search output: exact ids, in the expected order."""
 
     from app.retrieval import retrieve_and_fuse
 
-    result = await retrieve_and_fuse(
-        "What is dynamic programming?",
-        bm25_top_k=5,
-        vector_top_k=5,
-        k_rrf=60,
-        apply_temporal=False,
-        now=datetime.now(UTC),
-    )
+    bm25 = [_item("concept:MongoDB", "Concept", "MongoDB")]
+    vector = [_item("decision:d1", "Decision", "Move to MongoDB")]
+
+    with (
+        patch("app.retrieval.bm25_search", new=AsyncMock(return_value=bm25)),
+        patch("app.retrieval.vector_search", new=AsyncMock(return_value=vector)),
+    ):
+        result = await retrieve_and_fuse("What is MongoDB?", now=datetime.now(UTC))
+
+    assert [item["id"] for item in result["fused_results"]] == [
+        "concept:MongoDB",
+        "decision:d1",
+    ]
     assert result["query_type"] == "FACTUAL"
-    assert isinstance(result["fused_results"], list)
-    assert isinstance(result["simple_query"], bool)
+    assert all("fused_score" in item for item in result["fused_results"])
+
+
+@pytest.mark.asyncio
+async def test_temporal_filter_drops_superseded_nodes_only_for_factual():
+    """Blueprint 8.2: outdated nodes go for current-state queries, not history."""
+
+    from app.retrieval import retrieve_and_fuse
+
+    node = _item(
+        "decision:old",
+        "Decision",
+        "Move to PostgreSQL",
+        valid_until="2020-01-01T00:00:00+00:00",
+        valid_from="2019-01-01T00:00:00+00:00",
+    )
+
+    async def searches(question: str, **_: object) -> list[dict]:
+        return [node]
+
+    with (
+        patch("app.retrieval.bm25_search", new=searches),
+        patch("app.retrieval.vector_search", new=AsyncMock(return_value=[])),
+    ):
+        factual = await retrieve_and_fuse("What is PostgreSQL?")
+        causal = await retrieve_and_fuse("Why did we move to PostgreSQL?")
+
+    assert factual["query_type"] == "FACTUAL"
+    assert factual["fused_results"] == []
+    assert causal["query_type"] == "CAUSAL"
+    assert [item["id"] for item in causal["fused_results"]] == ["decision:old"]
+
+
+@pytest.mark.asyncio
+async def test_stream_reuses_the_query_answer_and_keeps_whitespace():
+    """One answer pipeline: the stream serves the answer /query built."""
+
+    from app.query import streaming
+
+    answer = "Line one  with   spaces\nLine two"
+    payload = {
+        "answer": answer,
+        "citations": [{"source_id": "concept:MongoDB", "excerpt": "MongoDB"}],
+        "confidence": 0.7,
+        "confidence_breakdown": {"source_count": 1},
+        "query_type": "FACTUAL",
+        "agents_used": ["retrieval-hybrid"],
+        "fused_results": [],
+        "guard": {"claims_checked": 2, "claims_rejected": 0},
+    }
+
+    with patch("app.query.service.process_query", new=AsyncMock(return_value=payload)):
+        events = [line async for line in streaming.stream_query("what is MongoDB")]
+
+    parsed = [json.loads(line[len("data: ") :]) for line in events]
+    tokens = "".join(event["text"] for event in parsed if event["event"] == "token")
+    complete = next(event for event in parsed if event["event"] == "complete")
+
+    assert tokens == answer
+    assert complete["answer"] == answer
+    assert complete["confidence_breakdown"] == {"source_count": 1}
+
+
+def test_guard_rejects_a_fabrication_that_shares_ordinary_words():
+    claim = "The team decided that Oracle will replace Neo4j"
+    nodes = [
+        {
+            "properties": {
+                "name": "team wiki",
+                "content_preview": "The team decided to write its docs on the wiki",
+            }
+        }
+    ]
+
+    assert check_claims([claim], nodes)["rejected"] == [claim]
+
+
+def test_guard_splits_sentences_and_keeps_only_supported_ones():
+    from app.retrieval.hallucination_guard import guard_answer
+
+    answer = "MongoDB stores events. Oracle will replace Neo4j."
+    nodes = [
+        {"properties": {"name": "MongoDB", "content_preview": "MongoDB stores events"}}
+    ]
+
+    guarded = guard_answer(answer, nodes)
+
+    assert "MongoDB stores events" in guarded["filtered_answer"]
+    assert "Oracle" not in guarded["filtered_answer"]
 
 
 # ---------------------------------------------------------------------------
@@ -203,7 +357,7 @@ def test_hallucination_guard_mutation():
 
     # With token-in-fact check: claims with matching tokens are supported
     claims = ["The user named Alice logged in"]
-    source_nodes = [{"properties": {"alice": "logged in", "timestamp": 123}}]
+    source_nodes = [{"properties": {"user": "Alice", "action": "logged in"}}]
     result = check_claims(claims, source_nodes)
     # "Alice" appears in source properties
     assert "Alice" in result["supported"][0]

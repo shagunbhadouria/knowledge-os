@@ -16,6 +16,22 @@ from datetime import UTC, datetime
 from typing import Any
 
 
+def _value(item: dict[str, Any], key: str) -> Any:
+    """A field from the result, falling back to its nested properties.
+
+    Retrieval results keep the node's own properties under `properties`
+    (app/retrieval/results.py); reading only the top level meant every
+    temporal filter saw None and no outdated node was ever removed.
+    """
+
+    if key in item:
+        return item[key]
+    props = item.get("properties")
+    if isinstance(props, dict):
+        return props.get(key)
+    return None
+
+
 def filter_temporal(
     results: list[dict[str, Any]],
     *,
@@ -38,11 +54,11 @@ def filter_temporal(
 
     filtered: list[dict[str, Any]] = []
     for item in results:
-        valid_until = item.get("valid_until")
+        valid_until = _value(item, "valid_until")
         if valid_until is not None and _to_datetime(valid_until) < now:
             continue
 
-        valid_from = item.get("valid_from")
+        valid_from = _value(item, "valid_from")
         if date_from is not None and valid_from is not None:
             if _to_datetime(valid_from) < _to_datetime(date_from):
                 continue
@@ -51,16 +67,17 @@ def filter_temporal(
                 continue
 
         if source_type is not None:
-            item_source = item.get("source_type") or item.get("source")
+            item_source = _value(item, "source_type") or _value(item, "source")
             if item_source is not None and item_source != source_type:
                 continue
 
         filtered.append(item)
 
     def _key(x: dict[str, Any]) -> datetime:
-        if x.get("valid_from") is None:
+        value = _value(x, "valid_from")
+        if value is None:
             return datetime.min.replace(tzinfo=UTC)
-        return _to_datetime(x.get("valid_from"))
+        return _to_datetime(value)
 
     filtered.sort(key=_key, reverse=True)
     return filtered
@@ -84,7 +101,7 @@ def temporal_score_adjustment(
         now = datetime.now(UTC)
 
     for item in results:
-        valid_from = item.get("valid_from")
+        valid_from = _value(item, "valid_from")
         if valid_from is not None:
             age_days = max(0, (now - _to_datetime(valid_from)).days)
             factor = 1.0 / (1.0 + age_days / decay_days)
