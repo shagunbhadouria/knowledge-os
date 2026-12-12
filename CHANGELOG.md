@@ -1,4 +1,10 @@
 
+## 2026-12-12 — step0: end-to-end test (webhook -> consumer -> query -> cited answer)
+
+Built: tests/test_step0_end_to_end.py (integration marker). Posts a signed GitHub push, runs the consumer once, asserts the Source node exists in Neo4j, then POSTs /api/v1/query and asserts the answer cites the ingested concept (MongoDB) with at least one citation.
+Decision: strict assertion (concept must appear in the answer or a citation), not `isinstance(..., list)`, per the fix plan's Step 0 and rule 7.
+Checked: ran against real Neo4j, MongoDB and Redis after the Phase 7 fixes — 1 passed. Before Phase 6/7 it failed with `bm25_search_failed` and `TypeError: unhashable type: 'list'` in rrf.py, exactly as the plan said it would.
+
 ## 2026-12-12 — fix(phase7): real index names, one result shape, one answer pipeline
 
 Built: BM25 now queries the indexes the schema actually creates (`conceptSearch`) and two new ones — `decisionSearch` on `Decision.statement` and `sourceSearch` on `Source.content_preview` — so a decision or a message can be found, not only a concept name; every search returns the shared shape in `app/retrieval/results.py` (`id`, `node_type`, `text`, `score`, `origin`, `properties`), which removes the RRF crash on list-valued properties; the broad `except Exception` in BM25 and vector search is gone (a broken database or missing index now raises); vector search embeds with `embed_text()` and ranks the stored 384-d vectors; temporal filtering applies to FACTUAL queries and skips TEMPORAL/CAUSAL (Blueprint 8.2), and reads `valid_until` from the nested properties, where it never looked before; 1-2 hop `expand_graph` runs for CAUSAL/COMPLEX queries; the hallucination guard splits sentences, skips the sentence-initial capital, and requires every named entity of a claim in one cited node; `http.stream` replaces the buffered `post` in `chat_completion_stream`; `/query` and `/query/stream` both go through `process_query` and the new `app/query/answer.py`, so the stream serves the same answer, keeps whitespace, and sends the real confidence breakdown.
