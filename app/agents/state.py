@@ -38,12 +38,21 @@ _QUERY_STATE_KEYS = [
 ]
 
 
-def initial_state(query: str, query_type: str) -> QueryState:
-    """Create the initial state for a new user query."""
+def initial_state(
+    query: str,
+    query_type: str,
+    retrieved_context: list[dict[str, Any]] | None = None,
+) -> QueryState:
+    """Create the initial state for a new user query.
+
+    `retrieved_context` is the caller's fused retrieval result. The agent
+    pipeline does not retrieve on its own in this path, so an empty list
+    here means the pipeline has no evidence to answer from.
+    """
     s: QueryState = {
         "query": query,
         "query_type": query_type,
-        "retrieved_context": [],
+        "retrieved_context": list(retrieved_context or []),
         "specialist_outputs": {},
         "answer": None,
         "citations": [],

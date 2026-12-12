@@ -23,6 +23,8 @@ from app.agents.coordinator import (
     run_agent_pipeline,
 )
 from app.retrieval import retrieve_and_fuse
+from app.retrieval.confidence_scorer import score_from_retrieval
+from app.retrieval.hallucination_guard import guard_answer
 
 # ---------------------------------------------------------------------------
 # Redis query cache (Phase 8 / Blueprint 2.7)
@@ -30,9 +32,21 @@ from app.retrieval import retrieve_and_fuse
 # TTL in constants: QUERY_CACHE_TTL_SECONDS = 300
 # Invalidation via version counter incremented by ingestion consumer
 # ---------------------------------------------------------------------------
-from app.shared.constants import CACHE_VERSION, QUERY_CACHE_TTL_SECONDS
+from app.shared.constants import (
+    AGENT_STATUS_CHANNEL,
+    CACHE_VERSION,
+    CITATION_EXCERPT_MAX_CHARS,
+    QUERY_CACHE_TTL_SECONDS,
+    ZERO_EVIDENCE_MESSAGE,
+)
+from app.shared.logger import get_logger
+
+logger = get_logger(__name__)
 
 _agent_graph: Any = None
+
+#: Agent recorded on every agent-path answer (Blueprint 8.1 coordinator).
+_COORDINATOR_AGENT = "coordinator"
 
 
 def get_agent_graph() -> Any:
@@ -137,7 +151,7 @@ async def set_cached_query(
 # ---------------------------------------------------------------------------
 
 
-def process_query_agent_pipeline(
+async def process_query_agent_pipeline(
     question: str,
     *,
     query_type: str | None = None,
@@ -145,8 +159,10 @@ def process_query_agent_pipeline(
 ) -> dict[str, Any]:
     """Process a query through the LangGraph agent pipeline (Phase 8).
 
-    This routes the query through the full agent pipeline with specialist
-    dispatch, synthesis, and reflection.
+    Retrieval runs here, before the pipeline: the pipeline has no
+    retrieval node of its own, so an empty retrieved_context left every
+    specialist with no evidence and produced an empty answer. The fused
+    nodes now seed the pipeline's initial state.
 
     Args:
         question: The user's question.
@@ -155,68 +171,188 @@ def process_query_agent_pipeline(
             by MAX_REFLECTION_LOOPS, default 3).
 
     Returns:
-        Final state dict with answer, citations, confidence, and agent usage.
+        Final state dict whose formatted_output always carries a non-empty
+        answer, citations, confidence, query_type and agents_used.
     """
 
-    # Run the agent pipeline
+    retrieval = await retrieve_and_fuse(question)
+    fused = list(retrieval.get("fused_results") or [])
+
     state = run_agent_pipeline(
         query=question,
-        query_type=query_type,
+        query_type=query_type or str(retrieval.get("query_type") or "FACTUAL"),
         max_reflection_loops=max_reflection_loops,
+        retrieved_context=fused,
     )
 
-    # Publish agent_status event to Redis channel
-    # In production: publish to AGENT_STATUS_CHANNEL via Redis pub/sub
-    # For Phase 8, we structure the event for later bridging to /query/stream
-    _publish_agent_status(state, question)
+    formatted = _build_formatted_output(state, fused)
+    state["retrieved_context"] = fused
+    state["formatted_output"] = formatted
+    state["answer"] = formatted["answer"]
+    state["citations"] = [c["source_id"] for c in formatted["citations"]]
+    state["confidence"] = formatted["confidence"]
+    state["agents_used"] = formatted["agents_used"]
 
+    await _publish_agent_status(state, question)
     return state
 
 
-def _publish_agent_status(state: dict[str, Any], question: str) -> None:
+def _node_properties(node: dict[str, Any]) -> dict[str, Any]:
+    """Return a retrieved node's property bag (nested or flat)."""
+    props = node.get("properties")
+    return props if isinstance(props, dict) else node
+
+
+def _node_text(node: dict[str, Any]) -> str:
+    """Return the human-readable text of a retrieved node, or ""."""
+    props = _node_properties(node)
+    for key in ("text", "statement", "content_preview", "name", "canonical_name"):
+        value = props.get(key) or node.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    aliases = props.get("aliases") or node.get("aliases")
+    if isinstance(aliases, list) and aliases:
+        first = aliases[0]
+        if isinstance(first, str) and first.strip():
+            return first.strip()
+    return ""
+
+
+def _node_id(node: dict[str, Any]) -> str:
+    """Return the id of a retrieved node, or ""."""
+    props = _node_properties(node)
+    for key in ("id", "uid", "name", "canonical_name", "statement", "text"):
+        value = node.get(key) or props.get(key)
+        if value:
+            return str(value)
+    return ""
+
+
+def _agents_used(state: dict[str, Any]) -> list[str]:
+    """List the coordinator and every specialist that actually ran."""
+    agents = [_COORDINATOR_AGENT]
+    outputs = state.get("specialist_outputs") or {}
+    if isinstance(outputs, dict):
+        for output in outputs.values():
+            if not isinstance(output, dict):
+                continue
+            name = output.get("specialist")
+            if isinstance(name, str) and name and name not in agents:
+                agents.append(name)
+    return agents
+
+
+def _extractive_answer(fused: list[dict[str, Any]]) -> str:
+    """Deterministic non-LLM answer built only from retrieved node text."""
+    lines: list[str] = []
+    for node in fused:
+        text = _node_text(node)
+        if text:
+            lines.append("- " + text)
+    if not lines:
+        return ""
+    return "Based on the knowledge graph:\n" + "\n".join(lines)
+
+
+def _llm_answer(question: str, fused: list[dict[str, Any]]) -> str | None:
+    """Ask the configured LLM for an answer, or None if none is available."""
+    from app.config import get_settings
+
+    if not get_settings().nvidia_api_key:
+        return None
+
+    from app.agents.llm_router import Provider, call_llm
+
+    context = "\n".join(text for node in fused if (text := _node_text(node)))
+    prompt = (
+        "Context:\n" + context + "\n\nQuestion: " + question + "\n"
+        "Answer only from the context above."
+    )
+    result, error = call_llm(prompt, provider=Provider.NVIDIA)
+    if error is not None:
+        logger.warning("agent_path.llm_error", error=error)
+        return None
+    content = result.get("content")
+    return content.strip() if isinstance(content, str) and content.strip() else None
+
+
+def _guarded_answer(answer: str, fused: list[dict[str, Any]]) -> str:
+    """Run the Phase 7b hallucination guard; return the kept text only."""
+    if not answer:
+        return ""
+    guarded = guard_answer(answer, fused)
+    return str(guarded.get("filtered_answer") or "").strip()
+
+
+def _build_formatted_output(
+    state: dict[str, Any], fused: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Build the answer payload from real retrieved nodes (Blueprint 8.5).
+
+    Zero evidence returns the Blueprint 8.5 message, never an empty
+    answer: no retrieval, or every claim stripped by the guard.
+    """
+    answer = ""
+    if fused:
+        llm_text = _llm_answer(str(state.get("query") or ""), fused)
+        answer = _guarded_answer(llm_text or "", fused)
+        if not answer:
+            answer = _guarded_answer(_extractive_answer(fused), fused)
+
+    citations: list[dict[str, Any]] = []
+    confidence = 0.0
+    if answer:
+        for node in fused:
+            text = _node_text(node)
+            if not text:
+                continue
+            url = _node_properties(node).get("url")
+            citations.append(
+                {
+                    "source_id": _node_id(node),
+                    "url": url if isinstance(url, str) else None,
+                    "excerpt": text[:CITATION_EXCERPT_MAX_CHARS],
+                }
+            )
+        confidence = score_from_retrieval(fused)
+
+    return {
+        "answer": answer or ZERO_EVIDENCE_MESSAGE,
+        "citations": citations,
+        "confidence": confidence,
+        "query_type": str(state.get("query_type") or "FACTUAL"),
+        "agents_used": _agents_used(state),
+    }
+
+
+async def _publish_agent_status(state: dict[str, Any], question: str) -> None:
     """Publish an agent_status event to AGENT_STATUS_CHANNEL.
 
-    This event is bridged to the /query/stream SSE endpoint so clients
-    can see agent activity in real time.
-
-    Event structure (Phase 8):
-    - query: the original question
-    - query_type: classified query type
-    - agents_used: list of agents involved
-    - reflection_loops: number of reflection iterations
-    - answer: final answer (may be None if still processing)
-    - confidence: confidence score
-
-    In a full implementation, this would use the Redis client to publish
-    to AGENT_STATUS_CHANNEL. For Phase 8, we structure the payload.
+    The event is bridged to the /query/stream SSE endpoint so clients see
+    agent activity in real time. If Redis is unreachable the query still
+    succeeds: the publish is skipped with a warning log.
 
     Args:
         state: The agent pipeline state dict.
         question: The original user question.
     """
-
-    # Structure the agent_status event
-    agents_used = state.get("agents_used", [])
-    reflection_loops = state.get("reflection_loops", 0)
-    confidence = state.get("confidence", 0.0)
-    answer = state.get("answer")
-
-    _event = {
+    event = {
         "event": "agent_status",
         "query": question,
         "query_type": state.get("query_type", "FACTUAL"),
-        "agents_used": agents_used,
-        "reflection_loops": reflection_loops,
-        "confidence": confidence,
-        "answer": answer,
+        "agents_used": list(state.get("agents_used", [])),
+        "reflection_loops": state.get("reflection_loops", 0),
+        "confidence": state.get("confidence", 0.0),
+        "answer": state.get("answer"),
         "timestamp": datetime.now(UTC).isoformat(),
     }
-    del _event  # placeholder for future Redis publish
 
-    # TODO: In production, publish to Redis AGENT_STATUS_CHANNEL
-    # e.g., redis.publish(AGENT_STATUS_CHANNEL, event)
-    # This is Phase 8 scope - the publisher and subscriber are both
-    # pending implementation per the Blueprint 2.7 / Phase 8 deliverables.
+    try:
+        from app.database.redis import get_client
+
+        await get_client().publish(AGENT_STATUS_CHANNEL, json.dumps(event))
+    except Exception:
+        logger.warning("agent_status.publish_skipped", exc_info=True)
 
 
 # ---------------------------------------------------------------------------
@@ -266,8 +402,9 @@ async def process_query_hybrid(
 # ---------------------------------------------------------------------------
 
 
-# Async because the hybrid path awaits retrieve_and_fuse; the agent path is
-# synchronous but is returned from this coroutine unchanged.
+# Async because both paths await I/O: the hybrid path awaits
+# retrieve_and_fuse directly, the agent path awaits the retrieval step
+# inside process_query_agent_pipeline.
 async def process_query(
     question: str,
     *,
@@ -305,5 +442,5 @@ async def process_query(
         pass
 
     if use_agent_pipeline:
-        return process_query_agent_pipeline(question, query_type=query_type)
+        return await process_query_agent_pipeline(question, query_type=query_type)
     return await process_query_hybrid(question)

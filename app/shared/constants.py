@@ -360,8 +360,9 @@ AGENT_STATUS_CHANNEL = "omnirag:agent_status"
 
 # --- Knowledge gap detection (Phase 9) ---
 # Threshold for Question nodes' ask_count to surface as knowledge gaps.
-# Questions with ask_count >= this value are surfaced via GET /gaps.
-GAP_ASK_COUNT_THRESHOLD = 5
+# Blueprint Phase 9 says ask_count > 3, and the /gaps query compares
+# with a strict >, so the threshold is 3.
+GAP_ASK_COUNT_THRESHOLD = 3
 
 # --- Gap risk levels (Phase 9) ---
 # Ranking contribution_score + gap_risk (low/medium/high) for experts per concept.
@@ -378,6 +379,18 @@ KTD_INACTIVITY_DAYS = 30
 # scan finds nothing new and only costs a Neo4j round trip (R-38: the
 # interval is never inlined at the call site).
 KTD_CHECK_INTERVAL_SECONDS = 3600
+
+# --- Query answers (Blueprint 8.5) ---
+# Zero-evidence text from Blueprint 8.5, returned instead of an empty
+# answer when retrieval finds nothing or the hallucination guard strips
+# every claim.
+ZERO_EVIDENCE_MESSAGE = (
+    "OmniRAG could not find relevant information for this question in the "
+    "current knowledge graph"
+)
+
+# Maximum characters of a retrieved node's text used as a citation excerpt.
+CITATION_EXCERPT_MAX_CHARS = 200
 
 # --- API ---
 API_VERSION = "v1"

@@ -1,4 +1,10 @@
 
+## 2026-12-12 — fix(query): answer agent-path queries from retrieved context
+
+Built: process_query_agent_pipeline is async and awaits retrieve_and_fuse, seeds the pipeline state with the fused nodes, and always returns formatted_output (answer from node text, real citations, score_from_retrieval confidence, specialists that ran) run through guard_answer, or the Blueprint 8.5 zero-evidence text; agent_status now publishes JSON to AGENT_STATUS_CHANNEL; seeds add the 2 unanswered Questions (ask_count 4), GAP_ASK_COUNT_THRESHOLD is 3, and 2 experts now give gap_risk "medium".
+Decision: retrieval stays in the service layer because the pipeline has no retrieval node; an empty or fully stripped answer returns the zero-evidence message, never "".
+NOT RUN: no Docker, no live Neo4j/Redis and no API server, so POST /query and GET /gaps were not exercised against the real graph; the new tests mock retrieval.
+
 ## 2026-12-11 — feat(frontend): runnable Vite + React scaffold with three tabs
 
 /frontend was 4 loose files with no package.json (npm install failed, and two files did not compile). Added pinned Vite + React + TS + Tailwind config, an App shell with a dev-token login box (localStorage `auth_token`), and rewired apiClient + Query/Graph/Dashboard to the Blueprint 2.4 envelope, the required /graph/nodes `type` param, POST /documents/:id/approve, and header-authenticated SSE. Build passes on Node 26.15.0; not run against a live API.
