@@ -23,6 +23,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from app.auth.jwt_service import issue_token_pair
 from app.database import mongodb, neo4j
 from app.entity_resolution import merge_repository, review_queue
 from app.entity_resolution.merge_undo import get_merge, record_merge, undo_merge
@@ -37,6 +38,7 @@ from app.graph.classifier import Classification, MessageType
 from app.graph.writer import decision_statement
 from app.graph.writer import write_event as _write_event
 from app.shared.event_schema import SourceType, UnifiedEvent
+from app.testing_support import api_client
 
 pytestmark = pytest.mark.integration
 
@@ -478,3 +480,73 @@ class TestClaimStorage:
             privacy_level="internal_knowledge",
         )
         assert await repository.get_source_by_external_id("slack:C1:ts1") is not None
+
+
+class TestPhase6ExitCriteria:
+    async def test_forced_failure_then_retry_writes_the_complete_graph(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A failure mid-write must not lose the rest of the event (plan)."""
+
+        from app.graph import writer as writer_module
+
+        real = writer_module.store_embedding
+        calls = {"count": 0}
+
+        async def fail_on_the_second_node(**kwargs: Any) -> bool:
+            calls["count"] += 1
+            if calls["count"] == 2:
+                raise RuntimeError("embedding backend down")
+            return await real(**kwargs)
+
+        monkeypatch.setattr(writer_module, "store_embedding", fail_on_the_second_node)
+        with pytest.raises(RuntimeError):
+            await _write(
+                _event(metadata={"concepts": ["MongoDB"]}),
+                classification=_decision(),
+            )
+
+        # The first attempt wrote the Source and Concept, then failed before
+        # the Decision: the retry must finish the event, not skip it.
+        assert await _count("Decision") == 0
+
+        monkeypatch.setattr(writer_module, "store_embedding", real)
+        result = await _write(
+            _event(metadata={"concepts": ["MongoDB"]}), classification=_decision()
+        )
+
+        assert result.source_created is False
+        assert await _count("Source") == 1
+        assert await _count("Decision") == 1
+        collection = mongodb.get_embeddings_collection()
+        cursor = collection.find({"raw_event_id": "slack:C1:ts1"})
+        node_ids = {doc["neo4j_node_id"] async for doc in cursor}
+        assert node_ids == {
+            "concept:MongoDB",
+            "source:slack:C1:ts1",
+            f"decision:{result.decision_id}",
+        }
+
+    async def test_a_question_from_four_sources_appears_in_gaps(self) -> None:
+        """The plan's exit criterion for /gaps: >3 asks must be visible."""
+
+        text = "How do we rotate the JWT signing keys?"
+        question = Classification(MessageType.QUESTION, 0.8, "rule_based")
+        for index in range(4):
+            await _write(
+                _event(
+                    content=text,
+                    external_id=f"slack:C9:ts{index}",
+                    metadata={"concepts": ["JWT auth"]},
+                ),
+                classification=question,
+            )
+
+        pair = await issue_token_pair("gap-user", "default", "g@t.com")
+        headers = {"Authorization": f"Bearer {pair.access_token}"}
+        async with api_client() as client:
+            response = await client.get("/api/v1/gaps", headers=headers)
+
+        assert response.status_code == 200
+        gaps = response.json()["data"]["unanswered_questions"]
+        assert any(gap["text"] == text and gap["ask_count"] == 4 for gap in gaps), gaps
