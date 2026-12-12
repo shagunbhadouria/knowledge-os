@@ -1,4 +1,10 @@
 
+## 2026-12-12 — fix(phase1): one CI workflow, no junk file
+
+Built: deleted `.github/workflows/ci.yaml` (its `run:` blocks had no `|`, so ruff, mypy, pytest and pip-audit were passed as arguments to `activate` and never ran) and the committed junk file `0`; `ci.yml` is now the only workflow.
+Decision: `.env` stays untracked — only `.env.example` is in git and `.gitignore` covers `.env`, so there is nothing to delete; rotate its keys if the file was ever shared in a zip.
+NOT RUN: `pytest -m integration` on this machine — `tests/conftest.py` wipes Neo4j and local Redis is on 6380, so the integration job runs in CI on fresh containers.
+
 ## 2026-12-12 — fix(query): answer agent-path queries from retrieved context
 
 Built: process_query_agent_pipeline is async and awaits retrieve_and_fuse, seeds the pipeline state with the fused nodes, and always returns formatted_output (answer from node text, real citations, score_from_retrieval confidence, specialists that ran) run through guard_answer, or the Blueprint 8.5 zero-evidence text; agent_status now publishes JSON to AGENT_STATUS_CHANNEL; seeds add the 2 unanswered Questions (ask_count 4), GAP_ASK_COUNT_THRESHOLD is 3, and 2 experts now give gap_risk "medium".
