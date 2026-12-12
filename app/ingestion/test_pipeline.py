@@ -161,6 +161,36 @@ async def test_graph_stage_receives_classification_and_canonical_entity(
     assert args[2] == "Priya Sharma"
 
 
+async def test_processed_event_stores_the_neo4j_node_ids_it_created(
+    _raw_events: FakeRawEventsCollection,
+) -> None:
+    """Blueprint 2.7 step 12. Nothing stored these, so /ingest/status
+    always reported neo4j_nodes_created 0."""
+
+    raw_id = _seed(_raw_events, "We decided to use Redis.")
+    classify, resolve, write = _stages(message_type=MessageType.DECISION)
+    write.return_value = GraphWriteResult(
+        external_id="slack:C1:1",
+        source_created=True,
+        entity_canonical_name="Priya Sharma",
+        concept_names=["#auth-service", "Redis"],
+        decision_id="dec-1",
+    )
+    with patch.object(
+        pipeline, "classify_privacy", _classifier(PrivacyLevel.INTERNAL_KNOWLEDGE)
+    ):
+        await _process(raw_id, (classify, resolve, write))
+
+    assert _raw_events.docs[0]["neo4j_node_ids"] == [
+        "source:slack:C1:1",
+        "concept:#auth-service",
+        "concept:Redis",
+        "entity:Priya Sharma",
+        "decision:dec-1",
+    ]
+    assert _raw_events.docs[0]["processing_status"] == "processed"
+
+
 async def test_graph_failure_leaves_the_event_pending(
     _raw_events: FakeRawEventsCollection,
 ) -> None:

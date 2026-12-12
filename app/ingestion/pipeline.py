@@ -36,7 +36,12 @@ from app.database.mongo_repository import (
 from app.entity_resolution import review_queue
 from app.entity_resolution.resolver import ResolutionDecision, resolve_entity
 from app.graph.classifier import Classification, classify_message
-from app.graph.writer import GraphWriteResult, extract_concepts, write_event
+from app.graph.writer import (
+    GraphWriteResult,
+    extract_concepts,
+    neo4j_node_ids,
+    write_event,
+)
 from app.ingestion.privacy_classifier import EXCLUDED_PRIVACY_LEVELS, classify_privacy
 from app.shared.errors import NotFoundError
 from app.shared.event_schema import ProcessingState, UnifiedEvent
@@ -150,8 +155,14 @@ async def process_raw_event(
     canonical_entity = await (resolve_author or _default_resolve_author)(event)
     result = await (write or _default_write)(event, classification, canonical_entity)
 
+    # Blueprint 2.7 step 12: store the node ids the write created. They
+    # were never persisted, so GET /ingest/status always said 0 nodes.
+    created_node_ids = neo4j_node_ids(result)
     await update_raw_event_processing_status(
-        external_id, status=ProcessingState.PROCESSED, privacy_level=level.value
+        external_id,
+        status=ProcessingState.PROCESSED,
+        privacy_level=level.value,
+        neo4j_node_ids=created_node_ids,
     )
     logger.info(
         "ingest.processed",
@@ -160,5 +171,6 @@ async def process_raw_event(
         message_type=classification.message_type,
         method=classification.method,
         source_created=result.source_created,
+        neo4j_nodes=len(created_node_ids),
     )
     return ProcessingOutcome.PROCESSED

@@ -1,4 +1,10 @@
 
+## 2026-12-12 — fix(phase3): real node counts on /ingest/status, privacy decision logged
+
+Built: process_raw_event now stores the node ids each graph write created (writer.neo4j_node_ids — source/concept/entity/decision/question, using the same `concept:{name}` prefix the embeddings collection already uses), so GET /ingest/status reports neo4j_nodes_created instead of always 0.
+Decision: Blueprint 2.6/5.1 (exclude content when the classifier is down) and 8.1 (keyword fallback) conflict; the code keeps 8.1 — keywords always run and their result stands — and now logs `privacy.classified` per event (level, keyword level, LLM level, method) plus `privacy.model_missing` at startup with the `make pull-models` hint, so keyword-only fallback is no longer silent. `make pull-models` stays manual because it needs the ollama container running.
+NOT RUN: local pytest -m integration (tests/conftest.py wipes Neo4j and local Redis is on 6380); no live webhook → consumer → /ingest/status run, so the real node count was not seen against a real MongoDB.
+
 ## 2026-12-12 — fix(phase2): query filters, drift params, real node detail, refresh email
 
 Built: POST /query passes body.filters (date_from/date_to/source_type) into retrieve_and_fuse and filter_temporal; GET /graph/drift/{concept} takes ?from=&to= and raises ValidationError; /documents/{id}/approve raises ValidationError/NotFoundError/OmniRAGError instead of HTTPException; GET /graph/node/{id} returns real relationships, sources and a ConfidenceScorer breakdown (repository.get_node_relationships, get_node_support_facts, app/graph/node_detail.py, confidence_scorer.build_breakdown); /auth/refresh keeps the email and name claims (DEBT-009).

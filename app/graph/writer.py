@@ -91,6 +91,29 @@ class GraphWriteResult:
     contradictions: list[ContradictionFinding] = field(default_factory=list)
 
 
+def neo4j_node_ids(result: GraphWriteResult) -> list[str]:
+    """Node identifiers one write created, for raw_events.neo4j_node_ids.
+
+    Blueprint 2.7 step 12: "Mark processing_status processed, store
+    neo4j_node_ids." Nothing stored them, so GET /ingest/status always
+    reported neo4j_nodes_created 0.
+
+    The prefix matches the one already used for the embeddings
+    collection (`concept:{name}`), so a stored id can be traced back to
+    the embedding document as well as to the node.
+    """
+
+    ids = [f"source:{result.external_id}"]
+    ids += [f"concept:{name}" for name in result.concept_names]
+    if result.entity_canonical_name:
+        ids.append(f"entity:{result.entity_canonical_name}")
+    if result.decision_id:
+        ids.append(f"decision:{result.decision_id}")
+    if result.question_id:
+        ids.append(f"question:{result.question_id}")
+    return ids
+
+
 def extract_concepts(event: UnifiedEvent) -> list[str]:
     """Concepts this event is about, deduplicated, order preserved."""
 

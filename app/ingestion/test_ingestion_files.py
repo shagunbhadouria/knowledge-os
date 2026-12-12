@@ -170,6 +170,28 @@ async def test_status_by_event_id_reflects_processing_state(
     assert failed.json()["data"]["error_message"] == "queue_unavailable"
 
 
+async def test_status_reports_the_nodes_stored_on_the_event(
+    _fake_redis: None, _raw_events: FakeRawEventsCollection
+) -> None:
+    """The status endpoint counts raw_events.neo4j_node_ids. It always
+    read 0 because the pipeline never stored the ids."""
+
+    async with api_client() as client:
+        accepted = await _post_github(client, _push_body("a2"))
+        event_id = accepted.json()["data"]["event_id"]
+        _raw_events.docs[0].update(
+            processing_status="processed",
+            neo4j_node_ids=["source:a2", "concept:app/shared", "entity:Priya Sharma"],
+        )
+        response = await client.get(
+            f"/api/v1/ingest/status/{event_id}", headers=await auth_headers()
+        )
+
+    assert response.status_code == 200
+    assert response.json()["data"]["status"] == "processed"
+    assert response.json()["data"]["neo4j_nodes_created"] == 3
+
+
 async def test_status_by_file_id_aggregates_all_chunks(
     _fake_redis: None, _raw_events: FakeRawEventsCollection
 ) -> None:

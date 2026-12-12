@@ -20,6 +20,7 @@ from app.database import mongodb, neo4j, redis
 from app.entity_resolution import stage2_semantic
 from app.graph.routes import router as graph_router
 from app.ingestion.lifecycle import start_ingestion, stop_ingestion
+from app.ingestion.privacy_classifier import log_privacy_model_status
 from app.ingestion.routes import router as ingestion_router
 from app.intelligence.community_verification import (
     router as generated_documents_router,
@@ -69,6 +70,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         await asyncio.to_thread(stage2_semantic.warmup)
     except stage2_semantic.EmbeddingUnavailableError as exc:
         logger.warning("startup.embedding_warmup_unavailable", error=str(exc))
+    # Blueprint 8.1: without the local Ollama model, privacy
+    # classification falls back to keywords. Log that at boot so the
+    # manual `make pull-models` step cannot be missed silently.
+    await log_privacy_model_status()
     ingestion = start_ingestion()
     yield
     await stop_ingestion(ingestion)
