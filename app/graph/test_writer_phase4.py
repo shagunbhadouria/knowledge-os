@@ -164,7 +164,7 @@ class TestConceptEmbedding:
             classification=_classification(MessageType.CONTEXT),
         )
 
-        assert len(graph.embeddings) == 1
+        assert len(graph.embeddings) == 2
         vector = graph.embeddings[0]["embedding"]
         assert isinstance(vector, list)
         assert len(vector) == EMBEDDING_DIMENSIONS

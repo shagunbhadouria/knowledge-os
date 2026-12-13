@@ -129,24 +129,26 @@ class _Graph:
 
 
 class TestPureHelpers:
-    def test_explicit_concepts_are_used(self) -> None:
+    async def test_explicit_concepts_are_used(self) -> None:
         event = _event(metadata={"concepts": ["auth", "JWT", "auth"]})
-        assert extract_concepts(event) == ["auth", "JWT"]
+        assert await extract_concepts(event) == ["auth", "JWT"]
 
-    def test_repo_fallback(self) -> None:
-        event = _event(metadata={"repo": "payments-service"})
-        assert extract_concepts(event) == ["payments-service"]
+    async def test_repo_fallback(self) -> None:
+        event = _event(metadata={"repo": "payments-service"}, content="   ")
+        assert await extract_concepts(event) == ["payments-service"]
 
-    def test_channel_fallback(self) -> None:
-        event = _event(metadata={"channel": "#auth-service"})
-        assert extract_concepts(event) == ["#auth-service"]
+    async def test_channel_fallback(self) -> None:
+        event = _event(metadata={"channel": "#auth-service"}, content="   ")
+        assert await extract_concepts(event) == ["#auth-service"]
 
-    def test_file_name_fallback(self) -> None:
-        event = _event(metadata={"file_name": "lecture_notes_os.pdf"})
-        assert extract_concepts(event) == ["lecture_notes_os.pdf"]
+    async def test_file_name_fallback(self) -> None:
+        event = _event(metadata={"filename": "lecture_notes_os.pdf"}, content="   ")
+        assert await extract_concepts(event) == ["lecture_notes_os.pdf"]
 
-    def test_no_topical_metadata_yields_no_concepts(self) -> None:
-        assert extract_concepts(_event(metadata={"sha": "abc"})) == []
+    async def test_no_topical_metadata_yields_no_concepts(self) -> None:
+        assert (
+            await extract_concepts(_event(metadata={"sha": "abc"}, content="   ")) == []
+        )
 
     @pytest.mark.parametrize(
         ("text", "expected"),

@@ -43,6 +43,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from neo4j import AsyncDriver
 
+from app.config import get_settings
 from app.database.mongo_repository import insert_embedding
 from app.entity_resolution import merge_repository
 from app.graph import repository, write_repository
@@ -62,7 +63,8 @@ from app.shared.constants import (
     EXPERTISE_WEIGHT_SOLUTION,
     REVERSAL_PHRASES,
 )
-from app.shared.event_schema import UnifiedEvent
+from app.shared.event_schema import PrivacyLevel, UnifiedEvent
+from app.shared.llm_client import LLMUnavailableError, chat_completion
 from app.shared.logger import get_logger
 
 logger = get_logger(__name__)
@@ -128,8 +130,144 @@ def neo4j_node_ids(result: GraphWriteResult) -> list[str]:
     return ids
 
 
-def extract_concepts(event: UnifiedEvent) -> list[str]:
-    """Concepts this event is about, deduplicated, order preserved."""
+_CONCEPT_STOPWORDS = frozenset(
+    {
+        "we",
+        "i",
+        "you",
+        "he",
+        "she",
+        "it",
+        "they",
+        "the",
+        "a",
+        "an",
+        "to",
+        "of",
+        "in",
+        "on",
+        "for",
+        "with",
+        "and",
+        "or",
+        "but",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "being",
+        "have",
+        "has",
+        "had",
+        "do",
+        "does",
+        "did",
+        "will",
+        "would",
+        "should",
+        "could",
+        "can",
+        "may",
+        "might",
+        "this",
+        "that",
+        "these",
+        "those",
+        "moved",
+        "move",
+        "moving",
+        "decided",
+        "decide",
+        "use",
+        "using",
+        "used",
+    }
+)
+
+
+async def _extract_concepts_via_llm(content: str) -> list[str]:
+    """Ask the configured LLM for the topics in ``content``.
+
+    Returns [] when the model is unavailable or its reply cannot be parsed,
+    so the caller falls through to the rule-based extractor.
+    """
+
+    settings = get_settings()
+    if not settings.nvidia_api_key:
+        return []
+    try:
+        completion = await chat_completion(
+            model=settings.nvidia_model_fast,
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "Extract the key technical concepts or topics from the "
+                        "user text. Reply with JSON only: a list of short "
+                        'strings, e.g. ["authentication", "JWT"].'
+                    ),
+                },
+                {"role": "user", "content": content[:1000]},
+            ],
+            max_tokens=120,
+        )
+    except LLMUnavailableError:
+        return []
+    text = completion.text.strip()
+    # Accept either a bare JSON array or an object with a "concepts"/"topics" key.
+    import json
+
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        import re as _re
+
+        match = _re.search(r"\[.*\]", text, _re.DOTALL)
+        if match is None:
+            return []
+        try:
+            parsed = json.loads(match.group(0))
+        except json.JSONDecodeError:
+            return []
+    if isinstance(parsed, dict):
+        for key in ("concepts", "topics", "keywords"):
+            if isinstance(parsed.get(key), list):
+                parsed = parsed[key]
+                break
+    if not isinstance(parsed, list):
+        return []
+    names = [str(item).strip() for item in parsed]
+    unique: list[str] = []
+    for name in names:
+        if name and name not in unique:
+            unique.append(name)
+    return unique
+
+
+def _extract_concepts_rule_based(content: str) -> list[str]:
+    """Deterministic fallback used when the LLM is unavailable."""
+
+    tokens = re.findall(r"[A-Za-z0-9][A-Za-z0-9_-]*", content)
+    result: list[str] = []
+    for token in tokens:
+        lowered = token.lower()
+        if lowered in _CONCEPT_STOPWORDS:
+            continue
+        if token[0].isupper() or len(token) >= 8:
+            if token not in result:
+                result.append(token)
+    return result
+
+
+async def extract_concepts(event: UnifiedEvent) -> list[str]:
+    """Concepts this event is about, deduplicated, order preserved.
+
+    Prefers explicit metadata, then LLM extraction from the content, then a
+    deterministic rule-based fallback, then the source's structured topical
+    field (repo/channel/filename).
+    """
 
     explicit = event.metadata.get("concepts")
     if isinstance(explicit, list):
@@ -142,7 +280,19 @@ def extract_concepts(event: UnifiedEvent) -> list[str]:
         if unique:
             return unique
 
-    for key in ("repo", "channel", "file_name"):
+    topics = await _extract_concepts_via_llm(event.content)
+    if not topics:
+        topics = _extract_concepts_rule_based(event.content)
+    if topics:
+        # Deduplicate preserving order.
+        unique_topics: list[str] = []
+        for topic in topics:
+            if topic and topic not in unique_topics:
+                unique_topics.append(topic)
+        if unique_topics:
+            return unique_topics
+
+    for key in ("repo", "channel", "filename", "file_name"):
         value = event.metadata.get(key)
         if isinstance(value, str) and value.strip():
             return [value.strip()]
@@ -200,6 +350,57 @@ async def _insert_concept_embeddings(
             )
 
 
+async def _insert_source_embedding(external_id: str, content: str) -> None:
+    """Insert an embedding for the Source content (idempotent)."""
+    from app.database.mongo_repository import find_embedding_by_neo4j_node_id
+    from app.entity_resolution.stage2_semantic import get_embedding_model
+
+    existing = await find_embedding_by_neo4j_node_id(f"source:{external_id}")
+    if existing:
+        return
+    model = get_embedding_model()
+    import asyncio
+
+    def _encode(m: Any, c: str) -> list[float]:
+        result = m.encode(c, normalize_embeddings=True).tolist()
+        return list(result)
+
+    vector = await asyncio.to_thread(_encode, model, content)
+    await insert_embedding(
+        raw_event_id=external_id,
+        neo4j_node_id=f"source:{external_id}",
+        node_type="Source",
+        content_text=content,
+        embedding=vector,
+    )
+
+
+async def _insert_decision_embedding(decision_id: str, statement: str) -> None:
+    """Insert an embedding for a Decision statement (idempotent)."""
+    from app.database.mongo_repository import find_embedding_by_neo4j_node_id
+    from app.entity_resolution.stage2_semantic import get_embedding_model
+
+    node_id = f"decision:{decision_id}"
+    existing = await find_embedding_by_neo4j_node_id(node_id)
+    if existing:
+        return
+    model = get_embedding_model()
+    import asyncio
+
+    def _encode(m: Any, c: str) -> list[float]:
+        result = m.encode(c, normalize_embeddings=True).tolist()
+        return list(result)
+
+    vector = await asyncio.to_thread(_encode, model, statement)
+    await insert_embedding(
+        raw_event_id=decision_id,
+        neo4j_node_id=node_id,
+        node_type="Decision",
+        content_text=statement,
+        embedding=vector,
+    )
+
+
 async def _link_concepts(
     concept_names: list[str],
     external_id: str,
@@ -238,6 +439,7 @@ async def _upsert_source_and_entity(
     claims: Any,
     now: datetime,
     driver: AsyncDriver | None,
+    privacy_level: str = "internal_knowledge",
 ) -> None:
     """Upsert the entity, source and authored link for one event."""
     await write_repository.upsert_entity(
@@ -254,7 +456,7 @@ async def _upsert_source_and_entity(
         author_id=root,
         content_preview=event.content[:CONTENT_PREVIEW_CHARS],
         ingested_at=now,
-        privacy_level="internal_knowledge",
+        privacy_level=privacy_level,
         asserted_at=event.occurred_at,
         asserted_choice=claims.choice or claims.negated_choice,
         asserted_owner=claims.owner,
@@ -337,6 +539,7 @@ async def write_event(
     classification: Classification,
     canonical_entity: str | None = None,
     driver: AsyncDriver | None = None,
+    privacy_level: str | PrivacyLevel | None = None,
 ) -> GraphWriteResult:
     """Write one event into the graph. Safe to call twice for one event."""
 
@@ -351,22 +554,33 @@ async def write_event(
         logger.info("graph.write_replayed", external_id=event.external_id)
 
     now = datetime.now(UTC)
-    concept_names = extract_concepts(event)
+    concept_names = await extract_concepts(event)
     weight = _EXPERTISE_WEIGHTS[classification.message_type]
     claims = extract_claims(event.content)
 
-    await _upsert_source_and_entity(event, root, claims, now, driver)
+    level = privacy_level
+    if isinstance(level, PrivacyLevel):
+        level = level.value
+    if not level:
+        level = "internal_knowledge"
+    await _upsert_source_and_entity(
+        event, root, claims, now, driver, privacy_level=str(level)
+    )
 
     linked_concepts = await _link_concepts(
         concept_names, event.external_id, root, weight, now, driver
     )
 
-    # --- DEBT-008: Insert embedding for the concept (idempotent) ---
+    # --- DEBT-008: Insert embeddings (idempotent) ---
     await _insert_concept_embeddings(event.external_id, linked_concepts)
+    await _insert_source_embedding(event.external_id, event.content)
 
     decision_id, question_id, reversed_ids = await _handle_message_type(
         event, root, linked_concepts, classification, now, driver
     )
+
+    if decision_id:
+        await _insert_decision_embedding(decision_id, decision_statement(event))
 
     contradictions = await detect_contradictions(
         event=event, concept_names=linked_concepts, claims=claims, driver=driver

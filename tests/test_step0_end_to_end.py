@@ -120,6 +120,20 @@ async def _source_exists() -> bool:
     return record is not None
 
 
+async def _concept_linked() -> bool:
+    driver = neo4j.get_driver()
+    async with driver.session() as session:
+        record = await (
+            await session.run(
+                "MATCH (c:Concept {name: $name})-[:MENTIONED_IN]->"
+                "(s:Source {external_id: $eid}) RETURN c.name",
+                name=_CONCEPT,
+                eid=_EXTERNAL_ID,
+            )
+        ).single()
+    return record is not None
+
+
 def _cited_text(answer: str, citations: list[dict[str, Any]]) -> str:
     """Everything the answer cites, as one string for a substring check."""
 
@@ -145,6 +159,7 @@ async def test_webhook_to_query_cites_the_ingested_event() -> None:
     # 2. The consumer processes it and writes the graph.
     assert await StreamConsumer(retry_idle_ms=0, block_ms=50).run_once() == 1
     assert await _source_exists(), "the ingested Source must exist in Neo4j"
+    assert await _concept_linked(), "a MongoDB Concept must exist, linked to the Source"
 
     # 3. Ask a question about the ingested event.
     headers = await _auth_headers()
