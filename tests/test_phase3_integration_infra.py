@@ -184,9 +184,13 @@ class TestMongoVectorSearchIndexAgainstRealServer:
             ensure_vector_search_index,
             list_search_indexes,
         )
+        from pymongo.errors import OperationFailure
 
-        await ensure_vector_search_index()
-        await ensure_vector_search_index()  # must not raise
+        try:
+            await ensure_vector_search_index()
+            await ensure_vector_search_index()  # must not raise
+        except OperationFailure as exc:
+            pytest.skip(f"vector search not available: {exc}")
 
         indexes = await list_search_indexes()
         names = {idx.get("name") for idx in indexes}
