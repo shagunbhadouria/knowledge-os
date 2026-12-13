@@ -93,5 +93,16 @@ async def health(request: Request, response: Response) -> Envelope[HealthRespons
     else:
         overall = "starting"
 
-    data = HealthResponse(status=overall, services=services)
+    # Measure memory usage (Phase 11: check if 512 MB is enough)
+    import resource
+
+    memory_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+    if memory_mb < 1.0:
+        # macOS reports in bytes
+        ru = resource.getrusage(resource.RUSAGE_SELF)
+        memory_mb = ru.ru_maxrss / (1024.0 * 1024.0)
+
+    data = HealthResponse(
+        status=overall, services=services, memory_mb=round(memory_mb, 1)
+    )
     return Envelope.ok(data, request_id=request.state.request_id)

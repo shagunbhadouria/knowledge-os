@@ -38,6 +38,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 from neo4j import AsyncDriver
@@ -170,42 +171,75 @@ def decision_statement(event: UnifiedEvent) -> str:
     return (first or content)[:DECISION_STATEMENT_MAX_CHARS]
 
 
-async def write_event(
+async def _insert_concept_embeddings(
+    external_id: str, concept_names: list[str]
+) -> None:
+    """Insert embeddings for concepts that do not already have one."""
+    from app.entity_resolution.stage2_semantic import get_embedding_model
+
+    for concept_name in concept_names:
+        from app.database.mongo_repository import find_embedding_by_neo4j_node_id
+
+        existing_emb = await find_embedding_by_neo4j_node_id(f"concept:{concept_name}")
+        if not existing_emb:
+            model = get_embedding_model()
+            import asyncio
+            from typing import Any as _Any
+
+            def _encode(m: _Any, c: str) -> list[float]:
+                result = m.encode(c, normalize_embeddings=True).tolist()
+                return list(result)
+
+            vector = await asyncio.to_thread(_encode, model, concept_name)
+            await insert_embedding(
+                raw_event_id=external_id,
+                neo4j_node_id=f"concept:{concept_name}",
+                node_type="Concept",
+                content_text=concept_name,
+                embedding=vector,
+            )
+
+
+async def _link_concepts(
+    concept_names: list[str],
+    external_id: str,
+    entity: str,
+    weight: float,
+    now: datetime,
+    driver: AsyncDriver | None,
+) -> list[str]:
+    """Resolve, upsert and link each concept to the event source."""
+    linked: list[str] = []
+    for concept in concept_names:
+        resolved = await write_repository.resolve_concept_name(concept, driver=driver)
+        name = resolved or concept
+        await write_repository.upsert_concept(
+            name=name, now=now, alias=concept if resolved else None, driver=driver
+        )
+        created = await write_repository.link_mentioned_in(
+            concept_name=name,
+            external_id=external_id,
+            relevance_score=weight,
+            now=now,
+            driver=driver,
+        )
+        if created:
+            await write_repository.increment_concept_source_count(name, driver=driver)
+            await write_repository.increment_expertise(
+                entity=entity, concept_name=name, delta=weight, now=now, driver=driver
+            )
+        linked.append(name)
+    return linked
+
+
+async def _upsert_source_and_entity(
     event: UnifiedEvent,
-    *,
-    classification: Classification,
-    canonical_entity: str | None = None,
-    driver: AsyncDriver | None = None,
-) -> GraphWriteResult:
-    """Write one event into the graph. Safe to call twice for one event.
-
-    `canonical_entity` is the resolver's answer (Phase 6a). When it is None
-    the author string is used as-is, which is the no-match case; either way
-    ALIAS_OF is followed first so a merged identity never gets new
-    relationships on the stale node.
-    """
-
-    author = canonical_entity or event.author or "unknown"
-    root = await merge_repository.find_alias_root(author, driver=driver)
-
-    existing = await repository.get_source_by_external_id(
-        event.external_id, driver=driver
-    )
-    replayed = existing is not None
-    if replayed:
-        # A retry after a partial write used to return here, so the
-        # concepts, decision or question the first attempt never wrote were
-        # lost and /ingest/status reported zero nodes. Every write below is
-        # idempotent for one event (MERGE on natural keys, a Decision uid
-        # derived from external_id, expertise credited only for a new
-        # mention), so a retry completes the write instead of dropping it.
-        logger.info("graph.write_replayed", external_id=event.external_id)
-
-    now = datetime.now(UTC)
-    concept_names = extract_concepts(event)
-    weight = _EXPERTISE_WEIGHTS[classification.message_type]
-    claims = extract_claims(event.content)
-
+    root: str,
+    claims: Any,
+    now: datetime,
+    driver: AsyncDriver | None,
+) -> None:
+    """Upsert the entity, source and authored link for one event."""
     await write_repository.upsert_entity(
         canonical_name=root,
         primary_source=str(event.source_type),
@@ -234,60 +268,16 @@ async def write_event(
         driver=driver,
     )
 
-    linked_concepts: list[str] = []
-    for concept in concept_names:
-        resolved = await write_repository.resolve_concept_name(concept, driver=driver)
-        name = resolved or concept
-        await write_repository.upsert_concept(
-            name=name, now=now, alias=concept if resolved else None, driver=driver
-        )
-        created = await write_repository.link_mentioned_in(
-            concept_name=name,
-            external_id=event.external_id,
-            relevance_score=weight,
-            now=now,
-            driver=driver,
-        )
-        if created:
-            await write_repository.increment_concept_source_count(name, driver=driver)
-            # One contribution per event: a retry must not earn expertise
-            # twice for the same source, so only a new MENTIONED_IN counts.
-            await write_repository.increment_expertise(
-                entity=root, concept_name=name, delta=weight, now=now, driver=driver
-            )
-        linked_concepts.append(name)
 
-    # --- DEBT-008: Insert embedding for the concept (idempotent) ---
-    from app.entity_resolution.stage2_semantic import get_embedding_model
-
-    for concept_name in linked_concepts:
-        # Check if embedding already exists for this concept (idempotent on replay)
-        from app.database.mongo_repository import find_embedding_by_neo4j_node_id
-
-        existing_emb = await find_embedding_by_neo4j_node_id(f"concept:{concept_name}")
-        if not existing_emb:
-            # Embed the concept text and insert into MongoDB
-            model = get_embedding_model()
-            # encode() returns one row per input text. A single text is one
-            # row, so the vector IS the result: indexing [0] stored a float
-            # instead of the 384-d embedding (Phase 4 fix).
-            # Use asyncio.to_thread to avoid blocking the event loop (Phase 10).
-            import asyncio
-            from typing import Any as _Any
-
-            def _encode(m: _Any, c: str) -> list[float]:
-                result = m.encode(c, normalize_embeddings=True).tolist()
-                return list(result)
-
-            vector = await asyncio.to_thread(_encode, model, concept_name)
-            await insert_embedding(
-                raw_event_id=event.external_id,
-                neo4j_node_id=f"concept:{concept_name}",
-                node_type="Concept",
-                content_text=concept_name,
-                embedding=vector,
-            )
-
+async def _handle_message_type(
+    event: UnifiedEvent,
+    root: str,
+    linked_concepts: list[str],
+    classification: Classification,
+    now: datetime,
+    driver: AsyncDriver | None,
+) -> tuple[str | None, str | None, list[str]]:
+    """Handle decision/question message types and return ids."""
     decision_id: str | None = None
     question_id: str | None = None
     reversed_ids: list[str] = []
@@ -303,11 +293,21 @@ async def write_event(
             source_external_id=event.external_id,
             driver=driver,
         )
+    return decision_id, question_id, reversed_ids
 
-    contradictions = await detect_contradictions(
-        event=event, concept_names=linked_concepts, claims=claims, driver=driver
-    )
 
+def _build_write_result(
+    event: UnifiedEvent,
+    replayed: bool,
+    root: str,
+    linked_concepts: list[str],
+    decision_id: str | None,
+    reversed_ids: list[str],
+    question_id: str | None,
+    classification: Classification,
+    contradictions: list[Any],
+) -> GraphWriteResult:
+    """Build the GraphWriteResult and log completion."""
     logger.info(
         "graph.write_completed",
         external_id=event.external_id,
@@ -331,6 +331,93 @@ async def write_event(
     )
 
 
+async def write_event(
+    event: UnifiedEvent,
+    *,
+    classification: Classification,
+    canonical_entity: str | None = None,
+    driver: AsyncDriver | None = None,
+) -> GraphWriteResult:
+    """Write one event into the graph. Safe to call twice for one event."""
+
+    author = canonical_entity or event.author or "unknown"
+    root = await merge_repository.find_alias_root(author, driver=driver)
+
+    existing = await repository.get_source_by_external_id(
+        event.external_id, driver=driver
+    )
+    replayed = existing is not None
+    if replayed:
+        logger.info("graph.write_replayed", external_id=event.external_id)
+
+    now = datetime.now(UTC)
+    concept_names = extract_concepts(event)
+    weight = _EXPERTISE_WEIGHTS[classification.message_type]
+    claims = extract_claims(event.content)
+
+    await _upsert_source_and_entity(event, root, claims, now, driver)
+
+    linked_concepts = await _link_concepts(
+        concept_names, event.external_id, root, weight, now, driver
+    )
+
+    # --- DEBT-008: Insert embedding for the concept (idempotent) ---
+    await _insert_concept_embeddings(event.external_id, linked_concepts)
+
+    decision_id, question_id, reversed_ids = await _handle_message_type(
+        event, root, linked_concepts, classification, now, driver
+    )
+
+    contradictions = await detect_contradictions(
+        event=event, concept_names=linked_concepts, claims=claims, driver=driver
+    )
+
+    return _build_write_result(
+        event,
+        replayed,
+        root,
+        linked_concepts,
+        decision_id,
+        reversed_ids,
+        question_id,
+        classification,
+        contradictions,
+    )
+
+
+async def _supersede_older_decision(
+    concept_names: list[str],
+    decision_id: str,
+    event: UnifiedEvent,
+    driver: AsyncDriver | None,
+) -> list[str]:
+    """Supersede the newest active decision if this reverses it."""
+    active = await write_repository.active_decisions_for_concepts(
+        concept_names, driver=driver
+    )
+    active = [d for d in active if d.decision_id != decision_id]
+    reversed_ids: list[str] = []
+    if active:
+        target = active[0]
+        if target.decision_id != decision_id:
+            superseded = await write_repository.supersede_decision(
+                decision_id=target.decision_id,
+                new_decision_id=decision_id,
+                reversed_at=event.occurred_at,
+                reason="reversal",
+                driver=driver,
+            )
+            if superseded:
+                reversed_ids.append(target.decision_id)
+                logger.info(
+                    "graph.decision_reversed",
+                    old_decision=target.decision_id,
+                    new_decision=decision_id,
+                    phrase=is_reversal(event.content),
+                )
+    return reversed_ids
+
+
 async def _write_decision(
     event: UnifiedEvent,
     author: str,
@@ -339,18 +426,10 @@ async def _write_decision(
     now: datetime,
     driver: AsyncDriver | None,
 ) -> tuple[str, list[str]]:
-    """Create the Decision, then supersede an older one if this reverses it.
-
-    Order matters: the new Decision must exist before SUPERSEDES can point
-    at it, and `superseded_by` stores the new Decision's uid.
-    """
+    """Create the Decision, then supersede an older one if this reverses it."""
 
     statement = decision_statement(event)
     decision_uid = _decision_uid(event.external_id)
-    # The uid is stable per event, so an existing node means this step ran
-    # before. Reversal detection must not run twice: on a retry the
-    # original target is already superseded, and picking the newest active
-    # decision again could retire an unrelated one.
     decision_existed = await write_repository.decision_exists(
         decision_uid, driver=driver
     )
@@ -384,34 +463,7 @@ async def _write_decision(
     if decision_existed or reversal is None or not concept_names:
         return decision_id, []
 
-    active = await write_repository.active_decisions_for_concepts(
-        concept_names, driver=driver
+    reversed_ids = await _supersede_older_decision(
+        concept_names, decision_id, event, driver
     )
-    # The new decision was already created above and linked to these
-    # concepts, so it shows up in the active list. It cannot supersede
-    # itself, so it is excluded before picking the target.
-    active = [d for d in active if d.decision_id != decision_id]
-    reversed_ids: list[str] = []
-    if active:
-        # Only the newest active decision is superseded. A reversal phrase in
-        # one message is not evidence that every active decision about the
-        # concept was retired; closing them all would silently discard
-        # knowledge.
-        target = active[0]
-        if target.decision_id != decision_id:
-            superseded = await write_repository.supersede_decision(
-                decision_id=target.decision_id,
-                new_decision_id=decision_id,
-                reversed_at=event.occurred_at,
-                reason="reversal",
-                driver=driver,
-            )
-            if superseded:
-                reversed_ids.append(target.decision_id)
-                logger.info(
-                    "graph.decision_reversed",
-                    old_decision=target.decision_id,
-                    new_decision=decision_id,
-                    phrase=reversal,
-                )
     return decision_id, reversed_ids

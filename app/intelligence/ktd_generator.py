@@ -108,28 +108,7 @@ async def _find_stale_entities(driver: Any) -> list[dict[str, Any]]:
     entities = []
     for r in records:
         entity_name = r["canonical_name"]
-        # Fetch contribution history for this entity
-        concepts = []
-        decisions = []
-        async with driver.session() as session:
-            concept_result = await session.run(
-                "MATCH (e:Entity {canonical_name: $name})-"
-                "[r:EXPERTISE_IN]->(c:Concept) "
-                "RETURN c.name AS name, r.contribution_score AS score "
-                "ORDER BY r.contribution_score DESC",
-                name=entity_name,
-            )
-            concept_rows = await concept_result.data()
-            concepts = [row["name"] for row in concept_rows]
-
-            decision_result = await session.run(
-                "MATCH (e:Entity {canonical_name: $name})-[r:DECIDED]->(d:Decision) "
-                "RETURN d.statement AS statement "
-                "ORDER BY d.created_at DESC",
-                name=entity_name,
-            )
-            decision_rows = await decision_result.data()
-            decisions = [row["statement"] for row in decision_rows]
+        concepts, decisions = await _fetch_contribution_history(driver, entity_name)
 
         entities.append(
             {
@@ -141,6 +120,35 @@ async def _find_stale_entities(driver: Any) -> list[dict[str, Any]]:
         )
 
     return entities
+
+
+async def _fetch_contribution_history(
+    driver: Any, entity_name: str
+) -> tuple[list[str], list[str]]:
+    """Fetch concepts and decisions contributed by an entity."""
+    concepts: list[str] = []
+    decisions: list[str] = []
+    async with driver.session() as session:
+        concept_result = await session.run(
+            "MATCH (e:Entity {canonical_name: $name})-"
+            "[r:EXPERTISE_IN]->(c:Concept) "
+            "RETURN c.name AS name, r.contribution_score AS score "
+            "ORDER BY r.contribution_score DESC",
+            name=entity_name,
+        )
+        concept_rows = await concept_result.data()
+        concepts = [row["name"] for row in concept_rows]
+
+        decision_result = await session.run(
+            "MATCH (e:Entity {canonical_name: $name})-[r:DECIDED]->(d:Decision) "
+            "RETURN d.statement AS statement "
+            "ORDER BY d.created_at DESC",
+            name=entity_name,
+        )
+        decision_rows = await decision_result.data()
+        decisions = [row["statement"] for row in decision_rows]
+
+    return concepts, decisions
 
 
 async def _generate_ktd_content(
@@ -264,6 +272,57 @@ async def trigger_ktd_manual(driver: Any) -> int:
     return generated_count
 
 
+async def _process_stale_entity(entity: dict[str, Any], driver: Any) -> None:
+    """Generate a KTD for one stale entity if one does not already exist."""
+    entity_name = entity["canonical_name"]
+    last_active = entity["last_active_at"]
+
+    # Check if a KTD already exists for this entity
+    from app.database.mongodb import get_generated_documents_collection
+
+    collection = get_generated_documents_collection()
+    existing = await collection.find_one(
+        {
+            "doc_type": "knowledge_transfer",
+            "subject_entity_id": entity_name,
+            "trust_tier": "ai_draft",
+        }
+    )
+
+    if existing:
+        # Already has a KTD in ai_draft status; skip
+        logger.info(
+            "KTD already exists for entity",
+            entity=entity_name,
+            existing_ktd_id=str(existing.get("_id")),
+        )
+        return
+
+    # Generate KTD content using deterministic template
+    content = await _generate_ktd_content(
+        entity_name,
+        last_active,
+        concepts=entity.get("concepts", []),
+        decisions=entity.get("decisions", []),
+    )
+
+    # Save to MongoDB
+    doc_id = await _save_ktd_to_mongodb(
+        entity_name=entity_name,
+        content=content,
+        subject_entity_id=entity_name,
+        trigger="inactivity_monitor",
+    )
+
+    logger.info(
+        "KTD generated entity",
+        entity=entity_name,
+        doc_id=doc_id,
+        trust_tier=KTD_TRUST_TIER,
+        approvals_required=KTD_APPROVALS_REQUIRED,
+    )
+
+
 async def ktd_monitor_loop(driver: Any) -> None:
     """Background loop that scans for stale entities and generates KTDs.
 
@@ -280,53 +339,7 @@ async def ktd_monitor_loop(driver: Any) -> None:
             stale_entities = await _find_stale_entities(driver)
 
             for entity in stale_entities:
-                entity_name = entity["canonical_name"]
-                last_active = entity["last_active_at"]
-
-                # Check if a KTD already exists for this entity
-                from app.database.mongodb import get_generated_documents_collection
-
-                collection = get_generated_documents_collection()
-                existing = await collection.find_one(
-                    {
-                        "doc_type": "knowledge_transfer",
-                        "subject_entity_id": entity_name,
-                        "trust_tier": "ai_draft",
-                    }
-                )
-
-                if existing:
-                    # Already has a KTD in ai_draft status; skip
-                    logger.info(
-                        "KTD already exists for entity",
-                        entity=entity_name,
-                        existing_ktd_id=str(existing.get("_id")),
-                    )
-                    continue
-
-                # Generate KTD content using deterministic template
-                content = await _generate_ktd_content(
-                    entity_name,
-                    last_active,
-                    concepts=entity.get("concepts", []),
-                    decisions=entity.get("decisions", []),
-                )
-
-                # Save to MongoDB
-                doc_id = await _save_ktd_to_mongodb(
-                    entity_name=entity_name,
-                    content=content,
-                    subject_entity_id=entity_name,
-                    trigger="inactivity_monitor",
-                )
-
-                logger.info(
-                    "KTD generated entity",
-                    entity=entity_name,
-                    doc_id=doc_id,
-                    trust_tier=KTD_TRUST_TIER,
-                    approvals_required=KTD_APPROVALS_REQUIRED,
-                )
+                await _process_stale_entity(entity, driver)
 
         except Exception as exc:
             logger.error(

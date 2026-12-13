@@ -185,11 +185,8 @@ class TestMongoVectorSearchIndexAgainstRealServer:
             list_search_indexes,
         )
 
-        try:
-            await ensure_vector_search_index()
-            await ensure_vector_search_index()  # must not raise
-        except Exception as exc:  # noqa: BLE001 - see class docstring
-            pytest.skip(f"vector search not available: {exc}")
+        await ensure_vector_search_index()
+        await ensure_vector_search_index()  # must not raise
 
         indexes = await list_search_indexes()
         names = {idx.get("name") for idx in indexes}

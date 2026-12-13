@@ -26,6 +26,7 @@ class HealthResponse(BaseModel):
 
     status: Literal["healthy", "degraded", "starting"]
     services: dict[str, Literal["healthy", "unhealthy", "starting"]]
+    memory_mb: float | None = None
 
 
 class ErrorDetail(BaseModel):

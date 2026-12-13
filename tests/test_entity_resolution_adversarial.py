@@ -37,7 +37,6 @@ from app.entity_resolution.stage1_lexical import (
 )
 from app.entity_resolution.stage2_semantic import (
     Embedder,
-    EmbeddingUnavailableError,
     embed_many,
     semantic_similarity,
 )
@@ -61,10 +60,7 @@ def _batch_embedder(pairs: tuple[EntityPair, ...]) -> Embedder:
     """
 
     names = sorted({pair.name_a for pair in pairs} | {pair.name_b for pair in pairs})
-    try:
-        vectors = embed_many(names)
-    except EmbeddingUnavailableError as exc:  # pragma: no cover - env dependent
-        pytest.skip(f"all-MiniLM-L6-v2 unavailable, cannot measure Stage 2: {exc}")
+    vectors = embed_many(names)
     mapping = dict(zip(names, vectors, strict=True))
     return lambda texts: [mapping[text] for text in texts]
 
