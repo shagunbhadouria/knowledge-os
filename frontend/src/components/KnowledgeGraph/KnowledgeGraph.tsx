@@ -189,6 +189,32 @@ export function KnowledgeGraph({ token }: KnowledgeGraphProps) {
           />
         </label>
 
+        <label className="text-sm flex-1 min-w-[200px]">
+          <span className="mb-1 block text-xs text-muted-foreground">
+            Temporal slider
+          </span>
+          <input
+            type="range"
+            min={0}
+            max={365}
+            value={Math.max(
+              0,
+              Math.round(
+                (new Date().getTime() - new Date(`${at}T00:00:00Z`).getTime()) /
+                  (1000 * 60 * 60 * 24)
+              )
+            )}
+            onChange={(event) => {
+              const daysAgo = Number(event.target.value);
+              const date = new Date();
+              date.setDate(date.getDate() - daysAgo);
+              setAt(date.toISOString().slice(0, 10));
+            }}
+            className="w-full"
+          />
+          <span className="text-xs text-muted-foreground">{at}</span>
+        </label>
+
         <button
           type="button"
           onClick={loadHistory}

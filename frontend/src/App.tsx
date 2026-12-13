@@ -69,6 +69,30 @@ export function App() {
             </span>
           </div>
 
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
+                if (!clientId) {
+                  alert("Google client ID not configured. Set VITE_GOOGLE_CLIENT_ID.");
+                  return;
+                }
+                const redirectUri = `${window.location.origin}/auth/callback`;
+                const scope = "openid email profile";
+                const url = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(
+                  clientId
+                )}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=${encodeURIComponent(
+                  scope
+                )}`;
+                window.location.href = url;
+              }}
+              className="rounded bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700"
+            >
+              Sign in with Google
+            </button>
+          </div>
+
           <form onSubmit={saveToken} className="flex flex-wrap items-end gap-2">
             <label className="flex-1 min-w-[260px]">
               <span className="mb-1 block text-xs text-muted-foreground">
