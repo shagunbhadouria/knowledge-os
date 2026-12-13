@@ -320,8 +320,32 @@ async def process_query(
         agent_path_query_types = {"CAUSAL", "TEMPORAL", "EXPERTISE", "COMPLEX"}
         use_agent_pipeline = query_type in agent_path_query_types
 
+    # Check query cache first (Phase 10)
+    try:
+        from app.database.redis import get_client as _get_redis_client
+
+        _redis_client = _get_redis_client()
+        cached = await get_cached_query(_redis_client, question, filters)
+        if cached is not None:
+            logger.info("query.cache_hit", question=question[:50])
+            return cached
+    except Exception:
+        logger.warning("query.cache_check_failed", exc_info=True)
+
     if use_agent_pipeline:
-        return await process_query_agent_pipeline(
+        result = await process_query_agent_pipeline(
             question, query_type=query_type, filters=filters
         )
-    return await process_query_hybrid(question, filters=filters)
+    else:
+        result = await process_query_hybrid(question, filters=filters)
+
+    # Store in cache (Phase 10)
+    try:
+        from app.database.redis import get_client as _get_redis_client
+
+        _redis_client = _get_redis_client()
+        await set_cached_query(_redis_client, question, filters, CACHE_VERSION, result)
+    except Exception:
+        logger.warning("query.cache_store_failed", exc_info=True)
+
+    return result

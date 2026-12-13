@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -36,6 +37,7 @@ from app.shared.constants import (
     INGESTION_READ_BLOCK_MS,
     INGESTION_RETRY_IDLE_MS,
     INGESTION_STREAM_NAME,
+    INGESTION_STREAM_TRIM_MAX_AGE_SECONDS,
 )
 from app.shared.event_schema import ProcessingState
 from app.shared.logger import get_logger
@@ -176,6 +178,25 @@ class StreamConsumer:
             (mid, fields) for _stream, items in reply or [] for mid, fields in items
         ]
 
+    async def trim_stream(self) -> None:
+        """Trim the stream to remove entries older than the configured age.
+
+        Uses XTRIM MINID by age to remove entries older than
+        INGESTION_STREAM_TRIM_MAX_AGE_SECONDS. This prevents unbounded
+        stream growth (Phase 10 tech debt fix).
+        """
+
+        client = redis_module.get_client()
+        cutoff_ms = int((time.time() - INGESTION_STREAM_TRIM_MAX_AGE_SECONDS) * 1000)
+        try:
+            await client.xtrim(
+                INGESTION_STREAM_NAME,
+                minid=f"{cutoff_ms}-0",
+                approximate=True,
+            )
+        except (RedisError, OSError) as exc:
+            logger.warning("ingest.stream_trim_failed", error=str(exc))
+
     async def run_once(self) -> int:
         """One poll: reclaim stale messages, then read new ones. Returns
         the number of messages handled (for tests and idle detection)."""
@@ -183,6 +204,8 @@ class StreamConsumer:
         messages = await self._reclaim() + await self._read_new()
         for message_id, fields in messages:
             await self._handle(message_id, fields)
+        # Trim old entries from the stream (Phase 10)
+        await self.trim_stream()
         return len(messages)
 
     async def run(self, stop: asyncio.Event) -> None:

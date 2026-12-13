@@ -97,6 +97,10 @@ CONFIDENCE_VERY_LOW_THRESHOLD = 0.30
 QUERY_CACHE_TTL_SECONDS = 300
 CACHE_VERSION = 1
 
+# --- Redis Streams trimming (Phase 10) ---
+# Trim stream entries older than this many seconds (XTRIM MINID by age).
+INGESTION_STREAM_TRIM_MAX_AGE_SECONDS = 86400
+
 # --- Rate limits (requests per minute unless noted) — Blueprint 2.4 ---
 RATE_LIMIT_AUTH_GOOGLE = "20/minute"
 RATE_LIMIT_AUTH_REFRESH = "30/minute"
