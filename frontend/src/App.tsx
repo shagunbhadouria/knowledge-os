@@ -10,6 +10,7 @@ import type { FormEvent } from "react";
 
 import {
   API_BASE_URL,
+  apiPost,
   clearStoredToken,
   getStoredToken,
   setStoredToken,
@@ -38,6 +39,43 @@ export function App() {
       setToken(saved);
       setTokenInput(saved);
     }
+  }, []);
+
+  // Handle the Google OAuth redirect: exchange the returned code for a session.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get("code");
+    if (!code) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const data = await apiPost<{ token: string }>(
+          "auth/google",
+          { code }
+        );
+        if (cancelled) return;
+        if (data?.token) {
+          setStoredToken(data.token);
+          setToken(data.token);
+          setTokenInput(data.token);
+        }
+      } catch {
+        // Leave the error visible via alert? Keep silent; user can retry.
+      } finally {
+        // Clean the code from the URL without reloading.
+        const url = new URL(window.location.href);
+        url.searchParams.delete("code");
+        url.searchParams.delete("scope");
+        url.searchParams.delete("authuser");
+        url.searchParams.delete("prompt");
+        window.history.replaceState({}, "", url.toString());
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const saveToken = (event: FormEvent) => {

@@ -365,6 +365,40 @@ async def get_node_support_facts(
     }
 
 
+async def list_all_relationships(
+    *, driver: AsyncDriver | None = None
+) -> list[dict[str, Any]]:
+    """Every directed relationship in the graph as {source, target, type}.
+
+    Backs the graph view's edge drawing: node ids are the natural keys
+    (Concept.name, Entity.canonical_name, Source.external_id, etc.) so
+    they line up with the `id` field GET /graph/nodes already returns.
+    """
+
+    driver = driver or get_driver()
+    async with driver.session() as session:
+        result = await session.run(
+            "MATCH (a)-[r]->(b) "
+            "RETURN DISTINCT "
+            "  coalesce(a.name, a.canonical_name, a.external_id, "
+            "           a.text, a.uid, toString(id(a))) AS source, "
+            "  coalesce(b.name, b.canonical_name, b.external_id, "
+            "           b.text, b.uid, toString(id(b))) AS target, "
+            "  type(r) AS type "
+            "ORDER BY source, target, type"
+        )
+        records = await result.data()
+
+    return [
+        {
+            "source": str(r["source"]),
+            "target": str(r["target"]),
+            "type": str(r["type"]),
+        }
+        for r in records
+    ]
+
+
 async def get_source_by_external_id(
     external_id: str, *, driver: AsyncDriver | None = None
 ) -> SourceNode | None:

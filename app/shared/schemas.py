@@ -165,6 +165,8 @@ class GraphNode(BaseModel):
 class GraphNodesResponse(BaseModel):
     nodes: list[GraphNode]
     total: int
+    links: list[dict[str, Any]] = []
+    relationships: list[dict[str, Any]] = []
 
 
 class NodeDetailResponse(BaseModel):
@@ -189,7 +191,7 @@ class DriftChange(BaseModel):
 class DriftResponse(BaseModel):
     drift_detected: bool
     summary: str
-    changes: list[DriftChange]
+    changes: list[dict[str, Any]]
 
 
 class Expert(BaseModel):

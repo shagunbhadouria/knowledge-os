@@ -123,10 +123,15 @@ async def test_list_nodes_requires_the_type_query_parameter(
 async def test_list_nodes_returns_nodes_and_total_for_a_valid_type(
     _auth_headers: dict[str, str],
 ) -> None:
-    with patch.object(
-        repository,
-        "list_nodes_by_label",
-        new=AsyncMock(return_value=([{"name": "PostgreSQL"}], 1)),
+    with (
+        patch.object(
+            repository,
+            "list_nodes_by_label",
+            new=AsyncMock(return_value=([{"name": "PostgreSQL"}], 1)),
+        ),
+        patch.object(
+            repository, "list_all_relationships", new=AsyncMock(return_value=[])
+        ),
     ):
         async with api_client() as client:
             response = await client.get(

@@ -17,7 +17,7 @@ never carry caller-controlled text into the query (R-54).
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from neo4j import AsyncDriver
@@ -102,6 +102,21 @@ async def counts_valid_at(
     return counts
 
 
+def _drift_node_key(node: dict[str, Any]) -> str:
+    """Stable identity for a node returned by drift queries."""
+
+    parts = []
+    for key in ("uid", "external_id", "name", "canonical_name", "text", "statement"):
+        value = node.get(key)
+        if value is not None:
+            parts.append(f"{key}:{value}")
+    parts.append(f"vf:{node.get('valid_from')}")
+    parts.append(f"vu:{node.get('valid_until')}")
+    if parts:
+        return "|".join(parts)
+    return repr(sorted(node.items()))
+
+
 async def drift_at_timestamp(
     concept: str,
     earlier: datetime,
@@ -122,45 +137,69 @@ async def drift_at_timestamp(
     label interpolation only, closed label set).
     """
 
-    _validate_label(concept)
-
     driver = driver or get_driver()
     async with driver.session() as session:
-        # Nodes that changed validity between the two timestamps:
-        # - valid_until in (earlier, later]  -> closed in the interval
-        # - valid_from > later               -> newly appeared
         result = await session.run(
-            "MATCH (n:Label) "
-            "WHERE n.valid_from <= datetime($later) "
-            "  AND (n.valid_until IS NULL OR n.valid_until > datetime($earlier)) "
-            "RETURN n ORDER BY n.valid_from",
+            "MATCH (c:Concept) "
+            "WHERE toLower(c.name) = toLower($concept) "
+            "   OR any(a IN coalesce(c.aliases, []) "
+            "          WHERE toLower(a) = toLower($concept)) "
+            "OPTIONAL MATCH (c)--(n) "
+            "WHERE n IS NOT NULL AND n.valid_from IS NOT NULL "
+            "WITH c, collect(DISTINCT n) AS neighbors "
+            "WITH [c] + neighbors AS allnodes "
+            "UNWIND allnodes AS node "
+            "WITH DISTINCT node "
+            "WHERE node.valid_from IS NOT NULL "
+            "  AND node.valid_from <= datetime($later) "
+            "  AND (node.valid_until IS NULL OR node.valid_until > datetime($earlier)) "
+            "RETURN node ORDER BY node.valid_from",
+            concept=concept,
             earlier=earlier.isoformat(),
             later=later.isoformat(),
         )
-        changed_nodes = [
-            _coerce_neo4j_datetimes(dict(record["n"])) for record in await result.data()
-        ]
+        records = await result.data()
 
-        # Separate into: closed (valid_at_earlier but not valid_at_later)
-        # and newly_appeared (first valid_at_later)
-        older_valid: list[dict[str, Any]] = []
-        accounted_ids: set[str] = set()
+    nodes: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for record in records:
+        node = _coerce_neo4j_datetimes(dict(record["node"]))
+        key = _drift_node_key(node)
+        if key in seen:
+            continue
+        seen.add(key)
+        nodes.append(node)
 
-        for node in changed_nodes:
-            node_id = str(node.get("uid", ""))
-            # If node was valid at earlier but not at later, it closed
+    def _aware(value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value
+
+    earlier_aware = _aware(earlier)
+    later_aware = _aware(later)
+
+    older_valid: list[dict[str, Any]] = []
+    newer_valid: list[dict[str, Any]] = []
+    for node in nodes:
+        valid_from = _aware(node.get("valid_from"))
+        valid_until = _aware(node.get("valid_until"))
+        if valid_from is None or earlier_aware is None or later_aware is None:
+            continue
+        valid_at_earlier = valid_from <= earlier_aware and (
+            valid_until is None or valid_until > earlier_aware
+        )
+        valid_at_later = valid_from <= later_aware and (
+            valid_until is None or valid_until > later_aware
+        )
+        if valid_at_earlier and not valid_at_later:
             older_valid.append(node)
-            accounted_ids.add(node_id)
+        elif (not valid_at_earlier) and valid_at_later:
+            newer_valid.append(node)
 
-        # Remaining changed nodes are newly appearing
-        newer_valid: list[dict[str, Any]] = [
-            node
-            for node in changed_nodes
-            if str(node.get("uid", "")) not in accounted_ids
-        ]
-
-        return {
-            "changes": older_valid + newer_valid,
-            "older_valid": older_valid,
-            "newer_valid": newer_valid,
-        }
+    return {
+        "changes": older_valid + newer_valid,
+        "older_valid": older_valid,
+        "newer_valid": newer_valid,
+    }

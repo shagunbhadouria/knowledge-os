@@ -51,7 +51,7 @@ Decision Log.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
@@ -245,8 +245,31 @@ async def list_nodes(
         )
         for props in properties_list
     ]
-    data = GraphNodesResponse(nodes=nodes, total=total)
+    node_ids = {node.id for node in nodes}
+    all_relationships = await repository.list_all_relationships()
+    links = [
+        rel
+        for rel in all_relationships
+        if rel["source"] in node_ids and rel["target"] in node_ids
+    ]
+    data = GraphNodesResponse(
+        nodes=nodes, total=total, links=links, relationships=links
+    )
     return Envelope.ok(data, request_id=request.state.request_id)
+
+
+@router.get("/graph/relationships", response_model=Envelope[dict[str, Any]])
+@limiter.limit(RATE_LIMIT_GRAPH_READ)
+async def list_relationships(
+    request: Request,
+    response: Response,
+    claims: _Claims,
+) -> Envelope[dict[str, Any]]:
+    """All relationships in the graph, for drawing connections."""
+
+    links = await repository.list_all_relationships()
+    payload = {"links": links, "relationships": links}
+    return Envelope.ok(payload, request_id=request.state.request_id)
 
 
 @router.get("/graph/node/{node_id}", response_model=Envelope[NodeDetailResponse])

@@ -19,7 +19,7 @@ from typing import Literal
 def _matches_any_pattern(question: str, patterns: frozenset) -> bool:  # type: ignore[type-arg]
     """Check if the question matches any word-boundary regex pattern.
 
-    Uses  word boundaries to prevent substring matches (e.g. "know"
+    Uses \b word boundaries to prevent substring matches (e.g. "know"
     not matching inside "knowledge"). Returns True if any pattern matches.
     """
     q = question.strip().lower()
@@ -87,11 +87,11 @@ _EXPERTISE_PHRASES = frozenset(
 # Word-boundary regex patterns for EXPERTISE (prevents substring matches)
 _EXPERTISE_BOUNDARY_PATTERNS = frozenset(
     {
-        r"who knows",
-        r"who is the expert",
-        r"who should I ask",
-        r"who worked on",
-        r"who owns",
+        r"\bwho knows\b",
+        r"\bwho is the expert\b",
+        r"\bwho should I ask\b",
+        r"\bwho worked on\b",
+        r"\bwho owns\b",
     }
 )
 

@@ -26,7 +26,7 @@ _TEST_ENV: dict[str, str] = {
     "OLLAMA_BASE_URL": "http://localhost:11434",
     "GOOGLE_CLIENT_ID": "test.apps.googleusercontent.com",
     "GOOGLE_CLIENT_SECRET": "test-secret",
-    "GOOGLE_REDIRECT_URI": "http://localhost:3001/api/v1/auth/google/callback",
+    "GOOGLE_REDIRECT_URI": "http://localhost:3000/auth/callback",
     # Rule R-61/R-63: PyJWT with RS256 needs real PEM-formatted keys -
     # plain placeholder strings ("test-private-key") fail signing at
     # runtime, not at import time, so every JWT-touching test would
