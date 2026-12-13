@@ -164,6 +164,14 @@ async def process_raw_event(
         privacy_level=level.value,
         neo4j_node_ids=created_node_ids,
     )
+    # Invalidate query cache on new data ingestion (Phase 10)
+    try:
+        from app.database.redis import get_client as _get_redis_client
+        from app.query.service import invalidate_query_cache
+
+        await invalidate_query_cache(_get_redis_client())
+    except Exception:
+        logger.warning("ingest.cache_invalidation_skipped", exc_info=True)
     logger.info(
         "ingest.processed",
         external_id=external_id,

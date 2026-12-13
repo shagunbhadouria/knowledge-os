@@ -109,6 +109,20 @@ async def set_cached_query(
     )
 
 
+async def invalidate_query_cache(redis_client: Any) -> None:
+    """Invalidate all cached query results (Phase 10).
+
+    Called when new data is ingested to ensure stale answers are not served.
+    """
+
+    try:
+        keys = await redis_client.keys("query:*")
+        if keys:
+            await redis_client.delete(*keys)
+    except Exception:
+        logger.warning("query.cache_invalidation_failed", exc_info=True)
+
+
 # ---------------------------------------------------------------------------
 # Agent pipeline path (Phase 8)
 # ---------------------------------------------------------------------------
