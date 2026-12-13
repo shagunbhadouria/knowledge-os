@@ -172,10 +172,11 @@ def reflection(state: dict[str, Any], /) -> dict[str, Any]:
     """
     state = dict(state)
     if state.get("self_reflection_triggered", False):
-        # In a full implementation, this would re-trigger retrieval
-        # with different parameters or a different specialist.
-        # For now, just mark that reflection occurred.
-        pass
+        # Mark that reflection occurred and increment loop count
+        # The pipeline will handle re-routing based on reflection_loops
+        state = increment_reflection_loops(state)
+        # Clear self_reflection_triggered so it doesn't re-trigger immediately
+        state = set_self_reflection_triggered(state, False)
     return state
 
 

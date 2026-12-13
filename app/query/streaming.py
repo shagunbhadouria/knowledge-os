@@ -46,6 +46,13 @@ async def stream_query(
 
     fused = list(result.get("fused_results") or [])
     yield sse(
+        "agent_status",
+        {
+            "agents_used": list(result.get("agents_used", [])),
+            "query_type": result.get("query_type", "FACTUAL"),
+        },
+    )
+    yield sse(
         "retrieval_context",
         {
             "query_type": result.get("query_type", "FACTUAL"),

@@ -40,6 +40,7 @@ from app.shared.constants import (
     CACHE_VERSION,
     QUERY_CACHE_TTL_SECONDS,
 )
+from app.shared.llm_client import LLMUnavailableError
 from app.shared.logger import get_logger
 
 logger = get_logger(__name__)
@@ -150,7 +151,7 @@ def _agents_used(state: dict[str, Any]) -> list[str]:
     return agents
 
 
-def _llm_answer(question: str, fused: list[dict[str, Any]]) -> str | None:
+async def _llm_answer(question: str, fused: list[dict[str, Any]]) -> str | None:
     """Ask the configured LLM for an answer, or None when none is available."""
 
     from app.config import get_settings
@@ -158,18 +159,22 @@ def _llm_answer(question: str, fused: list[dict[str, Any]]) -> str | None:
     if not get_settings().nvidia_api_key:
         return None
 
-    from app.agents.llm_router import Provider, call_llm
+    from app.shared.llm_client import chat_completion
 
     context = "\n".join(text for node in fused if (text := _node_text(node)))
     prompt = (
         "Context:\n" + context + "\n\nQuestion: " + question + "\n"
         "Answer only from the context above."
     )
-    result, error = call_llm(prompt, provider=Provider.NVIDIA)
-    if error is not None:
-        logger.warning("agent_path.llm_error", error=error)
+    try:
+        result = await chat_completion(
+            model="nvidia-fast",
+            messages=[{"role": "user", "content": prompt}],
+            max_tokens=512,
+        )
+    except LLMUnavailableError:
         return None
-    content = result.get("content")
+    content = result.text
     return content.strip() if isinstance(content, str) and content.strip() else None
 
 
@@ -194,6 +199,12 @@ async def process_query_agent_pipeline(
     fused = list(retrieval.get("fused_results") or [])
     qtype = query_type or str(retrieval.get("query_type") or "FACTUAL")
 
+    # Publish initial agent status (coordinator only) before the pipeline runs
+    await _publish_agent_status(
+        {"query_type": qtype, "agents_used": [_COORDINATOR_AGENT], "confidence": 0.0},
+        question,
+    )
+
     state = run_agent_pipeline(
         query=question,
         query_type=qtype,
@@ -205,7 +216,7 @@ async def process_query_agent_pipeline(
         fused=fused,
         query_type=qtype,
         agents_used=_agents_used(state),
-        llm_answer=_llm_answer(question, fused),
+        llm_answer=await _llm_answer(question, fused),
     )
     result = {
         **payload,
@@ -216,6 +227,7 @@ async def process_query_agent_pipeline(
         "formatted_output": payload,
         "state": state,
     }
+    # Publish final agent status with all agents that ran
     await _publish_agent_status(result, question)
     return result
 
@@ -276,7 +288,7 @@ async def process_query_hybrid(
         fused=fused,
         query_type=qtype,
         agents_used=[_HYBRID_AGENT],
-        llm_answer=_llm_answer(question, fused),
+        llm_answer=await _llm_answer(question, fused),
     )
     return {
         **retrieval,
