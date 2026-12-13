@@ -204,9 +204,15 @@ class StreamConsumer:
 
         messages = await self._reclaim() + await self._read_new()
         for message_id, fields in messages:
-            await self._handle(message_id, fields)
+            try:
+                await self._handle(message_id, fields)
+            except PyMongoError as exc:
+                logger.error("ingest.mongo_error", error=str(exc), exc_info=True)
         # Trim old entries from the stream (Phase 10)
-        await self.trim_stream()
+        try:
+            await self.trim_stream()
+        except PyMongoError as exc:
+            logger.error("ingest.mongo_error", error=str(exc), exc_info=True)
         return len(messages)
 
     async def run(self, stop: asyncio.Event) -> None:
