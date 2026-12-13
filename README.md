@@ -28,6 +28,60 @@ Phases 0–11 are merged on master. Phase 12 (demo) is in progress on feature/ph
 
 See [CHANGELOG.md](CHANGELOG.md) for the full per-phase detail, decisions, and verification status.
 
+## macOS / Linux Setup
+
+### Prerequisites
+
+- [Docker](https://www.docker.com/) installed and running
+- [Node.js](https://nodejs.org/) (v18+) for frontend
+- [Python 3.12](https://www.python.org/downloads/) for backend
+
+### 1. Start Infrastructure (Docker Compose)
+
+```bash
+docker compose up -d mongodb neo4j redis
+docker compose ps
+```
+
+### 2. Configure Environment Variables
+
+```bash
+cp .env.example .env
+# Edit .env with your preferred values
+```
+
+### 3. Run Database Migrations
+
+```bash
+python -c "import asyncio; from app.database.schema import apply_schema; from app.database.mongodb import ensure_vector_search_index; from app.database.redis import ensure_streams; asyncio.run(apply_schema()); asyncio.run(ensure_vector_search_index()); asyncio.run(ensure_streams())"
+```
+
+### 4. Seed Demo Data
+
+```bash
+python -m app.database.seeds
+```
+
+### 5. Run the Backend API
+
+```bash
+python -m uvicorn app.main:app --host 127.0.0.1 --port 3001 --reload
+```
+
+### 6. Run the Frontend
+
+```bash
+cd frontend && npm install && npm run dev
+```
+
+### 7. Generate a Dev Token
+
+```bash
+python scripts/dev_token.py
+```
+
+---
+
 ## Windows PowerShell Setup
 
 ### Prerequisites
@@ -77,7 +131,7 @@ notepad .env
 
 ```powershell
 # Run migrations (Neo4j constraints/indexes, MongoDB Vector Search, Redis Streams)
-.venv\Scripts\python.exe -m app.database.migrate
+python -c "import asyncio; from app.database.schema import apply_schema; from app.database.mongodb import ensure_vector_search_index; from app.database.redis import ensure_streams; asyncio.run(apply_schema()); asyncio.run(ensure_vector_search_index()); asyncio.run(ensure_streams())"
 # This is idempotent — safe to rerun
 ```
 
@@ -135,7 +189,7 @@ curl -N http://localhost:3001/api/v1/query/stream?query=What%20is%20PostgreSQL%
 docker compose up -d mongodb neo4j redis
 
 # Run migrations
-.venv\Scripts\python.exe -m app.database.migrate
+python -c "import asyncio; from app.database.schema import apply_schema; from app.database.mongodb import ensure_vector_search_index; from app.database.redis import ensure_streams; asyncio.run(apply_schema()); asyncio.run(ensure_vector_search_index()); asyncio.run(ensure_streams())"
 
 # Seed demo data
 .venv\Scripts\python.exe -m app.database.seeds.run
@@ -153,7 +207,7 @@ cd frontend && npm run dev
 **First-time setup, in order:**
 1. `docker compose up -d mongodb neo4j redis` — starts the 5 Docker Compose services
 2. `copy .env.example .env` — configure environment variables
-3. `.venv\Scripts\python.exe -m app.database.migrate` — provision infrastructure (idempotent)
+3. `python -c "import asyncio; from app.database.schema import apply_schema; from app.database.mongodb import ensure_vector_search_index; from app.database.redis import ensure_streams; asyncio.run(apply_schema()); asyncio.run(ensure_vector_search_index()); asyncio.run(ensure_streams())"` — provision infrastructure (idempotent)
 4. `.venv\Scripts\python.exe -m app.database.seeds.run` — load fixed demo dataset
 5. `.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 3001 --reload` — start backend API
 6. `cd frontend && npm install && npm run dev` — start frontend

@@ -271,7 +271,15 @@ async def write_event(
             # encode() returns one row per input text. A single text is one
             # row, so the vector IS the result: indexing [0] stored a float
             # instead of the 384-d embedding (Phase 4 fix).
-            vector = model.encode(concept_name, normalize_embeddings=True).tolist()
+            # Use asyncio.to_thread to avoid blocking the event loop (Phase 10).
+            import asyncio
+            from typing import Any as _Any
+
+            def _encode(m: _Any, c: str) -> list[float]:
+                result = m.encode(c, normalize_embeddings=True).tolist()
+                return list(result)
+
+            vector = await asyncio.to_thread(_encode, model, concept_name)
             await insert_embedding(
                 raw_event_id=event.external_id,
                 neo4j_node_id=f"concept:{concept_name}",

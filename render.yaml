@@ -1,48 +1,60 @@
-service:
-  name: omnirag
-  env: python
-  plan: free
-  rootDir: ./app
-
-  # Auto-deploy on push to main
-  autoDeployBranch: ""
-  autoDeployConditions:
-
-  # Health checks
-  healthCheckPath: /health
-  healthCheckTimeout: 5
-  healthCheckInterval: 5
-
-  # Service limits
-  instanceCount: 1
-  autoStopMinutes: 30
-  autoStartEnabled: true
-
-  # Environment variables from .env file
-  envVars:
-    MONGODB_URI: ${process.MONGODB_URI}
-    NEO4J_URI: ${process.NEO4J_URI}
-    NEO4J_USERNAME: ${process.NEO4J_USERNAME}
-    NEO4J_PASSWORD: ${process.NEO4J_PASSWORD}
-    REDIS_URL: ${process.REDIS_URL}
-    NVIDIA_API_KEY: ${process.NVIDIA_API_KEY}
-    NVIDIA_BASE_URL: ${process.NVIDIA_BASE_URL}
-    NVIDIA_MODEL_FAST: ${process.NVIDIA_MODEL_FAST}
-    NVIDIA_MODEL_SMART: ${process.NVIDIA_MODEL_SMART}
-    OLLAMA_BASE_URL: ${process.OLLAMA_BASE_URL}
-    GOOGLE_CLIENT_ID: ${process.GOOGLE_CLIENT_ID}
-    GOOGLE_CLIENT_SECRET: ${process.GOOGLE_CLIENT_SECRET}
-    GOOGLE_REDIRECT_URI: ${process.GOOGLE_REDIRECT_URI}
-    JWT_PRIVATE_KEY: ${process.JWT_PRIVATE_KEY}
-    JWT_PUBLIC_KEY: ${process.JWT_PUBLIC_KEY}
-    JWT_ALGORITHM: ${process.JWT_ALGORITHM}
-    JWT_ACCESS_TOKEN_EXPIRY_MINUTES: ${process.JWT_ACCESS_TOKEN_EXPIRY_MINUTES}
-    JWT_REFRESH_TOKEN_EXPIRY_DAYS: ${process.JWT_REFRESH_TOKEN_EXPIRY_DAYS}
-    GITHUB_WEBHOOK_SECRET: ${process.GITHUB_WEBHOOK_SECRET}
-    SLACK_SIGNING_SECRET: ${process.SLACK_SIGNING_SECRET}
-    GRAPH_EXPANSION_HOPS: ${process.GRAPH_EXPANSION_HOPS}
-    KTD_INACTIVITY_DAYS: ${process.KTD_INACTIVITY_DAYS}
-    FRONTEND_URL: ${process.FRONTEND_URL}
-    LOG_LEVEL: ${process.LOG_LEVEL}
-    PORT: ${process.PORT}
-    NODE_ENV: ${process.NODE_ENV}
+services:
+  - type: web
+    name: omnirag-api
+    env: python
+    plan: free
+    rootDir: .
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: MONGODB_URI
+        sync: false
+      - key: NEO4J_URI
+        sync: false
+      - key: NEO4J_USERNAME
+        sync: false
+      - key: NEO4J_PASSWORD
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: NVIDIA_API_KEY
+        sync: false
+      - key: NVIDIA_BASE_URL
+        value: https://integrate.api.nvidia.com/v1
+      - key: NVIDIA_MODEL_FAST
+        value: nvidia/nemotron-3-nano-30b-a3b
+      - key: NVIDIA_MODEL_SMART
+        value: nvidia/llama-3.1-nemotron-70b-instruct
+      - key: OLLAMA_BASE_URL
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
+        sync: false
+      - key: JWT_PRIVATE_KEY
+        sync: false
+      - key: JWT_PUBLIC_KEY
+        sync: false
+      - key: JWT_ALGORITHM
+        value: RS256
+      - key: JWT_ACCESS_TOKEN_EXPIRY_MINUTES
+        value: "15"
+      - key: JWT_REFRESH_TOKEN_EXPIRY_DAYS
+        value: "7"
+      - key: GITHUB_WEBHOOK_SECRET
+        sync: false
+      - key: SLACK_SIGNING_SECRET
+        sync: false
+      - key: GRAPH_EXPANSION_HOPS
+        value: "2"
+      - key: KTD_INACTIVITY_DAYS
+        value: "14"
+      - key: FRONTEND_URL
+        sync: false
+      - key: LOG_LEVEL
+        value: INFO
+      - key: NODE_ENV
+        value: production

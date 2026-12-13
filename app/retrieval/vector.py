@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.database.mongodb import get_embeddings_collection
-from app.entity_resolution.stage2_semantic import cosine, embed_text
+from app.entity_resolution.stage2_semantic import async_embed_text, cosine
 from app.retrieval.results import make_item
 
 # ---------------------------------------------------------------------------
@@ -50,7 +50,7 @@ async def vector_search(
     if not documents:
         return []
 
-    query_vector = embed_text(query_text)
+    query_vector = await async_embed_text(query_text)
     scored: list[tuple[float, dict[str, Any]]] = []
     for document in documents:
         vector = document.get("embedding") or []
@@ -99,7 +99,7 @@ async def vector_search_with_fallback(
     if not vectors:
         return []
 
-    query_vector = embed_text(query_text)
+    query_vector = await async_embed_text(query_text)
     scored: list[tuple[float, dict[str, Any]]] = []
     for entry in vectors:
         embedding = entry.get("embedding")
