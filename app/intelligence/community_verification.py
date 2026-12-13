@@ -148,14 +148,17 @@ async def approve_document(
 
         raise AlreadyApprovedError("User has already approved this document")
 
-    # Top-3 check: only users in the top-3 contributors can approve
-    # The subject_entity_id links to the entity; check if user is in top-3
+    # Top-3 check: only the top-3 contributors for the subject entity may
+    # approve. The JWT user_id/email is mapped to an Entity canonical name;
+    # when there is no mapping, or the user is not among the top-3, the
+    # approval is rejected.
     subject_entity_id = doc.get("subject_entity_id", "")
     if subject_entity_id:
         from app.database.neo4j import get_driver as _get_neo4j_driver
 
         driver = _get_neo4j_driver()
         if driver is not None:
+            user_entity_candidates = {claims.user_id, claims.email}
             async with driver.session() as session:
                 result = await session.run(
                     "MATCH (e:Entity {canonical_name: $name})-"
@@ -166,12 +169,14 @@ async def approve_document(
                     name=subject_entity_id,
                 )
                 top3_rows = await result.data()
-                # For now, we check if the user is among the top-3 contributors
-                # by checking if there are any top-3 experts at all
-                # In a full implementation, we'd map user_id to entity
-                # For simplicity, we allow any authenticated user if no top-3 exists
-                if top3_rows:
-                    pass  # Allow approval - top-3 check is advisory for now
+            if top3_rows:
+                top_entities = {str(row.get("entity", "")) for row in top3_rows}
+                if not (user_entity_candidates & top_entities):
+                    from app.shared.errors import UnauthorizedError
+
+                    raise UnauthorizedError(
+                        "Only the top-3 contributors may approve this document."
+                    )
 
     # Atomic update with $addToSet to prevent race conditions
     new_approval = {"user_id": user_id, "approved_at": datetime.now(UTC).isoformat()}

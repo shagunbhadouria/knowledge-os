@@ -25,6 +25,7 @@ keyword level, the LLM level and which path decided, and startup logs
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import re
 import time
@@ -44,6 +45,23 @@ from app.shared.event_schema import PrivacyLevel
 from app.shared.logger import get_logger
 
 logger = get_logger(__name__)
+
+# Per-task flag recording whether the local Ollama privacy classifier was
+# available for the most recent classify_privacy() call. The ingestion
+# pipeline reads it to decide whether external (NVIDIA) LLM calls must be
+# skipped for that event (Group 4): when Ollama is down, content that the
+# keyword layer did not flag is still ingested, but it must not be sent to
+# an external API.
+_ollama_available: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "ollama_available", default=True
+)
+
+
+def ollama_available() -> bool:
+    """Whether Ollama answered the last classify_privacy() call."""
+
+    return _ollama_available.get()
+
 
 # Least -> most restrictive. Index is the 'strictness'.
 PRIVACY_LEVEL_ORDER: tuple[PrivacyLevel, ...] = (
@@ -152,6 +170,7 @@ async def classify_privacy(text: str) -> PrivacyLevel:
     keyword_level = classify_with_keywords(text)
     started = time.perf_counter()
     try:
+        _ollama_available.set(True)
         llm_level = parse_ollama_level(await _ask_ollama(text))
         # R-96: every LLM call is logged with model, latency and result.
         # Deliberately NOT the prompt/response text: that is the private
@@ -167,7 +186,13 @@ async def classify_privacy(text: str) -> PrivacyLevel:
             level=llm_level.value if llm_level else None,
         )
     except Exception:  # noqa: BLE001 - any Ollama failure => keyword fallback
+        _ollama_available.set(False)
         logger.warning("privacy.ollama_unavailable_using_keywords", exc_info=True)
+        logger.info(
+            "privacy.external_calls_skipped",
+            reason="ollama_unavailable",
+            level=keyword_level.value,
+        )
         _log_decision(
             level=keyword_level,
             keyword_level=keyword_level,

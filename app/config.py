@@ -78,6 +78,12 @@ class Settings(BaseSettings):
     google_client_id: str = Field(alias="GOOGLE_CLIENT_ID")
     google_client_secret: str = Field(alias="GOOGLE_CLIENT_SECRET")
     google_redirect_uri: str = Field(alias="GOOGLE_REDIRECT_URI")
+    # Email/domain allowlist for Google sign-in (Group 4). Comma-separated.
+    # Empty means allow all (backward compatible).
+    allowed_emails: str = Field(default="", alias="ALLOWED_EMAILS")
+    allowed_domains: str = Field(default="", alias="ALLOWED_DOMAINS")
+    google_allowed_emails: str = Field(default="", alias="GOOGLE_ALLOWED_EMAILS")
+    google_allowed_domains: str = Field(default="", alias="GOOGLE_ALLOWED_DOMAINS")
     jwt_private_key: str = Field(alias="JWT_PRIVATE_KEY")
     jwt_public_key: str = Field(alias="JWT_PUBLIC_KEY")
     jwt_algorithm: str = Field(default="RS256", alias="JWT_ALGORITHM")

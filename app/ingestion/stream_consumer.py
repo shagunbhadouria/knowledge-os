@@ -22,6 +22,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import structlog
+from pymongo.errors import PyMongoError
 from redis.exceptions import RedisError, ResponseError
 
 from app.database import redis as redis_module
@@ -225,7 +226,7 @@ class StreamConsumer:
                     await redis_module.ensure_streams()
                 else:
                     await self._backoff(stop, exc)
-            except (RedisError, OSError) as exc:
+            except (RedisError, OSError, PyMongoError) as exc:
                 await self._backoff(stop, exc)
         logger.info("ingest.consumer_stopped", consumer=self.name)
 

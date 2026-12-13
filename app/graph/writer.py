@@ -261,7 +261,7 @@ def _extract_concepts_rule_based(content: str) -> list[str]:
     return result
 
 
-async def extract_concepts(event: UnifiedEvent) -> list[str]:
+async def extract_concepts(event: UnifiedEvent, *, skip_llm: bool = False) -> list[str]:
     """Concepts this event is about, deduplicated, order preserved.
 
     Prefers explicit metadata, then LLM extraction from the content, then a
@@ -280,7 +280,10 @@ async def extract_concepts(event: UnifiedEvent) -> list[str]:
         if unique:
             return unique
 
-    topics = await _extract_concepts_via_llm(event.content)
+    if skip_llm:
+        topics = []
+    else:
+        topics = await _extract_concepts_via_llm(event.content)
     if not topics:
         topics = _extract_concepts_rule_based(event.content)
     if topics:
@@ -540,6 +543,7 @@ async def write_event(
     canonical_entity: str | None = None,
     driver: AsyncDriver | None = None,
     privacy_level: str | PrivacyLevel | None = None,
+    skip_llm: bool = False,
 ) -> GraphWriteResult:
     """Write one event into the graph. Safe to call twice for one event."""
 
@@ -554,7 +558,7 @@ async def write_event(
         logger.info("graph.write_replayed", external_id=event.external_id)
 
     now = datetime.now(UTC)
-    concept_names = await extract_concepts(event)
+    concept_names = await extract_concepts(event, skip_llm=skip_llm)
     weight = _EXPERTISE_WEIGHTS[classification.message_type]
     claims = extract_claims(event.content)
 

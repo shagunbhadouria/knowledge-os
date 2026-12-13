@@ -7,6 +7,8 @@ modules per the module dependency rules.
 
 from __future__ import annotations
 
+from typing import Any
+
 from authlib.integrations.httpx_client import AsyncOAuth2Client
 
 from app.auth.jwt_service import TokenPair, issue_token_pair
@@ -16,6 +18,46 @@ from app.shared.errors import InvalidOAuthCodeError
 from app.shared.logger import get_logger
 
 logger = get_logger(__name__)
+
+
+def _allowed_values(settings: Any, *attr_names: str) -> list[str]:
+    """Collect comma-separated allowlist entries from any of the
+    supported settings attributes (empty/missing -> [])."""
+
+    values: list[str] = []
+    for attr in attr_names:
+        raw = getattr(settings, attr, "") or ""
+        values.extend(
+            item.strip().lower() for item in str(raw).split(",") if item.strip()
+        )
+    return values
+
+
+def _enforce_allowlist(email: str) -> None:
+    """Raise UnauthorizedError when an email/domain allowlist is configured
+    and the signing-in email is not on it. An empty allowlist allows all
+    (backward compatible)."""
+
+    from app.shared.errors import UnauthorizedError
+
+    settings = get_settings()
+    allowed_emails = _allowed_values(
+        settings, "allowed_emails", "google_allowed_emails"
+    )
+    allowed_domains = _allowed_values(
+        settings, "allowed_domains", "google_allowed_domains"
+    )
+    if not allowed_emails and not allowed_domains:
+        return
+
+    normalized_email = email.strip().lower()
+    domain = normalized_email.rsplit("@", 1)[-1] if "@" in normalized_email else ""
+    if normalized_email in allowed_emails:
+        return
+    if domain and domain in allowed_domains:
+        return
+    raise UnauthorizedError("Email address is not allowed to sign in.")
+
 
 # Verified live against Google's current OpenID Connect Discovery
 # document (https://accounts.google.com/.well-known/openid-configuration)
@@ -63,6 +105,8 @@ async def exchange_google_code(code: str) -> TokenPair:
         raise InvalidOAuthCodeError(
             "Google OAuth code exchange failed. Request a new code and retry."
         ) from exc
+
+    _enforce_allowlist(email)
 
     user = await upsert_user_from_google(google_sub=google_sub, email=email, name=name)
     logger.info("auth.google_login", user_email=user["email"])

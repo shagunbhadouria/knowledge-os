@@ -192,6 +192,7 @@ async def classify_message(
     *,
     source_type: SourceType,
     client: httpx2.AsyncClient | None = None,
+    skip_llm: bool = False,
 ) -> Classification:
     """Classify one message, preferring the LLM and always able to finish.
 
@@ -203,6 +204,19 @@ async def classify_message(
 
     rule_result = classify_rule_based(text, source_type=source_type)
     settings = get_settings()
+
+    if skip_llm:
+        logger.info(
+            "classifier.fallback.rule_based",
+            reason="privacy_ollama_unavailable",
+            message_type=rule_result.message_type,
+        )
+        return Classification(
+            message_type=rule_result.message_type,
+            confidence=rule_result.confidence,
+            method="rule_based",
+            fallback_reason="privacy_ollama_unavailable",
+        )
 
     if not settings.nvidia_api_key:
         logger.info(

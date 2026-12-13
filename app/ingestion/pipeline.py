@@ -42,7 +42,11 @@ from app.graph.writer import (
     neo4j_node_ids,
     write_event,
 )
-from app.ingestion.privacy_classifier import EXCLUDED_PRIVACY_LEVELS, classify_privacy
+from app.ingestion.privacy_classifier import (
+    EXCLUDED_PRIVACY_LEVELS,
+    classify_privacy,
+    ollama_available,
+)
 from app.shared.errors import NotFoundError
 from app.shared.event_schema import ProcessingState, UnifiedEvent
 from app.shared.logger import get_logger
@@ -65,8 +69,12 @@ class ProcessingOutcome(StrEnum):
     ALREADY_DONE = "already_done"
 
 
-async def _default_classify(event: UnifiedEvent) -> Classification:
-    return await classify_message(event.content, source_type=event.source_type)
+async def _default_classify(
+    event: UnifiedEvent, *, skip_llm: bool = False
+) -> Classification:
+    return await classify_message(
+        event.content, source_type=event.source_type, skip_llm=skip_llm
+    )
 
 
 async def _default_resolve_author(event: UnifiedEvent) -> str | None:
@@ -96,12 +104,14 @@ async def _default_write(
     classification: Classification,
     canonical_entity: str | None,
     privacy_level: str | None = None,
+    skip_llm: bool = False,
 ) -> GraphWriteResult:
     return await write_event(
         event,
         classification=classification,
         canonical_entity=canonical_entity,
         privacy_level=privacy_level,
+        skip_llm=skip_llm,
     )
 
 
@@ -132,6 +142,13 @@ async def process_raw_event(
 
     external_id = str(doc["external_id"])
     level = await classify_privacy(str(doc["normalized_event"]["content"]))
+    skip_external_calls = not ollama_available()
+    if skip_external_calls:
+        logger.info(
+            "privacy.external_calls_skipped_for_event",
+            external_id=external_id,
+            reason="ollama_unavailable",
+        )
 
     if level in EXCLUDED_PRIVACY_LEVELS:
         await update_raw_event_processing_status(
@@ -155,11 +172,23 @@ async def process_raw_event(
         )
         return ProcessingOutcome.CLASSIFIED
 
-    classification = await (classify or _default_classify)(event)
+    if classify is None:
+        classification = await _default_classify(event, skip_llm=skip_external_calls)
+    else:
+        classification = await classify(event)
     canonical_entity = await (resolve_author or _default_resolve_author)(event)
-    result = await (write or _default_write)(
-        event, classification, canonical_entity, privacy_level=level.value
-    )
+    if write is None:
+        result = await _default_write(
+            event,
+            classification,
+            canonical_entity,
+            privacy_level=level.value,
+            skip_llm=skip_external_calls,
+        )
+    else:
+        result = await write(
+            event, classification, canonical_entity, privacy_level=level.value
+        )
 
     # Blueprint 2.7 step 12: store the node ids the write created. They
     # were never persisted, so GET /ingest/status always said 0 nodes.
