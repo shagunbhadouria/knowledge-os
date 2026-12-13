@@ -24,39 +24,51 @@ def decision_keywords_found(query_lower: str) -> bool:
     return any(kw in query_lower for kw in keywords)
 
 
-def lookup_decision_by_keywords(query: str, driver: Any) -> str | None:
+async def lookup_decision_by_keywords(query: str, driver: Any = None) -> str | None:
     """Look up a Decision node from the graph by keyword matching.
 
-    In production this would query Neo4j. For Phase 8 we attempt a search;
-    if nothing is found the pipeline falls back gracefully.
+    Searches real Decision nodes in Neo4j. Returns the decision's uid,
+    or None when no decision matches or no driver is available.
     """
-    # Simple keyword match against known seeded decisions for Phase 8 demo.
-    # In production this would query Neo4j via graph_expansion.
-    known_decisions = [
-        "decision:746c5ac5de4253c6895b9461208ae258",
-        "decision:old",
-    ]
-    q_lower = query.lower()
-    keywords = ["move", "postgresql", "mongodb"]
-    for d_id in known_decisions:
+    if driver is None:
         try:
-            import importlib
+            from app.database.neo4j import get_driver
 
-            mod = importlib.import_module("app.database.neo4j_repo")
-            Neo4jRepository = mod.Neo4jRepository
-            repo = Neo4jRepository()
+            driver = get_driver()
+        except Exception:  # noqa: BLE001
+            return None
+    if driver is None:
+        return None
 
-            d = repo.get_by_id(d_id)
-            if d and q_lower in d.get("statement", "").lower():
-                return d_id
-        except Exception:
-            pass
-    if any(kw in q_lower for kw in keywords):
-        return "decision:746c5ac5de4253c6895b9461208ae258"
+    q_lower = query.lower()
+    tokens = [t for t in q_lower.split() if len(t) >= 3]
+    try:
+        async with driver.session() as session:
+            result = await session.run(
+                "MATCH (d:Decision) "
+                "RETURN d.uid AS uid, d.statement AS statement "
+                "ORDER BY d.decided_at DESC"
+            )
+            rows = await result.data()
+    except Exception:  # noqa: BLE001
+        from app.shared.logger import get_logger
+
+        get_logger(__name__).warning(
+            "lookup_decision_by_keywords.failed", exc_info=True
+        )
+        return None
+
+    for row in rows:
+        statement = str(row.get("statement") or "").lower()
+        uid = row.get("uid")
+        if uid is None:
+            continue
+        if q_lower in statement or any(tok in statement for tok in tokens):
+            return str(uid)
     return None
 
 
-def _find_causal_chain(decision_id: str, driver: Any = None) -> dict[str, Any]:
+async def _find_causal_chain(decision_id: str, driver: Any = None) -> dict[str, Any]:
     """Find the causal chain stemming from a Decision node.
 
     Returns the CAUSED edges and Concept nodes reachable from the Decision,
@@ -89,7 +101,7 @@ def _find_causal_chain(decision_id: str, driver: Any = None) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def run(state: dict[str, Any], /) -> dict[str, Any]:
+async def run(state: dict[str, Any], /) -> dict[str, Any]:
     """Entry point for the CausalInferenceSpecialist.
 
     For CAUSAL queries ("why did we move to MongoDB?"):
@@ -112,12 +124,12 @@ def run(state: dict[str, Any], /) -> dict[str, Any]:
     q_lower = query.lower()
     # Try to find a Decision related to the query using keyword matching
     if decision_keywords_found(q_lower):
-        decision_id = lookup_decision_by_keywords(query, state.get("driver"))
+        decision_id = await lookup_decision_by_keywords(query, state.get("driver"))
     else:
         decision_id = None
 
     if decision_id:
-        chain_result = _find_causal_chain(decision_id, state.get("driver"))
+        chain_result = await _find_causal_chain(decision_id, state.get("driver"))
         output = {
             "specialist": "CausalInferenceSpecialist",
             "mode": "causal_traversal",

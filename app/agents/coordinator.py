@@ -28,7 +28,6 @@ from app.agents.chain import (
     synthesize,
 )
 from app.agents.state import (
-    compose_state,
     increment_reflection_loops,
     initial_state,
     set_self_reflection_triggered,
@@ -87,7 +86,7 @@ def build_agent_graph() -> Any:
     # Exit point after reflection
     graph.add_edge("reflection", END)
 
-    return graph
+    return graph.compile()
 
 
 # ---------------------------------------------------------------------------
@@ -95,7 +94,7 @@ def build_agent_graph() -> Any:
 # ---------------------------------------------------------------------------
 
 
-def run_agent_pipeline(
+async def run_agent_pipeline(
     query: str,
     query_type: str | None = None,
     max_reflection_loops: int = MAX_REFLECTION_LOOPS,
@@ -123,10 +122,9 @@ def run_agent_pipeline(
         query_type=query_type or "FACTUAL",
         retrieved_context=retrieved_context,
     )
-    # Compose pipeline
-    compose = compose_state(query_intent, specialist_dispatch, synthesize, reflection)
-    # Run the pipeline
-    state = compose(state)
+    # Run the compiled LangGraph pipeline
+    graph = build_agent_graph()
+    state = await graph.ainvoke(state)
 
     # Clamp reflection loops if exceeded
     reflection_loops = state.get("reflection_loops", 0)

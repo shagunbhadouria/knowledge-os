@@ -1,3 +1,11 @@
+## 2026-12-13 — fix(v2-2): Group 2 agents
+
+Built: lookup_decision_by_keywords now queries real Decision nodes in Neo4j; _traverse_temporal now reads Concept validity windows from Neo4j; expertise traversal now falls back to a direct Neo4j query when no repository is supplied; LangGraph graph is compiled and run via ainvoke; specialist output now feeds the synthesized answer.
+
+Decision: LLM tool selection is deferred to a later phase. The coordinator does not let the model choose tools yet; this is logged as deferred, not done.
+
+Checked: ruff check, ruff format --check, mypy app, pytest -m "not integration" (557 passed).
+
 
 ## 2026-12-12 — fix(phase7-leftovers): Decision uids and cross-label graph expansion
 

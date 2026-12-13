@@ -50,7 +50,7 @@ async def retrieve(state: dict[str, Any], /) -> dict[str, Any]:
     If it returns nothing, sets an empty retrieved_context.
     """
     state = dict(state)
-    if state.get("retrieved_context"):
+    if state.get("retrieved_context") is not None:
         return state
 
     query = state.get("query", "")
@@ -71,7 +71,7 @@ async def retrieve(state: dict[str, Any], /) -> dict[str, Any]:
 
 
 # Node: specialist_dispatch — route to the appropriate specialist based on query_type.
-def specialist_dispatch(state: dict[str, Any], /) -> dict[str, Any]:
+async def specialist_dispatch(state: dict[str, Any], /) -> dict[str, Any]:
     """Route to the appropriate specialist based on query_type.
 
     Rules (Blueprint 8.1):
@@ -89,10 +89,9 @@ def specialist_dispatch(state: dict[str, Any], /) -> dict[str, Any]:
     # module docstring). expert_routing_specialist.py was deleted in Phase 8.
     from app.agents.causal_inference_specialist import run as run_causal
     from app.agents.graph_traversal_specialist import run as run_graph
-    from app.agents.state import StateTransform
     from app.agents.synthesis_specialist import run as run_synthesis
 
-    specialist_map: dict[str, StateTransform | None] = {
+    specialist_map: dict[str, Any] = {
         "CAUSAL": run_causal,
         "TEMPORAL": run_graph,
         "EXPERTISE": run_graph,
@@ -106,6 +105,8 @@ def specialist_dispatch(state: dict[str, Any], /) -> dict[str, Any]:
 
     # Pass the current state (context + any prior specialist outputs)
     output = specialist_fn(state)
+    if hasattr(output, "__await__"):
+        output = await output
     state["specialist_outputs"] = {qt: output}
     return state
 
@@ -122,7 +123,7 @@ def synthesize(state: dict[str, Any], /) -> dict[str, Any]:
         if self-reflection should be triggered.
     """
     state = dict(state)
-    ctx = state.get("retrieved_context", [])
+    ctx = state.get("retrieved_context") or []
     specialist_outputs = state.get("specialist_outputs", {})
 
     # Determine the primary source of truth
@@ -142,9 +143,42 @@ def synthesize(state: dict[str, Any], /) -> dict[str, Any]:
         first_specialist = list(specialist_outputs.keys())[0]
         specialist_result = specialist_outputs[first_specialist]
 
-        # deterministic extractive extract from the result
         answer = specialist_result.get("answer", "")
         citations = specialist_result.get("citations", [])
+        if not answer:
+            # Fall back to any text carried by the specialist result
+            results = specialist_result.get("results", [])
+            if isinstance(results, dict):
+                results = [results]
+            if isinstance(results, list):
+                parts: list[str] = []
+                ids: list[str] = []
+                for item in results:
+                    if not isinstance(item, dict):
+                        continue
+                    text = (
+                        item.get("text")
+                        or item.get("statement")
+                        or item.get("decision_statement")
+                    )
+                    if text:
+                        parts.append(str(text))
+                    nid = item.get("id") or item.get("decision_id")
+                    if nid:
+                        ids.append(str(nid))
+                answer = " ".join(parts)
+                if not citations:
+                    citations = ids
+        if not answer:
+            answer_parts = []
+            citations = []
+            for node in ctx:
+                text = node.get("text", "")
+                nid = node.get("id", "")
+                if text:
+                    answer_parts.append(text)
+                    citations.append(nid)
+            answer = " ".join(answer_parts) if answer_parts else "No answer found."
 
     # Compute a simple confidence based on citation coverage
     if citations:

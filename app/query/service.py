@@ -219,7 +219,7 @@ async def process_query_agent_pipeline(
         question,
     )
 
-    state = run_agent_pipeline(
+    state = await run_agent_pipeline(
         query=question,
         query_type=qtype,
         max_reflection_loops=max_reflection_loops,

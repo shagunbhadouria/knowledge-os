@@ -21,7 +21,7 @@ from app.agents.tools import find_expert
 # ---------------------------------------------------------------------------
 
 
-def _traverse_temporal(
+async def _traverse_temporal(
     query: str,
     driver: Any = None,
 ) -> dict[str, Any]:
@@ -30,33 +30,53 @@ def _traverse_temporal(
     Handles queries like "when was this decided?", "since when has this
     been the policy?", "over time how has the architecture changed?".
     """
-    # Use the concept repository to find relevant concepts
-    # and their temporal validity windows
+    # Query Neo4j for concepts with temporal validity windows.
     results: list[dict[str, Any]] = []
 
-    # Query for concepts with temporal validity
-    try:
-        # In a full implementation, this would use the Neo4j driver
-        # to traverse the graph. For Phase 8, we populate placeholder
-        # results that the pipeline can further process.
-        results = [
-            {
-                "id": "concept_temp_1",
-                "text": "Concept related to temporal query",
-                "valid_from": "2024-01-01",
-                "valid_until": None,
-                "source_count": 3,
-            },
-            {
-                "id": "concept_temp_2",
-                "text": "Another concept with temporal data",
-                "valid_from": "2023-06-15",
-                "valid_until": "2025-12-31",
-                "source_count": 1,
-            },
-        ]
-    except Exception:  # noqa: BLE001
-        results = []
+    if driver is None:
+        try:
+            from app.database.neo4j import get_driver
+
+            driver = get_driver()
+        except Exception:  # noqa: BLE001
+            driver = None
+
+    if driver is not None:
+        try:
+            async with driver.session() as session:
+                result = await session.run(
+                    "MATCH (c:Concept) "
+                    "RETURN c.name AS name, c.valid_from AS valid_from, "
+                    "       c.valid_until AS valid_until, "
+                    "       c.source_count AS source_count "
+                    "ORDER BY c.valid_from"
+                )
+                rows = await result.data()
+            for row in rows:
+                valid_from = row.get("valid_from")
+                valid_until = row.get("valid_until")
+                results.append(
+                    {
+                        "id": row.get("name"),
+                        "text": row.get("name"),
+                        "valid_from": (
+                            valid_from.to_native().isoformat()
+                            if hasattr(valid_from, "to_native")
+                            else (str(valid_from) if valid_from is not None else None)
+                        ),
+                        "valid_until": (
+                            valid_until.to_native().isoformat()
+                            if hasattr(valid_until, "to_native")
+                            else (str(valid_until) if valid_until is not None else None)
+                        ),
+                        "source_count": row.get("source_count", 0),
+                    }
+                )
+        except Exception:  # noqa: BLE001
+            from app.shared.logger import get_logger
+
+            get_logger(__name__).warning("traverse_temporal.failed", exc_info=True)
+            results = []
 
     return {
         "success": True,
@@ -65,7 +85,7 @@ def _traverse_temporal(
     }
 
 
-def _traverse_expertise(
+async def _traverse_expertise(
     query: str,
     driver: Any = None,
     repository: Any = None,
@@ -103,6 +123,30 @@ def _traverse_expertise(
                 results = expert_result.get("experts", [])
             else:
                 results = []
+            # Fallback to a direct Neo4j query when no repository is supplied.
+            if not results and driver is None:
+                try:
+                    from app.database.neo4j import get_driver
+
+                    driver = get_driver()
+                except Exception:  # noqa: BLE001
+                    driver = None
+            if not results and driver is not None:
+                try:
+                    async with driver.session() as session:
+                        result = await session.run(
+                            "MATCH (e:Entity)-[r:EXPERTISE_IN]->"
+                            "(c:Concept {name: $name}) "
+                            "RETURN e.canonical_name AS entity_name, "
+                            "       r.contribution_score AS contribution_score, "
+                            "       r.contribution_count AS contribution_count "
+                            "ORDER BY r.contribution_score DESC",
+                            name=concept_name,
+                        )
+                        rows = await result.data()
+                    results = rows
+                except Exception:  # noqa: BLE001
+                    results = []
         else:
             # Fallback: return empty results (no placeholder data)
             results = []
@@ -121,7 +165,7 @@ def _traverse_expertise(
 # ---------------------------------------------------------------------------
 
 
-def run(state: dict[str, Any], /) -> dict[str, Any]:
+async def run(state: dict[str, Any], /) -> dict[str, Any]:
     """Entry point for the GraphTraversalSpecialist.
 
     Examines the query and query_type to determine the traversal mode.
@@ -140,14 +184,14 @@ def run(state: dict[str, Any], /) -> dict[str, Any]:
 
     # Determine the mode based on query type and content
     if qt == "TEMPORAL" or _is_temporal_query(query):
-        result = _traverse_temporal(query, state.get("driver"))
+        result = await _traverse_temporal(query, state.get("driver"))
     elif qt == "EXPERTISE" or _is_expertise_query(query):
-        result = _traverse_expertise(
+        result = await _traverse_expertise(
             query, state.get("driver"), state.get("repository")
         )
     else:
         # Default: general graph traversal
-        result = _traverse_temporal(query, state.get("driver"))
+        result = await _traverse_temporal(query, state.get("driver"))
 
     # Attach the specialist name and mode to the state
     output = {
