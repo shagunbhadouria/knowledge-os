@@ -26,7 +26,7 @@ import json
 import re
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Literal
+from typing import Any, Literal
 
 import httpx2
 
@@ -187,6 +187,47 @@ def _parse_llm_reply(raw: str) -> tuple[MessageType, float]:
     return MessageType(label.upper()), min(1.0, max(0.0, float(raw_confidence)))
 
 
+def _fallback(rule_result: Classification, reason: str) -> Classification:
+    """Return the rule result and log why the model was not used."""
+
+    logger.info(
+        "classifier.fallback.rule_based",
+        reason=reason,
+        message_type=rule_result.message_type,
+    )
+    return Classification(
+        message_type=rule_result.message_type,
+        confidence=rule_result.confidence,
+        method="rule_based",
+        fallback_reason=reason,
+    )
+
+
+async def _llm_classification(
+    text: str,
+    source_type: SourceType,
+    settings: Any,
+    client: httpx2.AsyncClient | None,
+) -> tuple[MessageType, float, str]:
+    """Call the model and parse its reply. Raises LLMUnavailableError."""
+
+    completion = await chat_completion(
+        model=settings.nvidia_model_fast,
+        messages=[
+            {"role": "system", "content": _SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": f"source_type: {source_type}\nmessage: "
+                f"{text[:MESSAGE_CLASSIFIER_MAX_CHARS]}",
+            },
+        ],
+        max_tokens=LLM_CLASSIFIER_MAX_TOKENS,
+        client=client,
+    )
+    message_type, confidence = _parse_llm_reply(completion.text)
+    return message_type, confidence, completion.model
+
+
 async def classify_message(
     text: str,
     *,
@@ -194,70 +235,21 @@ async def classify_message(
     client: httpx2.AsyncClient | None = None,
     skip_llm: bool = False,
 ) -> Classification:
-    """Classify one message, preferring the LLM and always able to finish.
-
-    Never raises: the ingestion consumer cannot dead-letter every message
-    because a provider is down, and Blueprint 8.1 promises a working
-    fallback. The returned `method`/`fallback_reason` make the downgrade
-    visible to the caller and to the graph.
-    """
+    """Classify one message, preferring the LLM and always able to finish."""
 
     rule_result = classify_rule_based(text, source_type=source_type)
     settings = get_settings()
-
     if skip_llm:
-        logger.info(
-            "classifier.fallback.rule_based",
-            reason="privacy_ollama_unavailable",
-            message_type=rule_result.message_type,
-        )
-        return Classification(
-            message_type=rule_result.message_type,
-            confidence=rule_result.confidence,
-            method="rule_based",
-            fallback_reason="privacy_ollama_unavailable",
-        )
-
+        return _fallback(rule_result, "privacy_ollama_unavailable")
     if not settings.nvidia_api_key:
-        logger.info(
-            "classifier.fallback.rule_based",
-            reason="no_api_key",
-            message_type=rule_result.message_type,
-        )
-        return Classification(
-            message_type=rule_result.message_type,
-            confidence=rule_result.confidence,
-            method="rule_based",
-            fallback_reason="no_api_key",
-        )
+        return _fallback(rule_result, "no_api_key")
 
     try:
-        completion = await chat_completion(
-            model=settings.nvidia_model_fast,
-            messages=[
-                {"role": "system", "content": _SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": f"source_type: {source_type}\nmessage: "
-                    f"{text[:MESSAGE_CLASSIFIER_MAX_CHARS]}",
-                },
-            ],
-            max_tokens=LLM_CLASSIFIER_MAX_TOKENS,
-            client=client,
+        message_type, confidence, model = await _llm_classification(
+            text, source_type, settings, client
         )
-        message_type, confidence = _parse_llm_reply(completion.text)
     except LLMUnavailableError as exc:
-        logger.warning(
-            "classifier.fallback.rule_based",
-            reason=str(exc),
-            message_type=rule_result.message_type,
-        )
-        return Classification(
-            message_type=rule_result.message_type,
-            confidence=rule_result.confidence,
-            method="rule_based",
-            fallback_reason=str(exc),
-        )
+        return _fallback(rule_result, str(exc))
 
     if (
         message_type is MessageType.NOISE
@@ -268,16 +260,12 @@ async def classify_message(
             llm_type=message_type,
             rule_type=rule_result.message_type,
         )
-        return Classification(
-            message_type=rule_result.message_type,
-            confidence=max(confidence, rule_result.confidence),
-            method="llm",
-            model=completion.model,
-        )
+        message_type = rule_result.message_type
+        confidence = max(confidence, rule_result.confidence)
 
     return Classification(
         message_type=message_type,
         confidence=confidence,
         method="llm",
-        model=completion.model,
+        model=model,
     )

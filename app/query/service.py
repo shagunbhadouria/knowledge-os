@@ -15,9 +15,7 @@ Rule R-54: parameterised queries only.
 
 from __future__ import annotations
 
-import hashlib
-import json
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from app.agents.coordinator import (
@@ -26,6 +24,12 @@ from app.agents.coordinator import (
     run_agent_pipeline,
 )
 from app.query.answer import build_answer
+from app.query.cache import (
+    get_cached_query,
+    invalidate_query_cache,  # noqa: F401
+    set_cached_query,
+)
+from app.query.pubsub import _publish_agent_status
 from app.retrieval import query_type_name, retrieve_and_fuse
 from app.retrieval.hallucination_guard import guard_answer
 from app.retrieval.results import item_id, item_text
@@ -36,9 +40,7 @@ from app.retrieval.results import item_id, item_text
 # TTL in constants: QUERY_CACHE_TTL_SECONDS
 # ---------------------------------------------------------------------------
 from app.shared.constants import (
-    AGENT_STATUS_CHANNEL,
     CACHE_VERSION,
-    QUERY_CACHE_TTL_SECONDS,
 )
 from app.shared.llm_client import LLMUnavailableError
 from app.shared.logger import get_logger
@@ -61,66 +63,6 @@ def get_agent_graph() -> Any:
 # ---------------------------------------------------------------------------
 # Query cache helpers
 # ---------------------------------------------------------------------------
-
-
-def _normalize_question(question: str) -> str:
-    """Lowercase, strip and collapse whitespace, for the cache key."""
-
-    return " ".join(question.strip().lower().split())
-
-
-def _cache_key(question: str, filters: Any | None, version: int = 1) -> str:
-    """The Redis cache key for one question and filter set."""
-
-    normalized = _normalize_question(question)
-    filters_json = json.dumps(filters, sort_keys=True) if filters else ""
-    composite = f"{normalized}{filters_json}{CACHE_VERSION}"
-    return f"query:{hashlib.sha256(composite.encode()).hexdigest()}"
-
-
-async def get_cached_query(
-    redis_client: Any, question: str, filters: Any | None, version: int = 1
-) -> dict[str, Any] | None:
-    """Return a cached result dict, or None on a miss."""
-
-    raw = await redis_client.get(_cache_key(question, filters, version))
-    if raw is None:
-        return None
-    try:
-        parsed: Any = json.loads(raw)
-    except (json.JSONDecodeError, TypeError):
-        return None
-    return parsed if isinstance(parsed, dict) else None
-
-
-async def set_cached_query(
-    redis_client: Any,
-    question: str,
-    filters: Any | None,
-    version: int,
-    result: dict[str, Any],
-) -> None:
-    """Store a query result with the configured TTL."""
-
-    await redis_client.set(
-        _cache_key(question, filters, version),
-        json.dumps(result),
-        ex=QUERY_CACHE_TTL_SECONDS,
-    )
-
-
-async def invalidate_query_cache(redis_client: Any) -> None:
-    """Invalidate all cached query results (Phase 10).
-
-    Called when new data is ingested to ensure stale answers are not served.
-    """
-
-    try:
-        keys = await redis_client.keys("query:*")
-        if keys:
-            await redis_client.delete(*keys)
-    except Exception:
-        logger.warning("query.cache_invalidation_failed", exc_info=True)
 
 
 # ---------------------------------------------------------------------------
@@ -244,30 +186,6 @@ async def process_query_agent_pipeline(
     # Publish final agent status with all agents that ran
     await _publish_agent_status(result, question)
     return result
-
-
-async def _publish_agent_status(result: dict[str, Any], question: str) -> None:
-    """Publish an agent_status event to AGENT_STATUS_CHANNEL.
-
-    Skipped with a warning when Redis is unreachable: the query still
-    succeeds, and the stream simply sees no progress events.
-    """
-
-    event = {
-        "event": "agent_status",
-        "query": question,
-        "query_type": result.get("query_type", "FACTUAL"),
-        "agents_used": list(result.get("agents_used", [])),
-        "confidence": result.get("confidence", 0.0),
-        "answer": result.get("answer"),
-        "timestamp": datetime.now(UTC).isoformat(),
-    }
-    try:
-        from app.database.redis import get_client
-
-        await get_client().publish(AGENT_STATUS_CHANNEL, json.dumps(event))
-    except Exception:
-        logger.warning("agent_status.publish_skipped", exc_info=True)
 
 
 # ---------------------------------------------------------------------------

@@ -16,6 +16,8 @@ script: "Enough to test retrieval."
 
 from __future__ import annotations
 
+from typing import Any
+
 from neo4j import AsyncDriver
 
 from app.database.neo4j import get_driver
@@ -146,104 +148,96 @@ _EXPERTISE_IN_EDGES = [
 ]
 
 
+async def _write_nodes(session: Any) -> None:
+    """Write Concept, Entity, Decision, Source and Question nodes."""
+
+    for concept in CONCEPTS:
+        await session.run(_MERGE_CONCEPT, **concept)
+    logger.info("seed.concepts_written", count=len(CONCEPTS))
+    for entity in ENTITIES:
+        await session.run(_MERGE_ENTITY, **entity)
+    logger.info("seed.entities_written", count=len(ENTITIES))
+    for decision in DECISIONS:
+        await session.run(
+            _MERGE_DECISION,
+            **decision,
+            uid=decision_uid_for_statement(decision["statement"]),
+        )
+    logger.info("seed.decisions_written", count=len(DECISIONS))
+    for source in SOURCES:
+        await session.run(_MERGE_SOURCE, **source)
+    logger.info("seed.sources_written", count=len(SOURCES))
+    for question in QUESTIONS:
+        await session.run(_MERGE_QUESTION, **question)
+    logger.info("seed.questions_written", count=len(QUESTIONS))
+
+
+async def _write_embeddings() -> None:
+    """Insert concept embeddings that do not exist yet (DEBT-008)."""
+
+    from app.database.mongo_repository import (
+        find_embedding_by_neo4j_node_id,
+        insert_embedding,
+    )
+    from app.entity_resolution.stage2_semantic import get_embedding_model
+
+    for concept in CONCEPTS:
+        concept_name = concept["name"]
+        existing = await find_embedding_by_neo4j_node_id(f"concept:{concept_name}")
+        if existing:
+            continue
+        model = get_embedding_model()
+        vector = model.encode(concept_name, normalize_embeddings=True).tolist()
+        await insert_embedding(
+            raw_event_id=concept.get("external_id", "seed"),
+            neo4j_node_id=f"concept:{concept_name}",
+            node_type="Concept",
+            content_text=concept_name,
+            embedding=vector,
+        )
+
+
+async def _write_links(session: Any) -> None:
+    """Write CAUSED, SUPERSEDES and EXPERTISE_IN links."""
+
+    for statement, concept_name in _CAUSAL_LINKS:
+        await session.run(_MERGE_CAUSED, statement=statement, concept_name=concept_name)
+    logger.info("seed.causal_links_written", count=len(_CAUSAL_LINKS))
+    for new_statement, old_statement in _SUPERSEDES_LINKS:
+        await session.run(
+            _MERGE_SUPERSEDES,
+            new_statement=new_statement,
+            old_statement=old_statement,
+        )
+    logger.info("seed.supersedes_links_written", count=len(_SUPERSEDES_LINKS))
+    for (
+        entity_name,
+        concept_name,
+        contribution_score,
+        contribution_count,
+        last_contribution_at,
+    ) in _EXPERTISE_IN_EDGES:
+        await session.run(
+            _MERGE_EXPERTISE_IN,
+            entity_name=entity_name,
+            concept_name=concept_name,
+            contribution_score=contribution_score,
+            contribution_count=contribution_count,
+            last_contribution_at=last_contribution_at.isoformat(),
+        )
+    logger.info("seed.expertise_edges_written", count=len(_EXPERTISE_IN_EDGES))
+
+
 async def run_seed(driver: AsyncDriver | None = None) -> None:
-    """Apply schema, then write the fixed seed dataset. Idempotent end
-    to end: safe to run repeatedly (e.g. every `make seed` invocation,
-    or accidentally twice in one session).
-    """
+    """Apply schema then write the idempotent seed dataset."""
 
     driver = driver or get_driver()
-
     await apply_schema(driver)
     logger.info("seed.schema_applied")
-
     async with driver.session() as session:
-        for concept in CONCEPTS:
-            await session.run(_MERGE_CONCEPT, **concept)
-        logger.info("seed.concepts_written", count=len(CONCEPTS))
-
-        for entity in ENTITIES:
-            await session.run(_MERGE_ENTITY, **entity)
-        logger.info("seed.entities_written", count=len(ENTITIES))
-
-        # Entities must exist before Decisions/Sources, since both
-        # MERGE a relationship back to an Entity by canonical_name.
-        for decision in DECISIONS:
-            # A seeded Decision has no source event, so its uid comes from
-            # the statement. Without it the retrieval id was the statement
-            # text and no lookup could find the node by uid (Phase 7 fix).
-            await session.run(
-                _MERGE_DECISION,
-                **decision,
-                uid=decision_uid_for_statement(decision["statement"]),
-            )
-        logger.info("seed.decisions_written", count=len(DECISIONS))
-
-        for source in SOURCES:
-            await session.run(_MERGE_SOURCE, **source)
-        logger.info("seed.sources_written", count=len(SOURCES))
-
-        for question in QUESTIONS:
-            await session.run(_MERGE_QUESTION, **question)
-        logger.info("seed.questions_written", count=len(QUESTIONS))
-
-        # Write embeddings for concepts (DEBT-008)
-        from app.database.mongo_repository import (
-            find_embedding_by_neo4j_node_id,
-            insert_embedding,
-        )
-        from app.entity_resolution.stage2_semantic import get_embedding_model
-
-        for concept in CONCEPTS:
-            concept_name = concept["name"]
-            # Check if embedding already exists (idempotent)
-            existing = await find_embedding_by_neo4j_node_id(f"concept:{concept_name}")
-            if not existing:
-                model = get_embedding_model()
-                # One text in, one 384-d row out: indexing [0] would store
-                # a float instead of the embedding (Phase 4 fix).
-                encoded = model.encode(concept_name, normalize_embeddings=True)
-                vector = encoded.tolist()
-                await insert_embedding(
-                    raw_event_id=concept.get("external_id", "seed"),
-                    neo4j_node_id=f"concept:{concept_name}",
-                    node_type="Concept",
-                    content_text=concept_name,
-                    embedding=vector,
-                )
-
-        for statement, concept_name in _CAUSAL_LINKS:
-            await session.run(
-                _MERGE_CAUSED, statement=statement, concept_name=concept_name
-            )
-        logger.info("seed.causal_links_written", count=len(_CAUSAL_LINKS))
-
-        for new_statement, old_statement in _SUPERSEDES_LINKS:
-            await session.run(
-                _MERGE_SUPERSEDES,
-                new_statement=new_statement,
-                old_statement=old_statement,
-            )
-        logger.info("seed.supersedes_links_written", count=len(_SUPERSEDES_LINKS))
-
-        # EXPERTISE_IN edges: Entity -> Concept contributions
-        for (
-            entity_name,
-            concept_name,
-            contribution_score,
-            contribution_count,
-            last_contribution_at,
-        ) in _EXPERTISE_IN_EDGES:  # noqa: E501
-            await session.run(
-                _MERGE_EXPERTISE_IN,
-                entity_name=entity_name,
-                concept_name=concept_name,
-                contribution_score=contribution_score,
-                contribution_count=contribution_count,
-                last_contribution_at=last_contribution_at.isoformat(),
-            )
-        logger.info("seed.expertise_edges_written", count=len(_EXPERTISE_IN_EDGES))
-
+        await _write_nodes(session)
+        await _write_embeddings()
+        await _write_links(session)
     logger.info(
         "seed.complete",
         concepts=len(CONCEPTS),

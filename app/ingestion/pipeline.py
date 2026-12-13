@@ -48,7 +48,7 @@ from app.ingestion.privacy_classifier import (
     ollama_available,
 )
 from app.shared.errors import NotFoundError
-from app.shared.event_schema import ProcessingState, UnifiedEvent
+from app.shared.event_schema import PrivacyLevel, ProcessingState, UnifiedEvent
 from app.shared.logger import get_logger
 
 logger = get_logger(__name__)
@@ -115,62 +115,25 @@ async def _default_write(
     )
 
 
-async def process_raw_event(
-    raw_event_id: str,
-    *,
-    classify: ClassifierFn | None = None,
-    resolve_author: AuthorResolverFn | None = None,
-    write: GraphWriterFn | None = None,
-) -> ProcessingOutcome:
-    """Classify privacy, resolve identity, classify, write the graph.
-
-    The three injectable stages exist for tests (no Neo4j, no model, no
-    network in the unit suite); production always passes None and gets the
-    real implementations.
-
-    Raises NotFoundError if the raw_events document is missing (must not be
-    silently swallowed, R-41) - the consumer retries, then dead-letters it.
-    """
-
-    doc = await find_raw_event_by_id(raw_event_id)
-    if doc is None:
-        raise NotFoundError(f"raw_events document {raw_event_id} not found.")
-
-    status = doc.get("processing_status")
-    if status in _FINISHED_STATES:
-        return ProcessingOutcome.ALREADY_DONE
-
-    external_id = str(doc["external_id"])
-    level = await classify_privacy(str(doc["normalized_event"]["content"]))
-    skip_external_calls = not ollama_available()
-    if skip_external_calls:
-        logger.info(
-            "privacy.external_calls_skipped_for_event",
-            external_id=external_id,
-            reason="ollama_unavailable",
-        )
-
-    if level in EXCLUDED_PRIVACY_LEVELS:
-        await update_raw_event_processing_status(
-            external_id,
-            status=ProcessingState.EXCLUDED_PRIVATE,
-            privacy_level=level.value,
-        )
-        logger.info("ingest.excluded_private", external_id=external_id, level=level)
-        return ProcessingOutcome.EXCLUDED_PRIVATE
-
+async def _invalidate_cache() -> None:
     try:
-        event = UnifiedEvent.model_validate(doc["normalized_event"])
-    except ValidationError as exc:
-        # A document that cannot be reconstructed cannot be written to the
-        # graph. Reported, not silently marked processed: the raw event is
-        # preserved and can be replayed after the shape is fixed.
-        logger.error(
-            "ingest.event_reconstruction_failed",
-            external_id=external_id,
-            error=str(exc),
-        )
-        return ProcessingOutcome.CLASSIFIED
+        from app.database.redis import get_client as _get_redis_client
+        from app.query.cache import invalidate_query_cache
+
+        await invalidate_query_cache(_get_redis_client())
+    except Exception:
+        logger.warning("ingest.cache_invalidation_skipped", exc_info=True)
+
+
+async def _run_stages(
+    event: UnifiedEvent,
+    level: PrivacyLevel,
+    skip_external_calls: bool,
+    classify: ClassifierFn | None,
+    resolve_author: AuthorResolverFn | None,
+    write: GraphWriterFn | None,
+) -> tuple[Classification, GraphWriteResult]:
+    """Run the classify -> resolve -> write stages."""
 
     if classify is None:
         classification = await _default_classify(event, skip_llm=skip_external_calls)
@@ -189,9 +152,15 @@ async def process_raw_event(
         result = await write(
             event, classification, canonical_entity, privacy_level=level.value
         )
+    return classification, result
 
-    # Blueprint 2.7 step 12: store the node ids the write created. They
-    # were never persisted, so GET /ingest/status always said 0 nodes.
+
+async def _mark_processed(
+    external_id: str,
+    level: PrivacyLevel,
+    classification: Classification,
+    result: GraphWriteResult,
+) -> None:
     created_node_ids = neo4j_node_ids(result)
     await update_raw_event_processing_status(
         external_id,
@@ -199,14 +168,7 @@ async def process_raw_event(
         privacy_level=level.value,
         neo4j_node_ids=created_node_ids,
     )
-    # Invalidate query cache on new data ingestion (Phase 10)
-    try:
-        from app.database.redis import get_client as _get_redis_client
-        from app.query.service import invalidate_query_cache
-
-        await invalidate_query_cache(_get_redis_client())
-    except Exception:
-        logger.warning("ingest.cache_invalidation_skipped", exc_info=True)
+    await _invalidate_cache()
     logger.info(
         "ingest.processed",
         external_id=external_id,
@@ -216,4 +178,53 @@ async def process_raw_event(
         source_created=result.source_created,
         neo4j_nodes=len(created_node_ids),
     )
+
+
+async def process_raw_event(
+    raw_event_id: str,
+    *,
+    classify: ClassifierFn | None = None,
+    resolve_author: AuthorResolverFn | None = None,
+    write: GraphWriterFn | None = None,
+) -> ProcessingOutcome:
+    """Classify privacy, resolve identity, classify, write the graph."""
+
+    doc = await find_raw_event_by_id(raw_event_id)
+    if doc is None:
+        raise NotFoundError(f"raw_events document {raw_event_id} not found.")
+    if doc.get("processing_status") in _FINISHED_STATES:
+        return ProcessingOutcome.ALREADY_DONE
+
+    external_id = str(doc["external_id"])
+    level = await classify_privacy(str(doc["normalized_event"]["content"]))
+    skip_external_calls = not ollama_available()
+    if level in EXCLUDED_PRIVACY_LEVELS:
+        await update_raw_event_processing_status(
+            external_id,
+            status=ProcessingState.EXCLUDED_PRIVATE,
+            privacy_level=level.value,
+        )
+        logger.info("ingest.excluded_private", external_id=external_id, level=level)
+        return ProcessingOutcome.EXCLUDED_PRIVATE
+
+    try:
+        event = UnifiedEvent.model_validate(doc["normalized_event"])
+    except ValidationError as exc:
+        logger.error(
+            "ingest.event_reconstruction_failed",
+            external_id=external_id,
+            error=str(exc),
+        )
+        return ProcessingOutcome.CLASSIFIED
+    if skip_external_calls:
+        logger.info(
+            "privacy.external_calls_skipped_for_event",
+            external_id=external_id,
+            reason="ollama_unavailable",
+        )
+
+    classification, result = await _run_stages(
+        event, level, skip_external_calls, classify, resolve_author, write
+    )
+    await _mark_processed(external_id, level, classification, result)
     return ProcessingOutcome.PROCESSED

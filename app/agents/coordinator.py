@@ -94,6 +94,19 @@ def build_agent_graph() -> Any:
 # ---------------------------------------------------------------------------
 
 
+def _fallback_after_loops(state: dict[str, Any]) -> dict[str, Any]:
+    """Deterministic extractive answer when reflection is exhausted."""
+
+    state = increment_reflection_loops(state)
+    state = set_self_reflection_triggered(state, True)
+    ctx = state.get("retrieved_context", [])
+    parts = [node.get("text", "") for node in ctx if node.get("text", "")]
+    citations = [node.get("id", "") for node in ctx if node.get("text", "")]
+    answer = " ".join(parts) if parts else "No answer found."
+    state = with_answer(state, answer, citations)
+    return with_confidence(state, 0.3)
+
+
 async def run_agent_pipeline(
     query: str,
     query_type: str | None = None,
@@ -101,51 +114,16 @@ async def run_agent_pipeline(
     retrieved_context: list[dict[str, Any]] | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    """Run a user query through the LangGraph agent pipeline.
-
-    Args:
-        query: The user's question.
-        query_type: Optional pre-classified query type. If not provided,
-            it will be classified by the query_intent node.
-        max_reflection_loops: Maximum number of reflection loop iterations.
-            Bounded by MAX_REFLECTION_LOOPS (default 3).
-        retrieved_context: Fused retrieval results from the caller. The
-            pipeline starts from this context; without it every
-            specialist and the synthesis node have no evidence.
-
-    Returns:
-        Final state dict with answer, citations, confidence, and agent usage.
-    """
+    """Run one query through the compiled LangGraph pipeline."""
 
     state = initial_state(
         query=query,
         query_type=query_type or "FACTUAL",
         retrieved_context=retrieved_context,
     )
-    # Run the compiled LangGraph pipeline
-    graph = build_agent_graph()
-    state = await graph.ainvoke(state)
-
-    # Clamp reflection loops if exceeded
-    reflection_loops = state.get("reflection_loops", 0)
-    if reflection_loops > max_reflection_loops:
-        # Trigger deterministic fallback after max loops
-        state = increment_reflection_loops(state)
-        state = set_self_reflection_triggered(state, True)
-        # Provide a deterministic extractive fallback answer
-        ctx = state.get("retrieved_context", [])
-        answer_parts = []
-        citations = []
-        for node in ctx:
-            text = node.get("text", "")
-            nid = node.get("id", "")
-            if text:
-                answer_parts.append(text)
-                citations.append(nid)
-        answer = " ".join(answer_parts) if answer_parts else "No answer found."
-        state = with_answer(state, answer, citations)
-        state = with_confidence(state, 0.3)
-
+    state = await build_agent_graph().ainvoke(state)
+    if state.get("reflection_loops", 0) > max_reflection_loops:
+        state = _fallback_after_loops(state)
     return state
 
 

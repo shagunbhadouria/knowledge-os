@@ -6,11 +6,9 @@ collection handles, not query/business logic. Repository modules
 the collection getters below rather than opening their own client.
 
 Collection names match Blueprint 2.3 exactly: raw_events, embeddings,
-generated_documents. No other collections exist in v1.
+generated_documents.
 
-No module-level side effects: the AsyncIOMotorClient is created lazily
-on first call, same pattern as app/database/neo4j.py and
-app/config.get_settings().
+No module-level side effects: the client is created lazily on first call.
 
 DEBT-008 — MongoDB Atlas Vector Search, PERMANENTLY WAIVED for local
 dev (user decision, CHANGELOG Decision Log; see ensure_vector_search_

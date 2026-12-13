@@ -209,14 +209,10 @@ def decode_access_token(token: str) -> AccessTokenClaims:
         raise UnauthorizedError("Access token is missing required claims.") from exc
 
 
-async def rotate_refresh_token(raw_token: str) -> TokenPair:
-    """Redeem a refresh token for a new token pair, invalidating the
-    old refresh token in the same operation (Rule R-53: refresh
-    rotation, not reuse).
-
-    Raises UnauthorizedError if the token is malformed, unknown,
-    already used/rotated, or expired (TTL lapsed server-side).
-    """
+async def _load_refresh_record(
+    raw_token: str,
+) -> tuple[str, dict[str, str]]:
+    """Split and verify a refresh token, returning its Redis record."""
 
     try:
         token_id, _secret = raw_token.split(".", 1)
@@ -225,27 +221,19 @@ async def rotate_refresh_token(raw_token: str) -> TokenPair:
 
     client = get_client()
     key = _refresh_key(token_id)
-    # Same redis-py stub ambiguity as _issue_refresh_token's expire()
-    # call above - hgetall() is typed Union[Awaitable[dict], dict].
     stored = await cast(Awaitable[dict[str, str]], client.hgetall(key))
-
     if not stored or stored.get("hash") != _hash_refresh_token(raw_token):
         logger.warning("auth.refresh_token_rejected", token_id=token_id)
         raise UnauthorizedError("Refresh token is invalid or has already been used.")
-
-    # Rotation: delete the old token immediately, before issuing the
-    # new pair. If the process crashes between delete and re-issue,
-    # the user simply has to log in again - safer than a window where
-    # the same refresh token could be redeemed twice.
     await client.delete(key)
+    return token_id, stored
+
+
+async def _issue_rotated_pair(token_id: str, stored: dict[str, str]) -> TokenPair:
+    """Issue the new pair from a verified refresh record."""
 
     user_id = stored["user_id"]
     workspace_id = stored["workspace_id"]
-
-    # DEBT-009 (fixed): the email claim lives on the refresh record now,
-    # so the reissued access token keeps it - it used to be issued with
-    # an empty email. A record written before this change has no email
-    # key; log it rather than fail, so live sessions keep working.
     email = stored.get("email", "")
     name = stored.get("name", "")
     if not email:
@@ -261,6 +249,13 @@ async def rotate_refresh_token(raw_token: str) -> TokenPair:
         name=name,
         workspace_id=workspace_id,
     )
+
+
+async def rotate_refresh_token(raw_token: str) -> TokenPair:
+    """Redeem a refresh token for a new pair and invalidate the old one."""
+
+    token_id, stored = await _load_refresh_record(raw_token)
+    return await _issue_rotated_pair(token_id, stored)
 
 
 async def revoke_refresh_token(raw_token: str) -> None:

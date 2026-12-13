@@ -93,6 +93,100 @@ async def list_documents(
     return Envelope.ok(data, request_id=request.state.request_id)
 
 
+def _parse_document_id(document_id: str) -> Any:
+    """Parse an ObjectId or raise the standard ValidationError."""
+
+    from bson import ObjectId
+    from bson.errors import InvalidId
+
+    try:
+        return ObjectId(document_id)
+    except (InvalidId, TypeError) as exc:
+        raise ValidationError("Invalid document ID format") from exc
+
+
+def _reject_duplicate(doc: dict[str, Any], user_id: str) -> None:
+    from app.shared.errors import AlreadyApprovedError
+
+    for approval in doc.get("verification_requests") or []:
+        if approval.get("user_id") == user_id:
+            raise AlreadyApprovedError("User has already approved this document")
+
+
+async def _enforce_top3(doc: dict[str, Any], claims: Any) -> None:
+    """Reject an approver who is not in the document's top-3 contributors."""
+
+    subject_entity_id = doc.get("subject_entity_id", "")
+    if not subject_entity_id:
+        return
+    from app.database.neo4j import get_driver as _get_neo4j_driver
+
+    driver = _get_neo4j_driver()
+    if driver is None:
+        return
+    candidates = {claims.user_id, claims.email}
+    async with driver.session() as session:
+        result = await session.run(
+            "MATCH (e:Entity {canonical_name: $name})-"
+            "[r:EXPERTISE_IN]->(c:Concept) "
+            "RETURN e.canonical_name AS entity, "
+            "r.contribution_score AS score "
+            "ORDER BY r.contribution_score DESC LIMIT 3",
+            name=subject_entity_id,
+        )
+        top3_rows = await result.data()
+    if not top3_rows:
+        return
+    top_entities = {str(row.get("entity", "")) for row in top3_rows}
+    if not (candidates & top_entities):
+        from app.shared.errors import UnauthorizedError
+
+        raise UnauthorizedError(
+            "Only the top-3 contributors may approve this document."
+        )
+
+
+async def _apply_approval(collection: Any, obj_id: Any, user_id: str) -> dict[str, Any]:
+    """Atomically add one approval; raise if it was already present."""
+
+    from app.shared.errors import AlreadyApprovedError
+
+    new_approval = {"user_id": user_id, "approved_at": datetime.now(UTC).isoformat()}
+    updated_doc = await collection.find_one_and_update(
+        {"_id": obj_id, "verification_requests.user_id": {"$ne": user_id}},
+        {
+            "$push": {"verification_requests": new_approval},
+            "$inc": {"approvals_received": 1},
+        },
+        return_document=True,
+    )
+    if updated_doc is None:
+        raise AlreadyApprovedError("User has already approved this document")
+    return dict(updated_doc)
+
+
+async def _promote_if_ready(
+    collection: Any, obj_id: Any, updated_doc: dict[str, Any]
+) -> dict[str, Any]:
+    """Promote to community_verified once enough approvals exist."""
+
+    if int(updated_doc.get("approvals_received", 0)) < KTD_APPROVALS_REQUIRED:
+        return updated_doc
+    await collection.update_one(
+        {"_id": obj_id},
+        {
+            "$set": {
+                "trust_tier": "community_verified",
+                "verified_at": datetime.now(UTC).isoformat(),
+            }
+        },
+    )
+    refreshed = await collection.find_one({"_id": obj_id})
+    if refreshed is None:
+        raise OmniRAGError("Document disappeared during approval")
+    return dict(refreshed)
+
+
 @router.post(
     "/documents/{document_id}/approve",
     response_model=Envelope[DocumentApprovalResponse],
@@ -104,119 +198,18 @@ async def approve_document(
     claims: _Claims,
     document_id: str,
 ) -> Envelope[DocumentApprovalResponse]:
-    """Approve a generated document.
-
-    Rules:
-      - Each user can only approve once per document (ALREADY_APPROVED on repeat)
-      - 2 of 3 approvals required to promote trust_tier
-      - On promotion: trust_tier -> "approved", approvals_received -> 2,
-        verified_at set, community_verified flag set
-    """
+    """Approve a document once per user; top-3 contributors only."""
 
     collection = get_generated_documents_collection()
-
-    # Parse the document ID. InvalidId/TypeError only - no bare except,
-    # and an OmniRAGError so the standard envelope is returned (Rule
-    # R-28): this used to raise a raw HTTPException, which bypassed it.
-    try:
-        from bson import ObjectId
-        from bson.errors import InvalidId
-
-        obj_id = ObjectId(document_id)
-    except (InvalidId, TypeError) as exc:
-        raise ValidationError("Invalid document ID format") from exc
-
-    # Find the document
+    obj_id = _parse_document_id(document_id)
     doc = await collection.find_one({"_id": obj_id})
-
     if doc is None:
         raise NotFoundError("Document not found")
     user_id = claims.user_id
-
-    # Use verification_requests field consistently with document creation
-    approvals_list = doc.get("verification_requests", [])
-
-    # Check ALREADY_APPROVED
-    user_approved = False
-    for approval in approvals_list or []:
-        if approval.get("user_id") == user_id:
-            user_approved = True
-            break
-
-    if user_approved:
-        from app.shared.errors import AlreadyApprovedError
-
-        raise AlreadyApprovedError("User has already approved this document")
-
-    # Top-3 check: only the top-3 contributors for the subject entity may
-    # approve. The JWT user_id/email is mapped to an Entity canonical name;
-    # when there is no mapping, or the user is not among the top-3, the
-    # approval is rejected.
-    subject_entity_id = doc.get("subject_entity_id", "")
-    if subject_entity_id:
-        from app.database.neo4j import get_driver as _get_neo4j_driver
-
-        driver = _get_neo4j_driver()
-        if driver is not None:
-            user_entity_candidates = {claims.user_id, claims.email}
-            async with driver.session() as session:
-                result = await session.run(
-                    "MATCH (e:Entity {canonical_name: $name})-"
-                    "[r:EXPERTISE_IN]->(c:Concept) "
-                    "RETURN e.canonical_name AS entity, "
-                    "r.contribution_score AS score "
-                    "ORDER BY r.contribution_score DESC LIMIT 3",
-                    name=subject_entity_id,
-                )
-                top3_rows = await result.data()
-            if top3_rows:
-                top_entities = {str(row.get("entity", "")) for row in top3_rows}
-                if not (user_entity_candidates & top_entities):
-                    from app.shared.errors import UnauthorizedError
-
-                    raise UnauthorizedError(
-                        "Only the top-3 contributors may approve this document."
-                    )
-
-    # Atomic update with $addToSet to prevent race conditions
-    new_approval = {"user_id": user_id, "approved_at": datetime.now(UTC).isoformat()}
-
-    # Use find_one_and_update for atomic operation
-    updated_doc = await collection.find_one_and_update(
-        {"_id": obj_id, "verification_requests.user_id": {"$ne": user_id}},
-        {
-            "$push": {"verification_requests": new_approval},
-            "$inc": {"approvals_received": 1},
-        },
-        return_document=True,
-    )
-
-    # If find_one_and_update returned None, the user already approved (race condition)
-    if updated_doc is None:
-        from app.shared.errors import AlreadyApprovedError
-
-        raise AlreadyApprovedError("User has already approved this document")
-
-    # Check if we now have enough approvals to promote
-    new_approvals_received = int(updated_doc.get("approvals_received", 0))
-    if new_approvals_received >= KTD_APPROVALS_REQUIRED:
-        # Promote to community_verified
-        await collection.update_one(
-            {"_id": obj_id},
-            {
-                "$set": {
-                    "trust_tier": "community_verified",
-                    "verified_at": datetime.now(UTC).isoformat(),
-                }
-            },
-        )
-        refreshed_doc = await collection.find_one({"_id": obj_id})
-        if refreshed_doc is None:
-            raise OmniRAGError("Document disappeared during approval")
-        updated_doc = refreshed_doc
-
-    if updated_doc is None:
-        raise OmniRAGError("Document disappeared during approval")
+    _reject_duplicate(doc, user_id)
+    await _enforce_top3(doc, claims)
+    updated_doc = await _apply_approval(collection, obj_id, user_id)
+    updated_doc = await _promote_if_ready(collection, obj_id, updated_doc)
 
     data = DocumentApprovalResponse(
         document=_document_out(updated_doc),

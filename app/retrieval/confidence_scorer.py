@@ -52,63 +52,37 @@ def _recency_factor(recency_days: int | None) -> float:
 # ---------------------------------------------------------------------------
 
 
+def _source_score(source_count: int) -> float:
+    score = CONFIDENCE_SOURCE_BASE + source_count * CONFIDENCE_SOURCE_PER_SOURCE
+    return min(score, CONFIDENCE_SOURCE_MAX)
+
+
+def _contradiction_penalty(contradiction_count: int) -> float:
+    return min(
+        CONFIDENCE_CONTRADICTION_PENALTY_MAX,
+        contradiction_count * CONFIDENCE_CONTRADICTION_PENALTY_PER,
+    )
+
+
+def _verification_multiplier(verified: bool) -> float:
+    return (
+        CONFIDENCE_VERIFIED_MULTIPLIER if verified else CONFIDENCE_UNVERIFIED_MULTIPLIER
+    )
+
+
 def score_confidence(
     source_count: int = 0,
     contradiction_count: int = 0,
     verified: bool = False,
     recency_days: int | None = None,
 ) -> float:
-    """Compute a graph-derived confidence score.
+    """Blueprint 8.5 graph-derived confidence, clamped to [0, 1]."""
 
-    Blueprint 8.5 formula:
-
-        confidence = (source_score - contradiction_penalty) *
-                     recency_factor * verification_multiplier
-
-    where:
-
-        source_score = CONFIDENCE_SOURCE_BASE +
-                       source_count * CONFIDENCE_SOURCE_PER_SOURCE,
-                       capped at CONFIDENCE_SOURCE_MAX.
-
-        contradiction_penalty =
-                    min(CONFIDENCE_CONTRADICTION_PENALTY_MAX,
-                        contradiction_count * CONFIDENCE_CONTRADICTION_PENALTY_PER).
-
-        recency_factor = _recency_factor(recency_days).
-
-        verification_multiplier = (
-            CONFIDENCE_VERIFIED_MULTIPLIER   # 1.15
-            if verified
-            else CONFIDENCE_UNVERIFIED_MULTIPLIER  # 1.0
-        ).
-
-    The final result is clamped to [0.0, 1.0].
-
-    Parameters:
-        source_count: number of distinct source nodes supporting the answer
-        contradiction_count: number of contradictions detected
-        verified: whether the answer has been community-verified
-        recency_days: days since the most recent source (None = unknown)
-
-    Returns a float in [0, 1].
-    """
-    source_score = CONFIDENCE_SOURCE_BASE + source_count * CONFIDENCE_SOURCE_PER_SOURCE
-    source_score = min(source_score, CONFIDENCE_SOURCE_MAX)
-
-    contradiction_penalty = min(
-        CONFIDENCE_CONTRADICTION_PENALTY_MAX,
-        contradiction_count * CONFIDENCE_CONTRADICTION_PENALTY_PER,
+    confidence = (
+        (_source_score(source_count) - _contradiction_penalty(contradiction_count))
+        * _recency_factor(recency_days)
+        * _verification_multiplier(verified)
     )
-
-    recency_factor = _recency_factor(recency_days)
-
-    multiplier = (
-        CONFIDENCE_VERIFIED_MULTIPLIER if verified else CONFIDENCE_UNVERIFIED_MULTIPLIER
-    )
-
-    confidence = (source_score - contradiction_penalty) * recency_factor * multiplier
-
     return round(max(0.0, min(1.0, confidence)), 3)
 
 

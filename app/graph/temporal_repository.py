@@ -117,27 +117,17 @@ def _drift_node_key(node: dict[str, Any]) -> str:
     return repr(sorted(node.items()))
 
 
-async def drift_at_timestamp(
-    concept: str,
-    earlier: datetime,
-    later: datetime,
-    *,
-    driver: AsyncDriver | None = None,
-) -> dict[str, Any]:
-    """Find nodes of `concept` that changed between `earlier` and `later`.
+def _aware(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
-    Returns a dict with three keys:
-    - `changes`: list of nodes whose valid_until fell in (earlier, later]
-      or whose valid_from entered [later, infinity). These are nodes that
-      had a validity change in the interval.
-    - `older_valid`: nodes valid at `earlier` but not at `later` (wrapped up).
-    - `newer_valid`: nodes first appearing at `later` or after.
 
-    Uses the same parameterised Cypher pattern as nodes_valid_at (R-54:
-    label interpolation only, closed label set).
-    """
+async def _collect_drift_nodes(
+    concept: str, earlier: datetime, later: datetime, driver: AsyncDriver
+) -> list[dict[str, Any]]:
+    """Deduplicated nodes of `concept` alive anywhere in the window."""
 
-    driver = driver or get_driver()
     async with driver.session() as session:
         result = await session.run(
             "MATCH (c:Concept) "
@@ -165,21 +155,18 @@ async def drift_at_timestamp(
     for record in records:
         node = _coerce_neo4j_datetimes(dict(record["node"]))
         key = _drift_node_key(node)
-        if key in seen:
-            continue
-        seen.add(key)
-        nodes.append(node)
+        if key not in seen:
+            seen.add(key)
+            nodes.append(node)
+    return nodes
 
-    def _aware(value: datetime | None) -> datetime | None:
-        if value is None:
-            return None
-        if value.tzinfo is None:
-            return value.replace(tzinfo=UTC)
-        return value
 
-    earlier_aware = _aware(earlier)
-    later_aware = _aware(later)
+def _split_validity(
+    nodes: list[dict[str, Any]], earlier: datetime, later: datetime
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Split nodes into (valid at earlier only, valid at later only)."""
 
+    earlier_aware, later_aware = _aware(earlier), _aware(later)
     older_valid: list[dict[str, Any]] = []
     newer_valid: list[dict[str, Any]] = []
     for node in nodes:
@@ -187,17 +174,31 @@ async def drift_at_timestamp(
         valid_until = _aware(node.get("valid_until"))
         if valid_from is None or earlier_aware is None or later_aware is None:
             continue
-        valid_at_earlier = valid_from <= earlier_aware and (
+        at_earlier = valid_from <= earlier_aware and (
             valid_until is None or valid_until > earlier_aware
         )
-        valid_at_later = valid_from <= later_aware and (
+        at_later = valid_from <= later_aware and (
             valid_until is None or valid_until > later_aware
         )
-        if valid_at_earlier and not valid_at_later:
+        if at_earlier and not at_later:
             older_valid.append(node)
-        elif (not valid_at_earlier) and valid_at_later:
+        elif not at_earlier and at_later:
             newer_valid.append(node)
+    return older_valid, newer_valid
 
+
+async def drift_at_timestamp(
+    concept: str,
+    earlier: datetime,
+    later: datetime,
+    *,
+    driver: AsyncDriver | None = None,
+) -> dict[str, Any]:
+    """Nodes of `concept` that changed between `earlier` and `later`."""
+
+    driver = driver or get_driver()
+    nodes = await _collect_drift_nodes(concept, earlier, later, driver)
+    older_valid, newer_valid = _split_validity(nodes, earlier, later)
     return {
         "changes": older_valid + newer_valid,
         "older_valid": older_valid,

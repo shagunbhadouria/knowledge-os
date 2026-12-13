@@ -73,6 +73,18 @@ async def _expanded_neighbours(fused: list[dict[str, Any]]) -> list[dict[str, An
     return expanded
 
 
+def _filter_values(
+    filters: dict[str, str | None] | None,
+) -> tuple[str | None, str | None, str | None, bool]:
+    """Unpack the optional request filters and whether any is set."""
+
+    date_from = (filters or {}).get("date_from")
+    date_to = (filters or {}).get("date_to")
+    source_type = (filters or {}).get("source_type")
+    applied = any(value is not None for value in (date_from, date_to, source_type))
+    return date_from, date_to, source_type, applied
+
+
 async def retrieve_and_fuse(
     question: str,
     *,
@@ -83,44 +95,23 @@ async def retrieve_and_fuse(
     now: datetime | None = None,
     filters: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
-    """Classify, search, fuse, expand and filter one question.
-
-    Temporal filtering applies to FACTUAL queries, which ask for the current
-    state (Blueprint 8.2). TEMPORAL and CAUSAL queries ask about the past, so
-    superseded nodes must stay in their result set.
-
-    Args:
-        filters: Optional {date_from?, date_to?, source_type?} from the
-            request body. Applied on every query type.
-
-    Returns dict with keys: query_type, fused_results, simple_query,
-    temporal_score_adjustment_applied, filters_applied.
-    """
+    """Classify, search, fuse, expand and filter one question."""
 
     qtype = classify_query_type(question)
     simple = is_simple_query(question)
-
     bm25_results, vector_results = (
         await bm25_search(question, top_k=bm25_top_k),
         await vector_search(question, top_k=vector_top_k),
     )
-
     fused = fuse_rrf(bm25_results, vector_results, k=k_rrf)
 
-    date_from = (filters or {}).get("date_from")
-    date_to = (filters or {}).get("date_to")
-    source_type = (filters or {}).get("source_type")
-    filters_applied = any(
-        value is not None for value in (date_from, date_to, source_type)
-    )
-
+    date_from, date_to, source_type, filters_applied = _filter_values(filters)
     type_name = query_type_name(qtype)
     temporal_applied = False
     if apply_temporal and type_name not in _HISTORICAL_TYPES:
         fused = filter_temporal(fused, now=now)
         fused = temporal_score_adjustment(fused, now=now)
         temporal_applied = True
-
     if filters_applied:
         fused = filter_temporal(
             fused,
@@ -129,7 +120,6 @@ async def retrieve_and_fuse(
             date_to=date_to,
             source_type=source_type,
         )
-
     if type_name in _EXPANDED_TYPES and fused:
         fused = [*fused, *await _expanded_neighbours(fused)]
 

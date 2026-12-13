@@ -111,91 +111,81 @@ async def specialist_dispatch(state: dict[str, Any], /) -> dict[str, Any]:
     return state
 
 
+def _extractive_from_context(
+    ctx: list[dict[str, Any]],
+) -> tuple[str, list[str]]:
+    """Join the text of every retrieved node, with its id as a citation."""
+
+    parts: list[str] = []
+    citations: list[str] = []
+    for node in ctx:
+        text = node.get("text", "")
+        if text:
+            parts.append(text)
+            citations.append(node.get("id", ""))
+    return " ".join(parts) if parts else "No answer found.", citations
+
+
+def _from_specialist(
+    specialist_result: dict[str, Any],
+) -> tuple[str, list[str]]:
+    """Read the answer/citations a specialist returned, falling back to
+    the text and ids inside its `results` list."""
+
+    answer = specialist_result.get("answer", "")
+    citations = specialist_result.get("citations", [])
+    if answer:
+        return answer, citations
+
+    results = specialist_result.get("results", [])
+    if isinstance(results, dict):
+        results = [results]
+    parts: list[str] = []
+    ids: list[str] = []
+    for item in results if isinstance(results, list) else []:
+        if not isinstance(item, dict):
+            continue
+        text = (
+            item.get("text") or item.get("statement") or item.get("decision_statement")
+        )
+        if text:
+            parts.append(str(text))
+        nid = item.get("id") or item.get("decision_id")
+        if nid:
+            ids.append(str(nid))
+    return " ".join(parts), citations or ids
+
+
+def _confidence(citations: list[str]) -> float:
+    """Simple confidence from distinct citation coverage."""
+
+    if not citations:
+        return 0.0
+    return min(1.0, 0.4 + 0.2 * len(set(citations)))
+
+
 # Node: synthesize — combine specialist outputs and produce a final answer.
 def synthesize(state: dict[str, Any], /) -> dict[str, Any]:
-    """Synthesize the final answer from specialist outputs and retrieved context.
+    """Synthesize the final answer from specialist outputs and retrieved context."""
 
-    Rules:
-      - If no specialist output, use extractive answer from context.
-      - If specialist output exists, use it as the basis, guarded by
-        the hallucination guard (claims not traced to retrieved nodes are stripped).
-      - Always produce: answer, citations, confidence, and flag
-        if self-reflection should be triggered.
-    """
     state = dict(state)
     ctx = state.get("retrieved_context") or []
     specialist_outputs = state.get("specialist_outputs", {})
 
-    # Determine the primary source of truth
-    if not specialist_outputs:
-        # Extractive answer from context only
-        answer_parts: list[str] = []
-        citations: list[str] = []
-        for node in ctx:
-            text = node.get("text", "")
-            nid = node.get("id", "")
-            if text:
-                answer_parts.append(text)
-                citations.append(nid)
-        answer = " ".join(answer_parts) if answer_parts else "No answer found."
+    if specialist_outputs:
+        first = next(iter(specialist_outputs.values()))
+        answer, citations = _from_specialist(first)
     else:
-        # Use the first specialist's output as the basis
-        first_specialist = list(specialist_outputs.keys())[0]
-        specialist_result = specialist_outputs[first_specialist]
+        answer, citations = "", []
+    if not answer:
+        answer, citations = _extractive_from_context(ctx)
 
-        answer = specialist_result.get("answer", "")
-        citations = specialist_result.get("citations", [])
-        if not answer:
-            # Fall back to any text carried by the specialist result
-            results = specialist_result.get("results", [])
-            if isinstance(results, dict):
-                results = [results]
-            if isinstance(results, list):
-                parts: list[str] = []
-                ids: list[str] = []
-                for item in results:
-                    if not isinstance(item, dict):
-                        continue
-                    text = (
-                        item.get("text")
-                        or item.get("statement")
-                        or item.get("decision_statement")
-                    )
-                    if text:
-                        parts.append(str(text))
-                    nid = item.get("id") or item.get("decision_id")
-                    if nid:
-                        ids.append(str(nid))
-                answer = " ".join(parts)
-                if not citations:
-                    citations = ids
-        if not answer:
-            answer_parts = []
-            citations = []
-            for node in ctx:
-                text = node.get("text", "")
-                nid = node.get("id", "")
-                if text:
-                    answer_parts.append(text)
-                    citations.append(nid)
-            answer = " ".join(answer_parts) if answer_parts else "No answer found."
-
-    # Compute a simple confidence based on citation coverage
-    if citations:
-        # Simple: confidence = min(1.0, 0.4 + 0.2 * number of distinct sources)
-        distinct_sources = len(set(citations))
-        confidence = min(1.0, 0.4 + 0.2 * distinct_sources)
-    else:
-        confidence = 0.0
-
+    confidence = _confidence(citations)
     state = with_answer(state, answer, citations)
     state = with_confidence(state, confidence)
-
-    # If confidence is very low, trigger self-reflection
     if confidence < 0.3:
         state = increment_reflection_loops(state)
         state = set_self_reflection_triggered(state, True)
-
     return state
 
 

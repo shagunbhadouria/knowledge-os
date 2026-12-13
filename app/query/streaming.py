@@ -27,6 +27,57 @@ def sse(event: str, data: dict[str, Any]) -> str:
     return f"data: {json.dumps({'event': event, **data})}\n\n"
 
 
+def _context_events(result: dict[str, Any]) -> list[str]:
+    """The agent_status and retrieval_context events."""
+
+    fused = list(result.get("fused_results") or [])
+    query_type = result.get("query_type", "FACTUAL")
+    return [
+        sse(
+            "agent_status",
+            {
+                "agents_used": list(result.get("agents_used", [])),
+                "query_type": query_type,
+            },
+        ),
+        sse(
+            "retrieval_context",
+            {"query_type": query_type, "results_count": len(fused)},
+        ),
+    ]
+
+
+def _token_events(answer: str) -> list[str]:
+    return [
+        sse("token", {"text": answer[start : start + _TOKEN_CHUNK_CHARS]})
+        for start in range(0, len(answer), _TOKEN_CHUNK_CHARS)
+    ]
+
+
+def _complete_events(result: dict[str, Any], answer: str) -> list[str]:
+    guard = result.get("guard") or {}
+    return [
+        sse(
+            "hallucination_check",
+            {
+                "claims_checked": int(guard.get("claims_checked", 0)),
+                "claims_rejected": int(guard.get("claims_rejected", 0)),
+            },
+        ),
+        sse(
+            "complete",
+            {
+                "answer": answer,
+                "citations": result.get("citations", []),
+                "confidence": result.get("confidence", 0.0),
+                "confidence_breakdown": result.get("confidence_breakdown", {}),
+                "agents_used": list(result.get("agents_used", [])),
+            },
+        ),
+        sse("done", {}),
+    ]
+
+
 async def stream_query(
     question: str, filters: dict[str, str | None] | None = None
 ) -> AsyncGenerator[str, None]:
@@ -36,7 +87,6 @@ async def stream_query(
     from app.shared.logger import get_logger
 
     logger = get_logger(__name__)
-
     try:
         result = await process_query(question, filters=filters)
     except Exception as exc:  # noqa: BLE001 - surfaced to the client, then stop
@@ -44,46 +94,14 @@ async def stream_query(
         yield sse("error", {"code": "QUERY_FAILED", "message": str(exc)})
         return
 
-    fused = list(result.get("fused_results") or [])
-    yield sse(
-        "agent_status",
-        {
-            "agents_used": list(result.get("agents_used", [])),
-            "query_type": result.get("query_type", "FACTUAL"),
-        },
-    )
-    yield sse(
-        "retrieval_context",
-        {
-            "query_type": result.get("query_type", "FACTUAL"),
-            "results_count": len(fused),
-        },
-    )
-
     answer = str(result.get("answer") or "")
-    for start in range(0, len(answer), _TOKEN_CHUNK_CHARS):
-        yield sse("token", {"text": answer[start : start + _TOKEN_CHUNK_CHARS]})
-
-    guard = result.get("guard") or {}
-    yield sse(
-        "hallucination_check",
-        {
-            "claims_checked": int(guard.get("claims_checked", 0)),
-            "claims_rejected": int(guard.get("claims_rejected", 0)),
-        },
-    )
-
-    yield sse(
-        "complete",
-        {
-            "answer": answer,
-            "citations": result.get("citations", []),
-            "confidence": result.get("confidence", 0.0),
-            "confidence_breakdown": result.get("confidence_breakdown", {}),
-            "agents_used": list(result.get("agents_used", [])),
-        },
-    )
-    yield sse("done", {})
+    events = [
+        *_context_events(result),
+        *_token_events(answer),
+        *_complete_events(result, answer),
+    ]
+    for event in events:
+        yield event
 
 
 __all__ = ["sse", "stream_query"]

@@ -73,36 +73,28 @@ def _extractive_answer(fused: list[dict[str, Any]]) -> str:
     return "Based on the knowledge graph:\n" + "\n".join(lines)
 
 
-def build_answer(
-    *,
-    fused: list[dict[str, Any]],
-    query_type: str,
-    agents_used: list[str],
-    llm_answer: str | None = None,
-) -> dict[str, Any]:
-    """Build the answer payload both endpoints return.
+def _guarded_answer(
+    fused: list[dict[str, Any]], llm_answer: str | None
+) -> tuple[str, dict[str, Any]]:
+    """Guard the candidate answer against the retrieved nodes."""
 
-    Args:
-        fused: retrieval results, best first.
-        query_type: the classifier's label.
-        agents_used: which pipeline produced this answer.
-        llm_answer: an LLM answer to guard, when one is configured. No LLM
-            means the deterministic extractive answer from the same nodes.
-    """
+    if not fused:
+        return "", {
+            "supported": [],
+            "rejected": [],
+            "support_ratio": 1.0,
+            "filtered_answer": "",
+        }
+    candidate = (llm_answer or "").strip() or _extractive_answer(fused)
+    guard = guard_answer(candidate, fused)
+    return str(guard["filtered_answer"]).strip(), guard
 
-    answer = ""
-    guard: dict[str, Any] = {
-        "supported": [],
-        "rejected": [],
-        "support_ratio": 1.0,
-        "filtered_answer": "",
-    }
-    if fused:
-        candidate = (llm_answer or "").strip() or _extractive_answer(fused)
-        guard = guard_answer(candidate, fused)
-        answer = str(guard["filtered_answer"]).strip()
 
-    citations = build_citations(fused) if answer else []
+def _confidence_block(
+    fused: list[dict[str, Any]], citations: list[dict[str, Any]], answer: str
+) -> tuple[float, dict[str, float | int]]:
+    """Confidence and its breakdown for an answer with citations."""
+
     source_count = len({citation["source_id"] for citation in citations})
     recency_days = _recency_days(fused)
     breakdown = build_breakdown(source_count=source_count, recency_days=recency_days)
@@ -111,7 +103,21 @@ def build_answer(
         if answer
         else 0.0
     )
+    return confidence, breakdown
 
+
+def build_answer(
+    *,
+    fused: list[dict[str, Any]],
+    query_type: str,
+    agents_used: list[str],
+    llm_answer: str | None = None,
+) -> dict[str, Any]:
+    """Build the answer payload both endpoints return."""
+
+    answer, guard = _guarded_answer(fused, llm_answer)
+    citations = build_citations(fused) if answer else []
+    confidence, breakdown = _confidence_block(fused, citations, answer)
     return {
         "answer": answer or ZERO_EVIDENCE_MESSAGE,
         "citations": citations,

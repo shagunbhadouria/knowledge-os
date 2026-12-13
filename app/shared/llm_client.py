@@ -80,6 +80,40 @@ async def close_client() -> None:
         _client = None
 
 
+def _completion_payload(
+    model: str,
+    messages: list[dict[str, str]],
+    max_tokens: int,
+    temperature: float,
+    *,
+    stream: bool = False,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+    }
+    if stream:
+        payload["stream"] = True
+    return payload
+
+
+def _parse_completion(
+    response: Any, started: Any, started_at: float
+) -> tuple[str, float]:
+    """Read one choice's text and measure latency; raise on bad JSON."""
+
+    latency_ms = (time.perf_counter() - started_at) * 1000.0
+    try:
+        body = response.json()
+        text = body["choices"][0]["message"]["content"]
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        started.warning("llm.malformed_response", error=type(exc).__name__)
+        raise LLMUnavailableError("malformed provider response") from exc
+    return text, latency_ms
+
+
 async def chat_completion(
     *,
     model: str,
@@ -88,25 +122,14 @@ async def chat_completion(
     temperature: float = LLM_TEMPERATURE_DETERMINISTIC,
     client: httpx2.AsyncClient | None = None,
 ) -> ChatCompletion:
-    """POST /chat/completions and return the first choice's text.
-
-    `model`, `base_url` and the key all come from Settings — this module
-    never hard-codes a model name (Blueprint 7.1). `client` is injectable so
-    tests use an httpx2 MockTransport and never touch the network.
-    """
+    """POST /chat/completions and return the first choice's text."""
 
     settings = get_settings()
     if not settings.nvidia_api_key:
         raise LLMUnavailableError("NVIDIA_API_KEY is not configured")
 
     url = f"{settings.nvidia_base_url.rstrip('/')}/chat/completions"
-    payload: dict[str, Any] = {
-        "model": model,
-        "messages": messages,
-        "max_tokens": max_tokens,
-        "temperature": temperature,
-    }
-
+    payload = _completion_payload(model, messages, max_tokens, temperature)
     http = client or get_client()
     started = logger.bind(llm_model=model)
     started_at = time.perf_counter()
@@ -121,26 +144,12 @@ async def chat_completion(
         )
         response.raise_for_status()
     except httpx2.HTTPError as exc:
-        # Includes timeouts, connection errors and non-2xx responses. The
-        # response body is deliberately not logged: it may echo prompt
-        # content back (A09).
         started.warning("llm.call_failed", error=type(exc).__name__)
         raise LLMUnavailableError(
             f"provider call failed: {type(exc).__name__}"
         ) from exc
 
-    # Measured here rather than read from `response.elapsed`: elapsed is only
-    # populated when the request went through a Client, and an injected
-    # MockTransport transport in tests must measure the same way as
-    # production.
-    latency_ms = (time.perf_counter() - started_at) * 1000.0
-    try:
-        body = response.json()
-        text = body["choices"][0]["message"]["content"]
-    except (ValueError, KeyError, IndexError, TypeError) as exc:
-        started.warning("llm.malformed_response", error=type(exc).__name__)
-        raise LLMUnavailableError("malformed provider response") from exc
-
+    text, latency_ms = _parse_completion(response, started, started_at)
     if not isinstance(text, str) or not text.strip():
         started.warning("llm.empty_completion")
         raise LLMUnavailableError("provider returned an empty completion")
@@ -163,31 +172,16 @@ async def chat_completion_stream(
     temperature: float = LLM_TEMPERATURE_DETERMINISTIC,
     client: httpx2.AsyncClient | None = None,
 ) -> AsyncGenerator[str, None]:
-    """Stream chat completion tokens from the NVIDIA API.
-
-    Yields raw text chunks as they arrive. If NVIDIA_API_KEY is not
-    configured, yields a single chunk with error text and raises
-    LLMUnavailableError (caller should fall back to deterministic).
-
-    Report file:line audit logs per R-96 (shape-only, never content).
-    """
+    """Stream chat completion tokens from the NVIDIA API (shape-only logs)."""
 
     settings = get_settings()
     if not settings.nvidia_api_key:
-        # No key: emit error chunk and raise
         error_msg = "NVIDIA_API_KEY is not configured"
         yield json.dumps({"event": "error", "text": error_msg})
         raise LLMUnavailableError(error_msg)
 
     url = f"{settings.nvidia_base_url.rstrip('/')}/chat/completions"
-    payload: dict[str, Any] = {
-        "model": model,
-        "messages": messages,
-        "max_tokens": max_tokens,
-        "temperature": temperature,
-        "stream": True,
-    }
-
+    payload = _completion_payload(model, messages, max_tokens, temperature, stream=True)
     http = client or get_client()
     started = logger.bind(llm_model=model)
     started_at = time.perf_counter()

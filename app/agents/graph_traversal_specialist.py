@@ -21,18 +21,31 @@ from app.agents.tools import find_expert
 # ---------------------------------------------------------------------------
 
 
+def _iso(value: Any) -> str | None:
+    if value is None:
+        return None
+    if hasattr(value, "to_native"):
+        return str(value.to_native().isoformat())
+    return str(value)
+
+
+def _temporal_result(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": row.get("name"),
+        "text": row.get("name"),
+        "valid_from": _iso(row.get("valid_from")),
+        "valid_until": _iso(row.get("valid_until")),
+        "source_count": row.get("source_count", 0),
+    }
+
+
 async def _traverse_temporal(
     query: str,
     driver: Any = None,
 ) -> dict[str, Any]:
-    """Traverse the graph to answer temporal validity questions.
+    """Return concepts with their temporal validity windows."""
 
-    Handles queries like "when was this decided?", "since when has this
-    been the policy?", "over time how has the architecture changed?".
-    """
-    # Query Neo4j for concepts with temporal validity windows.
     results: list[dict[str, Any]] = []
-
     if driver is None:
         try:
             from app.database.neo4j import get_driver
@@ -40,7 +53,6 @@ async def _traverse_temporal(
             driver = get_driver()
         except Exception:  # noqa: BLE001
             driver = None
-
     if driver is not None:
         try:
             async with driver.session() as session:
@@ -52,32 +64,12 @@ async def _traverse_temporal(
                     "ORDER BY c.valid_from"
                 )
                 rows = await result.data()
-            for row in rows:
-                valid_from = row.get("valid_from")
-                valid_until = row.get("valid_until")
-                results.append(
-                    {
-                        "id": row.get("name"),
-                        "text": row.get("name"),
-                        "valid_from": (
-                            valid_from.to_native().isoformat()
-                            if hasattr(valid_from, "to_native")
-                            else (str(valid_from) if valid_from is not None else None)
-                        ),
-                        "valid_until": (
-                            valid_until.to_native().isoformat()
-                            if hasattr(valid_until, "to_native")
-                            else (str(valid_until) if valid_until is not None else None)
-                        ),
-                        "source_count": row.get("source_count", 0),
-                    }
-                )
+            results = [_temporal_result(row) for row in rows]
         except Exception:  # noqa: BLE001
             from app.shared.logger import get_logger
 
             get_logger(__name__).warning("traverse_temporal.failed", exc_info=True)
             results = []
-
     return {
         "success": True,
         "temporal_results": results,
@@ -85,74 +77,64 @@ async def _traverse_temporal(
     }
 
 
+_EXPERT_PATTERNS = (
+    "who is the expert on",
+    "who is a specialist in",
+    "who knows about",
+    "which professor published on",
+    "which expert wrote about",
+)
+
+
+def _expert_concept(query: str) -> str | None:
+    q_lower = query.lower()
+    for pattern in _EXPERT_PATTERNS:
+        if pattern in q_lower:
+            after = q_lower.split(pattern)[1].split("?")[0].split(".")[0].strip()
+            return after.split()[0] if after else None
+    return None
+
+
+async def _experts_from_neo4j(concept_name: str, driver: Any) -> list[dict[str, Any]]:
+    try:
+        async with driver.session() as session:
+            result = await session.run(
+                "MATCH (e:Entity)-[r:EXPERTISE_IN]->"
+                "(c:Concept {name: $name}) "
+                "RETURN e.canonical_name AS entity_name, "
+                "       r.contribution_score AS contribution_score, "
+                "       r.contribution_count AS contribution_count "
+                "ORDER BY r.contribution_score DESC",
+                name=concept_name,
+            )
+            rows = await result.data()
+        return [dict(row) for row in rows]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 async def _traverse_expertise(
     query: str,
     driver: Any = None,
     repository: Any = None,
 ) -> dict[str, Any]:
-    """Traverse the graph to find expert/specialist information.
+    """Find experts for the concept named in an expertise question."""
 
-    Handles queries like "who is the expert on Kubernetes?",
-    "who published on sharding?", "which specialist authored the DynamoDB paper?".
-    Now uses the find_expert tool for concrete lookups.
-    """
     results: list[dict[str, Any]] = []
+    concept_name = _expert_concept(query)
+    if concept_name:
+        expert_result = find_expert(concept_name=concept_name, repository=repository)
+        if expert_result.get("success", False):
+            results = expert_result.get("experts", [])
+        if not results and driver is None:
+            try:
+                from app.database.neo4j import get_driver
 
-    try:
-        # Extract the concept name from the query
-        q_lower = query.lower()
-        concept_name: str | None = None
-        for pattern, _key in [
-            ("who is the expert on", "expert_on"),
-            ("who is a specialist in", "specialist_in"),
-            ("who knows about", "knows_about"),
-            ("which professor published on", "professor_published"),
-            ("which expert wrote about", "expert_wrote"),
-        ]:
-            if pattern in q_lower:
-                after = q_lower.split(pattern)[1].split("?")[0].split(".")[0].strip()
-                concept_name = after.split()[0] if after else None
-                break
-
-        # Use the find_expert tool if we have a concept name
-        if concept_name:
-            expert_result = find_expert(
-                concept_name=concept_name, repository=repository
-            )
-            if expert_result.get("success", False):
-                results = expert_result.get("experts", [])
-            else:
-                results = []
-            # Fallback to a direct Neo4j query when no repository is supplied.
-            if not results and driver is None:
-                try:
-                    from app.database.neo4j import get_driver
-
-                    driver = get_driver()
-                except Exception:  # noqa: BLE001
-                    driver = None
-            if not results and driver is not None:
-                try:
-                    async with driver.session() as session:
-                        result = await session.run(
-                            "MATCH (e:Entity)-[r:EXPERTISE_IN]->"
-                            "(c:Concept {name: $name}) "
-                            "RETURN e.canonical_name AS entity_name, "
-                            "       r.contribution_score AS contribution_score, "
-                            "       r.contribution_count AS contribution_count "
-                            "ORDER BY r.contribution_score DESC",
-                            name=concept_name,
-                        )
-                        rows = await result.data()
-                    results = rows
-                except Exception:  # noqa: BLE001
-                    results = []
-        else:
-            # Fallback: return empty results (no placeholder data)
-            results = []
-    except Exception:  # noqa: BLE001
-        results = []
-
+                driver = get_driver()
+            except Exception:  # noqa: BLE001
+                driver = None
+        if not results and driver is not None:
+            results = await _experts_from_neo4j(concept_name, driver)
     return {
         "success": True,
         "expert_results": results,

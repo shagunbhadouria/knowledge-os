@@ -141,58 +141,32 @@ _LIST_PHRASES = frozenset({"list", "show me", "give me", "all"})
 # ---------------------------------------------------------------------------
 
 
+def _is_expertise(q: str) -> bool:
+    """True when the query uses either expertise phrase set."""
+
+    return any(token in q for token in _EXPERTISE_PHRASES) or _matches_any_pattern(
+        q, _EXPERTISE_BOUNDARY_PATTERNS
+    )
+
+
 def classify_query_type(question: str) -> QueryType:
-    """Classify a user query into a query type using deterministic rules.
+    """Classify a query by fixed rules, first match wins.
 
-    The classification is entirely rule-based -- no model calls, no API
-    keys, no non-deterministic behaviour. Enables the simple-query
-    bypass, expert routing, and answer-form selection in Phase 7.
-
-    Rules are evaluated in priority order (first match wins):
-
-    1. CAUSAL: "why", "cause", "reason", "led to", "triggered" phrases
-    2. TEMPORAL: "when", "since when", "over time", "historical",
-       "valid from", "valid until", "time period" phrases
-    3. EXPERTISE: "expert", "specialist", "doctor", "professor",
-       "research", "paper", "published", "peer-reviewed" phrases
-    4. COMPLEX: "how does", "how do", "analyse", "analyze",
-       "evaluate", "comparison", "versus", "vs", "multiple", "factors"
-    5. FACTUAL: "what", "how", "describe", "define" phrases
-       (catch-all default, checked last)
-    6. Default -> FACTUAL (catch-all)
-
-    Parameters:
-        question: the user's query string.
-
-    Returns one of the QueryType literals: FACTUAL, CAUSAL, TEMPORAL,
-    EXPERTISE, or COMPLEX.
+    Priority: CAUSAL, TEMPORAL, EXPERTISE, COMPLEX, FACTUAL. No model
+    calls and no API key are used.
     """
-    q = question.strip().lower()
 
-    # Rule 1: causal question words (highest priority after list)
+    q = question.strip().lower()
     if _matches_any_pattern(q, _CAUSAL_PHRASES):
         return "CAUSAL"
-
-    # Rule 2: temporal question words
     if _matches_any_pattern(q, _TEMPORAL_PHRASES):
         return "TEMPORAL"
-
-    # Rule 3: expert / research phrases (check both phrase sets)
-    if any(token in q for token in _EXPERTISE_PHRASES):
+    if _is_expertise(q):
         return "EXPERTISE"
-    # Also check word-boundary patterns
-    if _matches_any_pattern(q, _EXPERTISE_BOUNDARY_PATTERNS):
-        return "EXPERTISE"
-
-    # Rule 4: complex multi-faceted questions
     if _matches_any_pattern(q, _COMPLEX_PHRASES):
         return "COMPLEX"
-
-    # Rule 5: factual question words (catch-all, checked last)
     if _matches_any_pattern(q, _FACTUAL_PHRASES):
         return "FACTUAL"
-
-    # Default: FACTUAL catch-all (no unknown return)
     return "FACTUAL"
 
 

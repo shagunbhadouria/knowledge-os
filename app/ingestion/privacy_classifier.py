@@ -164,6 +164,18 @@ def _log_decision(
     )
 
 
+def _keyword_only(keyword_level: PrivacyLevel, *, reason: str) -> PrivacyLevel:
+    """Log and return the keyword result when the model did not decide."""
+
+    _log_decision(
+        level=keyword_level,
+        keyword_level=keyword_level,
+        llm_level=None,
+        method="keywords_only",
+    )
+    return keyword_level
+
+
 async def classify_privacy(text: str) -> PrivacyLevel:
     """Classify `text`; never raises. Strictest of keyword + Ollama."""
 
@@ -172,12 +184,6 @@ async def classify_privacy(text: str) -> PrivacyLevel:
     try:
         _ollama_available.set(True)
         llm_level = parse_ollama_level(await _ask_ollama(text))
-        # R-96: every LLM call is logged with model, latency and result.
-        # Deliberately NOT the prompt/response text: that is the private
-        # content this classifier exists to protect, and Blueprint 2.5
-        # A09 forbids raw user content in logs (R-96 vs A09 resolved per
-        # CR-02: the larger downside, a privacy leak, wins). Local
-        # Ollama has no per-call cost.
         logger.info(
             "privacy.ollama_call",
             model=OLLAMA_PRIVACY_MODEL,
@@ -193,22 +199,10 @@ async def classify_privacy(text: str) -> PrivacyLevel:
             reason="ollama_unavailable",
             level=keyword_level.value,
         )
-        _log_decision(
-            level=keyword_level,
-            keyword_level=keyword_level,
-            llm_level=None,
-            method="keywords_only",
-        )
-        return keyword_level
+        return _keyword_only(keyword_level, reason="ollama_unavailable")
     if llm_level is None:
         logger.warning("privacy.ollama_bad_reply_using_keywords")
-        _log_decision(
-            level=keyword_level,
-            keyword_level=keyword_level,
-            llm_level=None,
-            method="keywords_only",
-        )
-        return keyword_level
+        return _keyword_only(keyword_level, reason="bad_reply")
     level = stricter(keyword_level, llm_level)
     _log_decision(
         level=level,

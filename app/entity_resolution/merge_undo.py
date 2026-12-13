@@ -74,23 +74,12 @@ class MergeEvent:
         )
 
 
-async def record_merge(
+async def _merge_snapshots(
     kept_canonical_name: str,
     merged_canonical_name: str,
-    *,
-    merge_confidence: float,
-    resolution_stage: str,
-    driver: AsyncDriver | None = None,
-) -> MergeEvent:
-    """Merge two Entity identities and record the event reversibly.
-
-    Raises NotFoundError if either entity does not exist — merging a name
-    that is not in the graph would otherwise create a dangling ALIAS_OF
-    MATCH with no rows and silently look successful.
-    """
-
-    if normalize_name(kept_canonical_name) == normalize_name(merged_canonical_name):
-        raise ValueError("cannot merge an entity with itself")
+    driver: AsyncDriver | None,
+) -> tuple[Any, Any]:
+    """Load both entities or raise NotFoundError for a missing one."""
 
     kept = await merge_repository.get_entity_snapshot(
         kept_canonical_name, driver=driver
@@ -102,19 +91,12 @@ async def record_merge(
         raise NotFoundError(f"Entity {kept_canonical_name!r} does not exist.")
     if merged is None:
         raise NotFoundError(f"Entity {merged_canonical_name!r} does not exist.")
+    return kept, merged
 
-    event = MergeEvent(
-        merge_id=str(uuid4()),
-        kept_canonical_name=kept.canonical_name,
-        merged_canonical_name=merged.canonical_name,
-        merge_confidence=merge_confidence,
-        resolution_stage=resolution_stage,
-        merged_at=datetime.now(UTC),
-        kept_aliases_before=list(kept.known_aliases),
-        merged_aliases_before=list(merged.known_aliases),
-    )
 
-    # 1. Record first (see module docstring invariant 2).
+async def _insert_merge_record(event: MergeEvent) -> None:
+    """Write the MongoDB record that makes the merge reversible."""
+
     await get_entity_merges_collection().insert_one(
         {
             "merge_id": event.merge_id,
@@ -129,13 +111,15 @@ async def record_merge(
         }
     )
 
-    # 2. Apply: the ALIAS_OF edge plus the alias append that makes the
-    #    merged surface form resolve to the canonical node.
+
+async def _apply_merge(event: MergeEvent, driver: AsyncDriver | None) -> None:
+    """Add the ALIAS_OF edge and append the merged name to the aliases."""
+
     await repository.merge_entities(
         event.kept_canonical_name,
         event.merged_canonical_name,
-        merge_confidence=merge_confidence,
-        resolution_stage=resolution_stage,
+        merge_confidence=event.merge_confidence,
+        resolution_stage=event.resolution_stage,
         driver=driver,
     )
     if event.merged_canonical_name not in event.kept_aliases_before:
@@ -145,6 +129,36 @@ async def record_merge(
             driver=driver,
         )
 
+
+async def record_merge(
+    kept_canonical_name: str,
+    merged_canonical_name: str,
+    *,
+    merge_confidence: float,
+    resolution_stage: str,
+    driver: AsyncDriver | None = None,
+) -> MergeEvent:
+    """Merge two Entity identities and record the event reversibly."""
+
+    if normalize_name(kept_canonical_name) == normalize_name(merged_canonical_name):
+        raise ValueError("cannot merge an entity with itself")
+
+    kept, merged = await _merge_snapshots(
+        kept_canonical_name, merged_canonical_name, driver
+    )
+    event = MergeEvent(
+        merge_id=str(uuid4()),
+        kept_canonical_name=kept.canonical_name,
+        merged_canonical_name=merged.canonical_name,
+        merge_confidence=merge_confidence,
+        resolution_stage=resolution_stage,
+        merged_at=datetime.now(UTC),
+        kept_aliases_before=list(kept.known_aliases),
+        merged_aliases_before=list(merged.known_aliases),
+    )
+
+    await _insert_merge_record(event)
+    await _apply_merge(event, driver)
     logger.info(
         "entity_resolution.merge_recorded",
         merge_id=event.merge_id,

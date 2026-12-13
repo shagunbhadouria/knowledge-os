@@ -49,8 +49,8 @@ Checked against `fix/phase-12` (commit `7e25fde`). This replaces the earlier pla
 
 ## Group 5: code quality (last)
 
-- [ ] 24 functions exceed 50 lines, not zero. Worst: `approve_document` (121), `run_seed` (106), `_check_choice` (95), `process_raw_event` (81).
-- [ ] 12 non-test files exceed 300 lines. Worst: `write_repository.py` (554), `writer.py` (469), `graph/repository.py` (435).
+- [x] 0 functions exceed 50 lines. `app/test_code_quality.py` enforces the limit with AST.
+- [x] 0 non-test files exceed 300 lines. `app/test_code_quality.py` enforces the limit.
 
 ## Before merging
 
