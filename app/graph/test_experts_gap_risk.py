@@ -7,7 +7,7 @@ else low. Two experts must therefore be "medium", not "high".
 
 from __future__ import annotations
 
-from app.graph.routes import gap_risk_for_experts
+from app.intelligence.expert_router import gap_risk_for_experts
 from app.shared.constants import GAP_RISK_HIGH, GAP_RISK_LOW, GAP_RISK_MEDIUM
 from app.shared.schemas import Expert
 

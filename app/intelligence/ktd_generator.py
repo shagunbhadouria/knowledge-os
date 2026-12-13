@@ -46,6 +46,11 @@ This KTD was automatically generated because the entity has not been
 active for {inactivity_days} days or more. The entity's last known
 activity was on {last_active_at_formatted}.
 
+Contribution history
+--------------------
+Concepts: {concepts}
+Decisions: {decisions}
+
 Current status
 --------------
 - Trust tier: ai_draft
@@ -77,7 +82,8 @@ KTD_TEMPLATE_VARS = (
 async def _find_stale_entities(driver: Any) -> list[dict[str, Any]]:
     """Find Entity nodes that have been inactive too long.
 
-    Returns a list of entity dicts with canonical_name and last_active_at.
+    Returns a list of entity dicts with canonical_name, last_active_at,
+    and contribution history (concepts, decisions).
     """
     from neo4j import AsyncDriver
 
@@ -99,13 +105,50 @@ async def _find_stale_entities(driver: Any) -> list[dict[str, Any]]:
         )
         records = await result.data()
 
-    return [
-        {"canonical_name": r["canonical_name"], "last_active_at": r["last_active_at"]}
-        for r in records
-    ]
+    entities = []
+    for r in records:
+        entity_name = r["canonical_name"]
+        # Fetch contribution history for this entity
+        concepts = []
+        decisions = []
+        async with driver.session() as session:
+            concept_result = await session.run(
+                "MATCH (e:Entity {canonical_name: $name})-"
+                "[r:EXPERTISE_IN]->(c:Concept) "
+                "RETURN c.name AS name, r.contribution_score AS score "
+                "ORDER BY r.contribution_score DESC",
+                name=entity_name,
+            )
+            concept_rows = await concept_result.data()
+            concepts = [row["name"] for row in concept_rows]
+
+            decision_result = await session.run(
+                "MATCH (e:Entity {canonical_name: $name})-[r:DECIDED]->(d:Decision) "
+                "RETURN d.statement AS statement "
+                "ORDER BY d.created_at DESC",
+                name=entity_name,
+            )
+            decision_rows = await decision_result.data()
+            decisions = [row["statement"] for row in decision_rows]
+
+        entities.append(
+            {
+                "canonical_name": entity_name,
+                "last_active_at": r["last_active_at"],
+                "concepts": concepts,
+                "decisions": decisions,
+            }
+        )
+
+    return entities
 
 
-async def _generate_ktd_content(entity_name: str, last_active_at: Any) -> str:
+async def _generate_ktd_content(
+    entity_name: str,
+    last_active_at: Any,
+    concepts: list[str] | None = None,
+    decisions: list[str] | None = None,
+) -> str:
     """Generate KTD content using the deterministic template (non-AI fallback).
 
     Falls back to the fixed template when no LLM key is configured.
@@ -131,6 +174,9 @@ async def _generate_ktd_content(entity_name: str, last_active_at: Any) -> str:
     now = datetime.now(UTC)
     inactivity_days = get_settings().ktd_inactivity_days
 
+    concepts_str = ", ".join(concepts or []) or "none"
+    decisions_str = ", ".join(decisions or []) or "none"
+
     return KTD_TEMPLATE.format(
         entity_name=entity_name,
         last_active_at=last_active_str,
@@ -138,6 +184,8 @@ async def _generate_ktd_content(entity_name: str, last_active_at: Any) -> str:
         last_active_at_formatted=formatted,
         generated_at=now.isoformat(),
         approvals_required=KTD_APPROVALS_REQUIRED,
+        concepts=concepts_str,
+        decisions=decisions_str,
     )
 
 
@@ -173,6 +221,47 @@ async def _save_ktd_to_mongodb(
     )
 
     return str(doc_id.inserted_id)
+
+
+async def trigger_ktd_manual(driver: Any) -> int:
+    """Run KTD generation once for stale entities.
+
+    Returns the number of KTDs generated.
+    """
+    stale_entities = await _find_stale_entities(driver)
+
+    generated_count = 0
+    for entity in stale_entities:
+        entity_name = entity["canonical_name"]
+        last_active = entity["last_active_at"]
+
+        collection = get_generated_documents_collection()
+        existing = await collection.find_one(
+            {
+                "doc_type": "knowledge_transfer",
+                "subject_entity_id": entity_name,
+                "trust_tier": "ai_draft",
+            }
+        )
+
+        if existing:
+            continue
+
+        content = await _generate_ktd_content(
+            entity_name,
+            last_active,
+            concepts=entity.get("concepts", []),
+            decisions=entity.get("decisions", []),
+        )
+
+        await _save_ktd_to_mongodb(
+            entity_name=entity_name,
+            content=content,
+            trigger="manual_trigger",
+        )
+        generated_count += 1
+
+    return generated_count
 
 
 async def ktd_monitor_loop(driver: Any) -> None:
@@ -216,7 +305,12 @@ async def ktd_monitor_loop(driver: Any) -> None:
                     continue
 
                 # Generate KTD content using deterministic template
-                content = await _generate_ktd_content(entity_name, last_active)
+                content = await _generate_ktd_content(
+                    entity_name,
+                    last_active,
+                    concepts=entity.get("concepts", []),
+                    decisions=entity.get("decisions", []),
+                )
 
                 # Save to MongoDB
                 doc_id = await _save_ktd_to_mongodb(

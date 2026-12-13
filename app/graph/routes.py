@@ -61,9 +61,6 @@ from app.graph import repository, temporal_repository
 from app.graph.node_detail import is_verified, recency_days
 from app.retrieval.confidence_scorer import build_breakdown
 from app.shared.constants import (
-    GAP_RISK_HIGH,
-    GAP_RISK_LOW,
-    GAP_RISK_MEDIUM,
     RATE_LIMIT_EXPERTS,
     RATE_LIMIT_GRAPH_DRIFT,
     RATE_LIMIT_GRAPH_NODE,
@@ -108,7 +105,9 @@ async def list_gaps(
 
     Query param `limit` paginates the results."""
 
-    rows = await repository.list_unanswered_questions(limit=limit)
+    from app.intelligence.gap_detector import list_gaps as _list_gaps
+
+    rows = await _list_gaps(limit=limit)
 
     data = GapsResponse(
         gaps=[Gap(**row) for row in rows],
@@ -145,26 +144,6 @@ async def workspace_status(
     return Envelope.ok(data, request_id=request.state.request_id)
 
 
-def gap_risk_for_experts(experts: list[Expert]) -> str:
-    """Gap risk for a concept's expert list.
-
-    - no expert at all: high, nobody can answer the question
-    - fewer than 3 experts: medium, a single point of failure
-    - 3+ experts but the top contributor has under half the weight: high,
-      knowledge is spread thin
-    - otherwise: low
-    """
-    if not experts:
-        return GAP_RISK_HIGH
-    total_score = sum(e.contribution_score for e in experts)
-    top_share = experts[0].contribution_score / total_score if total_score > 0 else 1.0
-    if len(experts) < 3:
-        return GAP_RISK_MEDIUM
-    if top_share < 0.5:
-        return GAP_RISK_HIGH
-    return GAP_RISK_LOW
-
-
 @router.get("/experts/{concept}", response_model=Envelope[ExpertsResponse])
 @limiter.limit(RATE_LIMIT_EXPERTS)
 async def experts_for_concept(
@@ -180,8 +159,14 @@ async def experts_for_concept(
     under half, else low. NotFoundError if concept does not exist.
     """
 
-    # The read lives in the repository layer (R-48): routes issue no Cypher.
-    rows = await repository.list_experts_for_concept(concept)
+    from app.intelligence.expert_router import (
+        find_experts as _find_experts,
+    )
+    from app.intelligence.expert_router import (
+        gap_risk_for_experts,
+    )
+
+    rows = await _find_experts(concept)
 
     if rows is None:
         raise NotFoundError(f"Concept '{concept}' not found")
@@ -214,68 +199,23 @@ async def trigger_ktd_manual(
     Returns the GapsResponse representing the trigger result.
     """
 
-    # Run the KTD monitor loop logic once (find stale entities and generate KTDs)
-    # We need to pass a driver - get it from the neo4j module
     from app.database.neo4j import get_driver
-    from app.intelligence.ktd_generator import (
-        _find_stale_entities,
-        _generate_ktd_content,
-        _save_ktd_to_mongodb,
-    )
+    from app.intelligence.ktd_generator import trigger_ktd_manual as _trigger_ktd_manual
     from app.shared.schemas import GapsResponse
 
     driver = get_driver()
 
     if driver is None:
-        from app.shared.errors import OmniRAGError
+        from app.shared.errors import ServiceUnavailableError
 
-        raise OmniRAGError(
-            code="SERVICE_UNAVAILABLE",
-            message="Neo4j is not available for KTD generation",
-            status_code=503,
-        )
+        raise ServiceUnavailableError("Neo4j is not available for KTD generation")
 
-    # Execute the stale entity scan once
-    stale_entities = await _find_stale_entities(driver)
-
-    generated_count = 0
-    for entity in stale_entities:
-        entity_name = entity["canonical_name"]
-        last_active = entity["last_active_at"]
-
-        # Check if a KTD already exists for this entity
-        from app.database.mongodb import get_generated_documents_collection
-
-        collection = get_generated_documents_collection()
-        existing = await collection.find_one(
-            {
-                "doc_type": "knowledge_transfer",
-                "subject_entity_id": entity_name,
-                "trust_tier": "ai_draft",
-            }
-        )
-
-        if existing:
-            continue
-
-        # Generate KTD content
-        content = await _generate_ktd_content(entity_name, last_active)
-
-        # Save to MongoDB
-        await _save_ktd_to_mongodb(
-            entity_name=entity_name,
-            content=content,
-            trigger="manual_trigger",
-        )
-        generated_count += 1
+    await _trigger_ktd_manual(driver)
 
     data = GapsResponse(
         gaps=[],
         unanswered_questions=[],
     )
-    # Override unanswered_questions count in the meta or data
-    # Since GapsResponse has a fixed structure, we'll just return the count
-    # and let the client interpret it
     return Envelope.ok(data, request_id=request.state.request_id)
 
 
@@ -443,24 +383,13 @@ async def concept_drift(
     if to <= from_:
         raise ValidationError("'to' must be after 'from'")
 
-    drift = await temporal_repository.drift_at_timestamp(concept, from_, to)
+    from app.intelligence.drift_detector import detect_drift as _detect_drift
 
-    # Build a deterministic structured diff string as the non-AI fallback
-    # (Blueprint non-AI fallback: structured diff, LLM narrative optional)
-    changes = drift["changes"]
-    older_valid = drift["older_valid"]
-
-    change_summaries: list[str] = []
-    for node in changes:
-        node_name = node.get("name", node.get("canonical_name", "unknown"))
-        change_type = "closed" if node in older_valid else "newly_appearing"
-        change_summaries.append(f"{change_type}: {node_name}")
-
-    summary = "; ".join(change_summaries) if change_summaries else "no changes"
+    drift = await _detect_drift(concept, from_, to)
 
     data = DriftResponse(
-        drift_detected=True,
-        summary=summary,
+        drift_detected=drift["drift_detected"],
+        summary=drift["summary"],
         changes=drift["changes"],
     )
     return Envelope.ok(data, request_id=request.state.request_id)

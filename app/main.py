@@ -75,7 +75,21 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     # manual `make pull-models` step cannot be missed silently.
     await log_privacy_model_status()
     ingestion = start_ingestion()
+    # Blueprint Phase 9: start KTD monitor loop as background task
+    from app.database.neo4j import get_driver as _get_neo4j_driver
+    from app.intelligence.ktd_generator import ktd_monitor_loop
+
+    _ktd_driver = _get_neo4j_driver()
+    ktd_task = None
+    if _ktd_driver is not None:
+        ktd_task = asyncio.create_task(ktd_monitor_loop(_ktd_driver))
     yield
+    if ktd_task is not None:
+        ktd_task.cancel()
+        try:
+            await ktd_task
+        except asyncio.CancelledError:
+            pass
     await stop_ingestion(ingestion)
     await llm_client.close_client()
     await neo4j.close_driver()
