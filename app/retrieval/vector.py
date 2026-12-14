@@ -42,6 +42,16 @@ def _usable_embedding(vector: Any, node_id: Any, text: Any) -> bool:
     )
 
 
+def _keep_relevant(
+    scored: list[tuple[float, dict[str, Any]]],
+) -> list[tuple[float, dict[str, Any]]]:
+    """Drop vector hits far below the best similarity for this query."""
+    if not scored:
+        return scored
+    cutoff = max(pair[0] for pair in scored) * 0.5
+    return [pair for pair in scored if pair[0] >= cutoff]
+
+
 # ---------------------------------------------------------------------------
 # Vector search interface
 # ---------------------------------------------------------------------------
@@ -92,6 +102,7 @@ async def vector_search(
             )
         )
 
+    scored = _keep_relevant(scored)
     scored.sort(key=lambda pair: pair[0], reverse=True)
     return [item for _, item in scored[:top_k]]
 
@@ -136,6 +147,7 @@ async def vector_search_with_fallback(
             )
         )
 
+    scored = _keep_relevant(scored)
     scored.sort(key=lambda pair: pair[0], reverse=True)
     return [item for _, item in scored[:top_k]]
 
