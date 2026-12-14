@@ -35,8 +35,12 @@ def _allowed_values(settings: Any, *attr_names: str) -> list[str]:
 
 def _enforce_allowlist(email: str) -> None:
     """Raise UnauthorizedError when an email/domain allowlist is configured
-    and the signing-in email is not on it. An empty allowlist allows all
-    (backward compatible)."""
+    and the signing-in email is not on it.
+
+    An empty allowlist allows all in development (backward compatible).
+    In production it is refused: an empty allowlist there means any Google
+    account on the internet can sign in, which is not a safe default.
+    """
 
     from app.shared.errors import UnauthorizedError
 
@@ -48,6 +52,10 @@ def _enforce_allowlist(email: str) -> None:
         settings, "allowed_domains", "google_allowed_domains"
     )
     if not allowed_emails and not allowed_domains:
+        if str(getattr(settings, "node_env", "")).lower() == "production":
+            raise UnauthorizedError(
+                "Sign-in is disabled until ALLOWED_EMAILS or ALLOWED_DOMAINS " "is set."
+            )
         return
 
     normalized_email = email.strip().lower()

@@ -249,6 +249,42 @@ class TestGraphWrite:
 
         assert await _count("Contradiction") == 1
 
+    async def test_replay_with_different_concepts_is_still_one_contradiction(
+        self,
+    ) -> None:
+        """The identity of a conflict is its sources, not the words the
+        extractor happened to name. A model that returns a different concept
+        set on replay must not create a second Contradiction."""
+
+        await write_event(
+            _event(
+                content="We decided to use MongoDB for analytics.",
+                external_id="slack:C1:ts1",
+            ),
+            classification=_decision(),
+        )
+        content = "We decided to use PostgreSQL for analytics."
+        await write_event(
+            _event(
+                content=content,
+                external_id="github:commit:abc",
+                source_type=SourceType.GITHUB,
+                metadata={"concepts": ["analytics", "database"]},
+            ),
+            classification=_decision(),
+        )
+        await write_event(
+            _event(
+                content=content,
+                external_id="github:commit:abc",
+                source_type=SourceType.GITHUB,
+                metadata={"concepts": ["analytics"]},
+            ),
+            classification=_decision(),
+        )
+
+        assert await _count("Contradiction") == 1
+
 
 class TestTemporalReads:
     async def test_history_returns_the_state_at_a_past_timestamp(self) -> None:

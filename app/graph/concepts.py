@@ -10,64 +10,37 @@ from __future__ import annotations
 import re
 
 from app.config import get_settings
+from app.graph.concept_terms import COMMON_WORDS, TECHNOLOGY_TERMS
 from app.shared.event_schema import UnifiedEvent
 from app.shared.llm_client import LLMUnavailableError, chat_completion
 
-_CONCEPT_STOPWORDS = frozenset(
-    {
-        "we",
-        "i",
-        "you",
-        "he",
-        "she",
-        "it",
-        "they",
-        "the",
-        "a",
-        "an",
-        "to",
-        "of",
-        "in",
-        "on",
-        "for",
-        "with",
-        "and",
-        "or",
-        "but",
-        "is",
-        "are",
-        "was",
-        "were",
-        "be",
-        "been",
-        "being",
-        "have",
-        "has",
-        "had",
-        "do",
-        "does",
-        "did",
-        "will",
-        "would",
-        "should",
-        "could",
-        "can",
-        "may",
-        "might",
-        "this",
-        "that",
-        "these",
-        "those",
-        "moved",
-        "move",
-        "moving",
-        "decided",
-        "decide",
-        "use",
-        "using",
-        "used",
-    }
-)
+_VOWELS = frozenset("aeiouy")
+# A token is a word, an identifier or a file name. Dots only count inside
+# a name (`notes_os.pdf`), so a sentence-ending dot is not part of it.
+_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_+#-]*(?:\.[A-Za-z0-9_+#-]+)*")
+
+
+def _is_identifier_shaped(token: str) -> bool:
+    """Whether a token looks like a name, an acronym or a file/API token."""
+
+    if any(character.isdigit() for character in token):
+        return True
+    if any(character in "_+#." or character == "-" for character in token):
+        return True
+    letters = [character for character in token if character.isalpha()]
+    if not letters:
+        return False
+    if any(character.isupper() for character in token):
+        return True
+    # A short vowelless word is an acronym (jwt, dns, grpc), not prose.
+    lowered = "".join(letters).lower()
+    return 2 <= len(lowered) <= 5 and not (set(lowered) & _VOWELS)
+
+
+def _is_inflected_verb(lowered: str) -> bool:
+    """`switched`, `reviewing` and similar are prose, not topics."""
+
+    return len(lowered) > 4 and (lowered.endswith("ed") or lowered.endswith("ing"))
 
 
 def _parse_concept_reply(text: str) -> list[str]:
@@ -128,17 +101,26 @@ async def _extract_concepts_via_llm(content: str) -> list[str]:
 
 
 def _extract_concepts_rule_based(content: str) -> list[str]:
-    """Deterministic fallback used when the LLM is unavailable."""
+    """Deterministic fallback used when the LLM is unavailable.
 
-    tokens = re.findall(r"[A-Za-z0-9][A-Za-z0-9_-]*", content)
+    Keeps identifier-shaped tokens and known technology terms, and drops
+    ordinary English words, including inflected verbs. `we switched to
+    jwt and redis for login` gives `jwt`, `redis`; small talk gives
+    nothing. Length alone is not a signal: it let `switched` and
+    `everyone` through.
+    """
+
     result: list[str] = []
-    for token in tokens:
+    for token in _TOKEN_RE.findall(content):
         lowered = token.lower()
-        if lowered in _CONCEPT_STOPWORDS:
+        if lowered in COMMON_WORDS:
             continue
-        if token[0].isupper() or len(token) >= 8:
-            if token not in result:
-                result.append(token)
+        if _is_inflected_verb(lowered) and lowered not in TECHNOLOGY_TERMS:
+            continue
+        if not (_is_identifier_shaped(token) or lowered in TECHNOLOGY_TERMS):
+            continue
+        if token not in result:
+            result.append(token)
     return result
 
 

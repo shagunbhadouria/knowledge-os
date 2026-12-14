@@ -174,6 +174,18 @@ class TestPureHelpers:
             await extract_concepts(_event(metadata={"sha": "abc"}, content="   ")) == []
         )
 
+    async def test_rule_fallback_keeps_technology_names_not_the_verb(
+        self,
+    ) -> None:
+        event = _event(content="we switched to jwt and redis for login")
+
+        assert await extract_concepts(event) == ["jwt", "redis"]
+
+    async def test_rule_fallback_returns_nothing_for_small_talk(self) -> None:
+        event = _event(content="Thanks everyone, please review tomorrow")
+
+        assert await extract_concepts(event) == []
+
     @pytest.mark.parametrize(
         ("text", "expected"),
         [

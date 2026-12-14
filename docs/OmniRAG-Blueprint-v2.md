@@ -2162,6 +2162,9 @@ believed at any point in the past, not just today.
 | NVIDIA_MODEL_FAST      | Nemotron model id for classification tasks                 | nvidia/nemotron-3.5-lightning-30b-a3b                     | Required     |
 | NVIDIA_MODEL_SMART     | Nemotron model id for reasoning and generation             | nvidia/nemotron-3-ultra-550b-a55b             | Required     |
 | OLLAMA_BASE_URL        | Ollama local server — used for privacy classifier           | http://localhost:11434                              | Required     |
+| ALLOW_EXTERNAL_LLM_WITHOUT_OLLAMA | Keep external (NVIDIA) calls when Ollama is down, for content the keyword check did not mark sensitive or HR | false | Optional |
+| ALLOWED_EMAILS         | Google sign-in email allowlist (comma-separated). In production an empty allowlist refuses sign-in | alice@example.com          | Optional     |
+| ALLOWED_DOMAINS        | Google sign-in domain allowlist (comma-separated)           | example.com                                          | Optional     |
 | GOOGLE_CLIENT_ID       | Google OAuth 2.0 client ID                                  | 12345.apps.googleusercontent.com                    | Required     |
 | GOOGLE_CLIENT_SECRET   | Google OAuth 2.0 client secret                              | GOCSPX-...                                          | Required     |
 | JWT_PRIVATE_KEY        | RSA private key for JWT signing (RS256)                     | -----BEGIN RSA PRIVATE KEY-----...                  | Required     |

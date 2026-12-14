@@ -11,10 +11,12 @@ lookup, and means a contradiction can always cite the two Sources that
 disagree, which is what makes it reviewable.
 
 Contradiction nodes are MERGE'd on a deterministic `contradiction_key`
-(type + concepts + sources), so re-ingesting an event cannot manufacture a
-second identical conflict. `CONTRADICTS` is written Contradiction -> Concept
-(the Blueprint allows either direction; one direction is chosen so every
-query has a single direction to traverse).
+(type + sources), so re-ingesting an event cannot manufacture a second
+identical conflict. Concept names are deliberately NOT in the key: the
+extractor may name a different (but valid) concept set on a replay, and a
+conflict is between sources, not between words. `CONTRADICTS` is written
+Contradiction -> Concept (the Blueprint allows either direction; one
+direction is chosen so every query has a single direction to traverse).
 """
 
 from __future__ import annotations
@@ -64,18 +66,11 @@ class ContradictionRecord:
     created: bool
 
 
-def contradiction_key(
-    contradiction_type: str, concept_names: list[str], source_ids: list[str]
-) -> str:
-    """Stable identity for one conflict, independent of detection order."""
+def contradiction_key(contradiction_type: str, source_ids: list[str]) -> str:
+    """Stable identity for one conflict, independent of detection order
+    and of which concepts the extractor happened to name."""
 
-    payload = "|".join(
-        [
-            contradiction_type,
-            ",".join(sorted(concept_names)),
-            ",".join(sorted(source_ids)),
-        ]
-    )
+    payload = "|".join([contradiction_type, ",".join(sorted(source_ids))])
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 

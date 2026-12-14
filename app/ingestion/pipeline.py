@@ -29,6 +29,7 @@ from enum import StrEnum
 
 from pydantic import ValidationError
 
+from app.config import get_settings
 from app.database.mongo_repository import (
     find_raw_event_by_id,
     update_raw_event_processing_status,
@@ -180,6 +181,19 @@ async def _mark_processed(
     )
 
 
+def _external_calls_allowed_without_ollama(level: PrivacyLevel) -> bool:
+    """Whether NVIDIA may run when the local Ollama check did not answer.
+
+    Only when the operator opted in AND the keyword layer did not mark the
+    event sensitive or HR. Those levels never reach this point, but the
+    check is repeated here so the rule is local to this decision.
+    """
+
+    if level in EXCLUDED_PRIVACY_LEVELS:
+        return False
+    return get_settings().allow_external_llm_without_ollama
+
+
 async def process_raw_event(
     raw_event_id: str,
     *,
@@ -197,7 +211,9 @@ async def process_raw_event(
 
     external_id = str(doc["external_id"])
     level = await classify_privacy(str(doc["normalized_event"]["content"]))
-    skip_external_calls = not ollama_available()
+    skip_external_calls = not ollama_available() and not (
+        _external_calls_allowed_without_ollama(level)
+    )
     if level in EXCLUDED_PRIVACY_LEVELS:
         await update_raw_event_processing_status(
             external_id,

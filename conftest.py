@@ -29,6 +29,9 @@ _TEST_ENV: dict[str, str] = {
     "NVIDIA_MODEL_FAST": "nvidia/nemotron-3.5-lightning-30b-a3b",
     "NVIDIA_MODEL_SMART": "nvidia/nemotron-3-ultra-550b-a55b",
     "OLLAMA_BASE_URL": "http://localhost:11434",
+    # Off by default in tests, matching production default: the suite must
+    # not depend on the operator's choice here.
+    "ALLOW_EXTERNAL_LLM_WITHOUT_OLLAMA": "false",
     "GOOGLE_CLIENT_ID": "test.apps.googleusercontent.com",
     "GOOGLE_CLIENT_SECRET": "test-secret",
     "GOOGLE_REDIRECT_URI": "http://localhost:3000/auth/callback",

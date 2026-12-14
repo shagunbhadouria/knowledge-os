@@ -53,9 +53,7 @@ async def _direct_factual_finding(
     if not others:
         return None
     source_ids = [event.external_id, others[0].external_id]
-    key = contradiction_repository.contradiction_key(
-        "direct_factual", [concept], source_ids
-    )
+    key = contradiction_repository.contradiction_key("direct_factual", source_ids)
     description = (
         f"{event.external_id} asserts {concept!r} is {asserted!r}, "
         f"conflicting with {others[0].external_id} "
@@ -94,7 +92,7 @@ async def _temporal_finding(
             continue
         source_ids = [event.external_id]
         key = contradiction_repository.contradiction_key(
-            "temporal", [concept], [*source_ids, decision.decision_id]
+            "temporal", [*source_ids, decision.decision_id]
         )
         description = (
             f"{event.external_id} asserts {concept!r} is {asserted!r} at "

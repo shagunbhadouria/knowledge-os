@@ -94,7 +94,7 @@ async def _check_ownership(
         return []
     source_ids = [event.external_id, others[0].external_id]
     key = contradiction_repository.contradiction_key(
-        "cross_source_ownership", [concept], source_ids
+        "cross_source_ownership", source_ids
     )
     description = (
         f"{event.external_id} ({event.source_type}) says {concept!r} is owned "

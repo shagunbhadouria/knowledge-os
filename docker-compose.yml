@@ -17,6 +17,9 @@ services:
       NVIDIA_MODEL_FAST: ${NVIDIA_MODEL_FAST:-nvidia/nemotron-3.5-lightning-30b-a3b}
       NVIDIA_MODEL_SMART: ${NVIDIA_MODEL_SMART:-nvidia/nemotron-3-ultra-550b-a55b}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      ALLOW_EXTERNAL_LLM_WITHOUT_OLLAMA: ${ALLOW_EXTERNAL_LLM_WITHOUT_OLLAMA:-false}
+      ALLOWED_EMAILS: ${ALLOWED_EMAILS:-}
+      ALLOWED_DOMAINS: ${ALLOWED_DOMAINS:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-replace-me.apps.googleusercontent.com}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-replace-me}
       JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:-replace-me}

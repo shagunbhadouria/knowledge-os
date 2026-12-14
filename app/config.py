@@ -73,6 +73,14 @@ class Settings(BaseSettings):
     nvidia_model_fast: str = Field(alias="NVIDIA_MODEL_FAST")
     nvidia_model_smart: str = Field(alias="NVIDIA_MODEL_SMART")
     ollama_base_url: str = Field(alias="OLLAMA_BASE_URL")
+    # When Ollama (the local privacy classifier) is down, external LLM
+    # calls are skipped for the event by default: the keyword check ran,
+    # but nothing local vetted the text. Setting this true keeps the
+    # NVIDIA path for content the keyword check did not mark sensitive or
+    # HR. Sensitive/HR content is excluded before this setting matters.
+    allow_external_llm_without_ollama: bool = Field(
+        default=False, alias="ALLOW_EXTERNAL_LLM_WITHOUT_OLLAMA"
+    )
 
     # Auth
     google_client_id: str = Field(alias="GOOGLE_CLIENT_ID")
