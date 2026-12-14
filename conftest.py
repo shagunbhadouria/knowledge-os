@@ -19,10 +19,15 @@ _TEST_ENV: dict[str, str] = {
     "REDIS_URL": "redis://localhost:6379/0",
     # No NVIDIA_API_KEY: deliberate. The whole unit suite runs on the
     # no-key path, so every classifier test proves the rule-based
-    # fallback (Blueprint 8.1 / R-95) works without an LLM.
+    # fallback (Blueprint 8.1 / R-95) works without an LLM. It is set
+    # to the empty string, not left out: Settings reads `.env`, so a
+    # real key on the developer's machine would otherwise make unit
+    # tests call the live provider (a test that needed 26 s and failed
+    # on the model's concept order is how this was found).
+    "NVIDIA_API_KEY": "",
     "NVIDIA_BASE_URL": "https://integrate.api.nvidia.com/v1",
-    "NVIDIA_MODEL_FAST": "nvidia/nemotron-3-nano-30b-a3b",
-    "NVIDIA_MODEL_SMART": "nvidia/llama-3.1-nemotron-70b-instruct",
+    "NVIDIA_MODEL_FAST": "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "NVIDIA_MODEL_SMART": "nvidia/nemotron-3-ultra-550b-a55b",
     "OLLAMA_BASE_URL": "http://localhost:11434",
     "GOOGLE_CLIENT_ID": "test.apps.googleusercontent.com",
     "GOOGLE_CLIENT_SECRET": "test-secret",

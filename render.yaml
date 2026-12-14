@@ -23,9 +23,9 @@ services:
       - key: NVIDIA_BASE_URL
         value: https://integrate.api.nvidia.com/v1
       - key: NVIDIA_MODEL_FAST
-        value: nvidia/nemotron-3-nano-30b-a3b
+        value: nvidia/nemotron-3.5-lightning-30b-a3b
       - key: NVIDIA_MODEL_SMART
-        value: nvidia/llama-3.1-nemotron-70b-instruct
+        value: nvidia/nemotron-3-ultra-550b-a55b
       - key: OLLAMA_BASE_URL
         sync: false
       - key: GOOGLE_CLIENT_ID

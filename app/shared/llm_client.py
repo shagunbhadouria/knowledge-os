@@ -93,6 +93,11 @@ def _completion_payload(
         "messages": messages,
         "max_tokens": max_tokens,
         "temperature": temperature,
+        # The current Nemotron models think before they answer. With the
+        # classifier's 120-token budget the trace fills the budget and
+        # `content` comes back null, so every message would fall back. This
+        # flag is the provider's documented way to answer directly.
+        "chat_template_kwargs": {"enable_thinking": False},
     }
     if stream:
         payload["stream"] = True

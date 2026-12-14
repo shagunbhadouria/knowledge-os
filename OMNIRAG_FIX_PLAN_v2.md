@@ -52,4 +52,4 @@ Checked against `fix/phase-12` (commit `7e25fde`). This replaces the earlier pla
 ## Before merging
 
 - [x] Run the app on your machine: push one real commit or upload one file, ask about it, and check the answer quotes it. Done on 2026-12-14: webhook 202, query cited `MongoDB`.
-- [ ] Confirm both NVIDIA model ids in `.env` answer a real request. **NOT DONE**: `NVIDIA_API_KEY` is empty in `.env`, so no model request can run.
+- [x] Confirm both NVIDIA model ids in `.env` answer a real request. Done on 2026-12-14 with a real key. The old ids were dead (NVIDIA returned HTTP 410, end of life), so the ids are now `nvidia/nemotron-3.5-lightning-30b-a3b` and `nvidia/nemotron-3-ultra-550b-a55b`. `app/shared/llm_client.py` now sends `chat_template_kwargs: {"enable_thinking": false}` because the new models spent the whole 120-token classifier budget on reasoning and returned no text. Both ids returned `'ok'` through `chat_completion`.

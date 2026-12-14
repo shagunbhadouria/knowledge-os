@@ -1,3 +1,14 @@
+## 2026-12-14 — fix(v2-5): live NVIDIA model ids
+
+Built: replaced the two model ids with live ones. A real key showed both old ids returned HTTP 410 — `nvidia/nemotron-3-nano-30b-a3b` ended 2026-09-01 and `nvidia/llama-3.1-nemotron-70b-instruct` ended 2026-11-15. The new ids are `nvidia/nemotron-3.5-lightning-30b-a3b` (fast) and `nvidia/nemotron-3-ultra-550b-a55b` (smart). Updated `.env`, `.env.example`, `conftest.py`, `docker-compose.yml`, `.github/workflows/ci.yml`, `render.yaml`, `docs/DEPLOY.md` and the env table in the Blueprint. `app/shared/llm_client.py` now sends `chat_template_kwargs: {"enable_thinking": false}`: the new models are reasoning-first and spent all 120 classifier tokens on the trace, so `content` came back null and every message would have fallen back. Test `test_requests_disable_reasoning_so_a_small_token_budget_is_answered` failed before the change with `KeyError: 'chat_template_kwargs'` and passes after.
+
+Also `conftest.py` now sets `NVIDIA_API_KEY` to the empty string. It only set the other `NVIDIA_*` values, so once a real key was in `.env` the unit suite made live provider calls and a concept-order difference failed a unit test. Test `test_pytest_runs_without_a_key_even_when_dotenv_has_one` guards it.
+
+Checked: both ids returned `'ok'` through the app's own `chat_completion` (fast 589 ms, smart 584 ms) with a 16-token budget. With `enable_thinking: false` the classifier prompt returned `{"type":"DECISION","confidence":0.95}` on fast and `{"type": "DECISION", "confidence": 0.9}` on smart within 120 tokens. The plan item is now ticked. `ruff check`, `ruff format --check`, `mypy app` clean; unit 575 passed, 62 deselected; integration 61 passed, 1 skipped.
+
+Open issue found, not fixed: with a live key the model names different concept sets on repeated calls for the same text (for example with and without `database`). `contradiction_key` includes the concept list, so replaying one event can MERGE a second Contradiction. `tests/test_phase6_integration_graph.py::test_contradiction_is_not_duplicated_by_replay` fails only when the real key is exported into the test shell, which conftest no longer allows by default.
+
+
 ## 2026-12-14 — fix(v2-5): Group 5 code quality and full plan verification
 
 Built: split every non-test function above 50 lines and every non-test file above 300 lines, with AST tests in `app/test_code_quality.py`. Added the missing tests for Groups 1-4: content-based concepts for all three sources, real Decision lookup, who knows/owns classification, graph links, drift across two real Neo4j states, allowlist, top-3 approval, Ollama-down external-call skip, and MongoDB errors in the stream consumer. `_enforce_top3` now maps the approver by user id, email or name.
