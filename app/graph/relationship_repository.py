@@ -189,6 +189,7 @@ async def list_unanswered_questions(
             "RETURN q.text AS text, q.asked_by AS asked_by, q.asked_at AS asked_at, "
             "q.ask_count AS ask_count ORDER BY q.ask_count DESC SKIP 0 LIMIT $limit",
             threshold=GAP_ASK_COUNT_THRESHOLD,
+            limit=limit,
         )
         records = await result.data()
 
