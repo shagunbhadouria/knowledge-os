@@ -29,6 +29,19 @@ def _cosine_similarity(a: Any, b: Any) -> float:
     return cosine(list(a), list(b))
 
 
+def _usable_embedding(vector: Any, node_id: Any, text: Any) -> bool:
+    """True when a stored embedding row is searchable."""
+
+    return (
+        isinstance(vector, list)
+        and len(vector) == EMBEDDING_DIMENSIONS
+        and isinstance(node_id, str)
+        and bool(node_id)
+        and isinstance(text, str)
+        and bool(text.strip())
+    )
+
+
 # ---------------------------------------------------------------------------
 # Vector search interface
 # ---------------------------------------------------------------------------
@@ -55,22 +68,20 @@ async def vector_search(
     scored: list[tuple[float, dict[str, Any]]] = []
     for document in documents:
         vector = document.get("embedding")
-        if not isinstance(vector, list) or len(vector) != EMBEDDING_DIMENSIONS:
-            continue
         node_id = document.get("neo4j_node_id")
         text = document.get("content_text")
-        if not (isinstance(node_id, str) and node_id and isinstance(text, str) and text.strip()):
+        if not _usable_embedding(vector, node_id, text):
             continue
-        similarity = cosine(query_vector, list(vector))
+        similarity = cosine(query_vector, list(vector))  # type: ignore[arg-type]
         if similarity <= 0.0:
             continue
         scored.append(
             (
                 similarity,
                 make_item(
-                    node_id=node_id,
+                    node_id=str(node_id),
                     node_type=str(document.get("node_type") or "Concept"),
-                    text=text,
+                    text=str(text),
                     score=similarity,
                     origin="vector",
                     properties={
