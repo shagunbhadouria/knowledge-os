@@ -112,7 +112,9 @@ async def _llm_answer(question: str, fused: list[dict[str, Any]]) -> str | None:
 
     from app.config import get_settings
 
-    if not get_settings().nvidia_api_key:
+    settings = get_settings()
+    if not settings.nvidia_api_key:
+        logger.info("query.llm_skipped", reason="no_api_key")
         return None
 
     from app.shared.llm_client import chat_completion
@@ -124,11 +126,12 @@ async def _llm_answer(question: str, fused: list[dict[str, Any]]) -> str | None:
     )
     try:
         result = await chat_completion(
-            model="nvidia-fast",
+            model=settings.nvidia_model_fast,
             messages=[{"role": "user", "content": prompt}],
             max_tokens=512,
         )
-    except LLMUnavailableError:
+    except LLMUnavailableError as exc:
+        logger.warning("query.llm_fallback", reason=str(exc))
         return None
     content = result.text
     return content.strip() if isinstance(content, str) and content.strip() else None

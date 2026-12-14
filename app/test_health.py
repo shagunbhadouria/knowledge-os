@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from app.database import mongodb, neo4j, redis
+from app.database import mongodb, neo4j, ollama, redis
 from app.shared.limiter import limiter
 from app.testing_support import api_client
 
@@ -41,6 +41,7 @@ async def test_health_returns_degraded_status_with_service_map() -> None:
         patch.object(mongodb, "verify_connectivity", new=AsyncMock(return_value=False)),
         patch.object(neo4j, "verify_connectivity", new=AsyncMock(return_value=True)),
         patch.object(redis, "verify_connectivity", new=AsyncMock(return_value=True)),
+        patch.object(ollama, "verify_connectivity", new=AsyncMock(return_value=True)),
     ):
         async with api_client() as client:
             response = await client.get("/api/v1/health")
@@ -51,7 +52,7 @@ async def test_health_returns_degraded_status_with_service_map() -> None:
     assert body["services"]["mongodb"] == "unhealthy"
     assert body["services"]["neo4j"] == "healthy"
     assert body["services"]["redis"] == "healthy"
-    assert body["services"]["ollama"] == "starting"
+    assert body["services"]["ollama"] == "healthy"
     assert set(body["services"]) == {"mongodb", "neo4j", "redis", "ollama"}
 
 
@@ -64,6 +65,7 @@ async def test_health_returns_healthy_status_when_all_real_services_are_up() -> 
         patch.object(mongodb, "verify_connectivity", new=AsyncMock(return_value=True)),
         patch.object(neo4j, "verify_connectivity", new=AsyncMock(return_value=True)),
         patch.object(redis, "verify_connectivity", new=AsyncMock(return_value=True)),
+        patch.object(ollama, "verify_connectivity", new=AsyncMock(return_value=True)),
     ):
         async with api_client() as client:
             response = await client.get("/api/v1/health")
@@ -72,8 +74,8 @@ async def test_health_returns_healthy_status_when_all_real_services_are_up() -> 
     assert body["services"]["mongodb"] == "healthy"
     assert body["services"]["neo4j"] == "healthy"
     assert body["services"]["redis"] == "healthy"
-    # ollama still "starting" -> overall cannot be "healthy" yet
-    assert body["status"] == "starting"
+    assert body["services"]["ollama"] == "healthy"
+    assert body["status"] == "healthy"
 
 
 async def test_response_carries_request_id_header() -> None:
@@ -102,6 +104,7 @@ async def test_health_enforces_rate_limit_with_retry_after_header() -> None:
         patch.object(mongodb, "verify_connectivity", new=AsyncMock(return_value=True)),
         patch.object(neo4j, "verify_connectivity", new=AsyncMock(return_value=True)),
         patch.object(redis, "verify_connectivity", new=AsyncMock(return_value=True)),
+        patch.object(ollama, "verify_connectivity", new=AsyncMock(return_value=True)),
     ):
         async with api_client() as client:
             responses = [await client.get("/api/v1/health") for _ in range(201)]

@@ -33,7 +33,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Request, Response
 
-from app.database import mongodb, neo4j, redis
+from app.database import mongodb, neo4j, ollama, redis
 from app.shared.constants import RATE_LIMIT_HEALTH
 from app.shared.limiter import limiter
 from app.shared.schemas import Envelope, HealthResponse
@@ -59,8 +59,8 @@ async def _check_redis() -> ServiceState:
 
 
 async def _check_ollama() -> ServiceState:
-    """Placeholder until Phase 5 wires a real Ollama /api/tags probe."""
-    return "starting"
+    """Real Ollama /api/tags probe."""
+    return "healthy" if await ollama.verify_connectivity() else "unhealthy"
 
 
 @router.get("/health", response_model=Envelope[HealthResponse])

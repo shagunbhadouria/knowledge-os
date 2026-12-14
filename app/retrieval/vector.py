@@ -16,6 +16,7 @@ from typing import Any
 from app.database.mongodb import get_embeddings_collection
 from app.entity_resolution.stage2_semantic import async_embed_text, cosine
 from app.retrieval.results import make_item
+from app.shared.constants import EMBEDDING_DIMENSIONS
 
 # ---------------------------------------------------------------------------
 # Cosine helper kept for existing callers and tests
@@ -53,16 +54,16 @@ async def vector_search(
     query_vector = await async_embed_text(query_text)
     scored: list[tuple[float, dict[str, Any]]] = []
     for document in documents:
-        vector = document.get("embedding") or []
-        if not vector:
+        vector = document.get("embedding")
+        if not isinstance(vector, list) or len(vector) != EMBEDDING_DIMENSIONS:
             continue
         node_id = document.get("neo4j_node_id")
         text = document.get("content_text")
-        if not isinstance(node_id, str) or not node_id:
-            continue
-        if not isinstance(text, str) or not text.strip():
+        if not (isinstance(node_id, str) and node_id and isinstance(text, str) and text.strip()):
             continue
         similarity = cosine(query_vector, list(vector))
+        if similarity <= 0.0:
+            continue
         scored.append(
             (
                 similarity,
@@ -103,11 +104,13 @@ async def vector_search_with_fallback(
     scored: list[tuple[float, dict[str, Any]]] = []
     for entry in vectors:
         embedding = entry.get("embedding")
-        if not embedding:
+        if not isinstance(embedding, list) or len(embedding) != EMBEDDING_DIMENSIONS:
             continue
         node_id = entry.get("id") or entry.get("neo4j_node_id")
         text = entry.get("text", "")
         similarity = cosine(query_vector, list(embedding))
+        if similarity <= 0.0:
+            continue
         scored.append(
             (
                 similarity,

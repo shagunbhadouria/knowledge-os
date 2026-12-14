@@ -31,6 +31,7 @@ export function App() {
   const [tab, setTab] = useState<Tab>("query");
   const [token, setToken] = useState<string | null>(null);
   const [tokenInput, setTokenInput] = useState("");
+  const [authError, setAuthError] = useState<string | null>(null);
 
   // Read the saved token once on mount.
   useEffect(() => {
@@ -59,9 +60,15 @@ export function App() {
           setStoredToken(data.token);
           setToken(data.token);
           setTokenInput(data.token);
+          setAuthError(null);
+        } else {
+          setAuthError("Sign-in did not return a token. Please try again.");
         }
-      } catch {
-        // Leave the error visible via alert? Keep silent; user can retry.
+      } catch (error) {
+        if (cancelled) return;
+        setAuthError(
+          error instanceof Error ? error.message : "Sign-in failed. Please try again."
+        );
       } finally {
         // Clean the code from the URL without reloading.
         const url = new URL(window.location.href);
@@ -130,6 +137,12 @@ export function App() {
               Sign in with Google
             </button>
           </div>
+
+          {authError && (
+            <p className="rounded border-l-4 border-error-600 bg-error-50 p-3 text-sm text-error-600">
+              {authError}
+            </p>
+          )}
 
           <form onSubmit={saveToken} className="flex flex-wrap items-end gap-2">
             <label className="flex-1 min-w-[260px]">

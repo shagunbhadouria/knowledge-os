@@ -19,18 +19,43 @@ from app.shared.limiter import limiter
 
 
 @pytest.fixture(autouse=True)
-async def _clean_neo4j(request: pytest.FixtureRequest) -> None:
-    """Wipe the test Neo4j database before each test so tests do not
-    depend on execution order or leak MERGE'd nodes between runs.
+async def _clean_integration_state(request: pytest.FixtureRequest) -> None:
+    """Wipe test databases before each integration test.
 
-    Only applies the Neo4j cleanup to tests marked with the
-    "integration" marker. Non-integration tests (e.g. unit tests)
-    skip the database wipe to avoid ServiceUnavailable errors when
-    Neo4j is not running."""
+    Integration tests must never touch the developer's local data. This
+    fixture cleans Neo4j, MongoDB and Redis, and skips the run when the
+    configured database is not a *_test database.
+    """
 
     limiter.reset()
     if not request.node.get_closest_marker("integration"):
         return
+
+    from app.config import get_settings
+
+    settings = get_settings()
+
+    # Guard: refuse to run integration tests against a non-test database.
+    mongo_uri = settings.mongodb_uri
+    db_name = mongo_uri.rsplit("/", 1)[-1].split("?", 1)[0]
+    if not db_name.endswith("_test"):
+        pytest.skip(
+            f"integration tests require a *_test MongoDB database, got {db_name!r}"
+        )
+
+    # Neo4j cleanup (existing behaviour).
     driver = neo4j.get_driver()
     async with driver.session() as session:
         await session.run("MATCH (n) DETACH DELETE n")
+
+    # MongoDB cleanup: drop all documents in every collection.
+    from app.database import mongodb
+
+    database = mongodb.get_database()
+    for collection_name in await database.list_collection_names():
+        await database[collection_name].delete_many({})
+
+    # Redis cleanup: flush only the configured test database.
+    from app.database import redis as redis_module
+
+    await redis_module.get_client().flushdb()
