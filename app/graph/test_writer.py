@@ -145,6 +145,30 @@ class TestPureHelpers:
         event = _event(metadata={"filename": "lecture_notes_os.pdf"}, content="   ")
         assert await extract_concepts(event) == ["lecture_notes_os.pdf"]
 
+    @pytest.mark.parametrize(
+        ("source_type", "metadata"),
+        [
+            (SourceType.GITHUB, {"repo": "payments-service"}),
+            (SourceType.SLACK, {"channel": "#auth-service"}),
+            (SourceType.FILE, {"filename": "auth-notes.md"}),
+        ],
+    )
+    async def test_content_decides_concepts_for_every_source(
+        self, source_type: SourceType, metadata: dict[str, Any]
+    ) -> None:
+        event = UnifiedEvent(
+            source_type=source_type,
+            external_id=f"{source_type.value}:1",
+            event_type="message",
+            content="we moved authentication to JWT",
+            author="Priya Sharma",
+            occurred_at=_OCCURRED,
+            url="https://example.test/1",
+            metadata=metadata,
+        )
+
+        assert await extract_concepts(event) == ["authentication", "JWT"]
+
     async def test_no_topical_metadata_yields_no_concepts(self) -> None:
         assert (
             await extract_concepts(_event(metadata={"sha": "abc"}, content="   ")) == []

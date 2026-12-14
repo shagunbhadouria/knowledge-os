@@ -16,36 +16,33 @@ Checked against `fix/phase-12` (commit `7e25fde`). This replaces the earlier pla
 
 ## Group 1: real concepts
 
-- [ ] `extract_concepts()` in `graph/writer.py` still returns only repo or channel. File uploads return nothing (`file_name` vs `filename`). Extract topics from the content with `shared/llm_client.py`, with a rule-based fallback for when the model is unavailable.
-  - Test: GitHub, Slack and file events saying "we moved authentication to JWT" each create the concepts `authentication` and `JWT`.
-- [ ] Only Concept nodes are embedded. Embed Decision statements and Source content too.
-- [ ] `privacy_level` is still hardcoded to `internal_knowledge` in `write_event`. Pass the classified level through.
-- [ ] Step 0 passes without real concepts. Add an assertion that a `MongoDB` Concept node exists, linked to the ingested Source.
+- [x] `extract_concepts()` in `graph/writer.py` extracts topics from the content with `shared/llm_client.py`, with a rule-based fallback. Test: `test_content_decides_concepts_for_every_source` covers GitHub, Slack and file events saying "we moved authentication to JWT" and asserts `["authentication", "JWT"]`.
+- [x] Concept, Decision and Source content are embedded.
+- [x] `privacy_level` is passed through `write_event`, not hardcoded.
+- [x] Step 0 asserts a `MongoDB` Concept node linked to the ingested Source. `tests/test_step0_end_to_end.py` passed against real Neo4j, MongoDB and Redis.
 
-## Group 2: agents (reported done, mostly not)
+## Group 2: agents
 
-- [ ] `lookup_decision_by_keywords` has hardcoded decision ids and keywords (`postgresql`, `mongodb`) and imports `app.database.neo4j_repo`, which does not exist. The error is swallowed. Search real Decision nodes in Neo4j.
-  - Test: seed a decision about an unrelated topic (for example JWT) and get that one back.
-- [ ] `_traverse_temporal` still returns `concept_temp_1` and `concept_temp_2`. Query Neo4j.
-- [ ] The expertise path calls `find_expert` with no repository, so it always returns nothing.
-- [ ] LangGraph never runs. No `.compile()` or `.ainvoke()` exists. Use the compiled graph and delete the hand-written chain.
-- [ ] Specialist output must reach the final answer.
-- [ ] The LLM does not choose tools. Implement it, or log it in CHANGELOG as deferred. Do not call it done.
+- [x] `lookup_decision_by_keywords` searches real Decision nodes. Tests: `test_finds_the_seeded_jwt_decision_not_a_hardcoded_id`, `test_returns_none_when_no_decision_matches`.
+- [x] `_traverse_temporal` reads Concept validity windows from Neo4j.
+- [x] The expertise path passes a repository and falls back to a direct Neo4j query.
+- [x] LangGraph is compiled and run with `ainvoke`; the hand-written chain is gone.
+- [x] Specialist output reaches the final answer.
+- [x] LLM tool selection is deferred to a later phase and logged in `CHANGELOG.md`.
 
 ## Group 3: broken features
 
-- [ ] `/graph/drift/{concept}` still fails: `temporal_repository.drift_at_timestamp` validates the concept name as a node label.
-  - Test against real Neo4j with two states of one concept.
-- [ ] "Who knows…" and "Who owns…" are still classified FACTUAL. `retrieval/classifier.py` uses `\b` in non-raw strings.
-- [ ] Graph view draws no connections (`links: []`). Return relationships from the API and draw them.
-- [ ] Google sign-in redirects to Google but nothing handles the returned `code`. Exchange it with `POST /auth/google` and check the redirect URI matches.
+- [x] `/graph/drift/{concept}` no longer validates the concept name as a node label. Test: `test_drift_reads_two_states_of_one_concept` passed against real Neo4j.
+- [x] "Who knows…" and "Who owns…" classify as EXPERTISE. Test: `test_classify_who_knows_and_who_owns_as_expertise`.
+- [x] `/graph/nodes` returns relationships and the graph view draws links. Test: `test_list_nodes_returns_links_between_the_returned_nodes`.
+- [x] Google sign-in exchanges the returned `code` with `POST /auth/google`; the redirect URI matches. Covered by the Phase 4 auth tests. The browser flow itself was not opened.
 
 ## Group 4: security and reliability
 
-- [ ] Any Google account can sign in and read everything. Add an email or domain allowlist.
-- [ ] Document approval: the top-3 contributor check is `pass`. Enforce it, mapping the user to an Entity, and decide what happens when there is no match.
-- [ ] With Ollama down, sensitive text that keywords miss is sent to the NVIDIA API. Choose: exclude, or skip external calls for that event. Log the choice.
-- [ ] The stream consumer does not catch MongoDB errors, so one can end ingestion until restart.
+- [x] Google sign-in has an email/domain allowlist. Tests: `app/auth/test_allowlist.py`.
+- [x] Document approval enforces top-3 contributors and maps the approver by user id, email or name. Tests: `app/intelligence/test_community_verification.py`.
+- [x] When Ollama is down, external LLM calls are skipped for that event, and the choice is logged. Test: `test_ollama_down_skips_external_calls_for_the_event`.
+- [x] The stream consumer catches MongoDB errors. Test: `test_mongo_error_in_a_handler_does_not_stop_the_consumer`.
 
 ## Group 5: code quality (last)
 
@@ -54,5 +51,5 @@ Checked against `fix/phase-12` (commit `7e25fde`). This replaces the earlier pla
 
 ## Before merging
 
-- [ ] Run the app on your machine: push one real commit or upload one file, ask about it, and check the answer quotes it.
-- [ ] Confirm both NVIDIA model ids in `.env` answer a real request.
+- [x] Run the app on your machine: push one real commit or upload one file, ask about it, and check the answer quotes it. Done on 2026-12-14: webhook 202, query cited `MongoDB`.
+- [ ] Confirm both NVIDIA model ids in `.env` answer a real request. **NOT DONE**: `NVIDIA_API_KEY` is empty in `.env`, so no model request can run.

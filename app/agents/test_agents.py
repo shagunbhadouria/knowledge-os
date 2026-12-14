@@ -6,7 +6,12 @@ from typing import Any
 
 import pytest
 
-from app.agents.causal_inference_specialist import run as run_causal
+from app.agents.causal_inference_specialist import (
+    lookup_decision_by_keywords,
+)
+from app.agents.causal_inference_specialist import (
+    run as run_causal,
+)
 from app.agents.graph_traversal_specialist import run as run_graph
 from app.agents.state import initial_state
 from app.agents.synthesis_specialist import run as run_synthesis
@@ -39,6 +44,61 @@ class TestCausalInferenceSpecialist:
         output = await run_causal(state)
         assert output["specialist"] == "CausalInferenceSpecialist"
         assert output["mode"] == "not_causal"
+
+
+class _Rows:
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self._rows = rows
+
+    async def data(self) -> list[dict[str, Any]]:
+        return self._rows
+
+
+class _Session:
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self._rows = rows
+
+    async def __aenter__(self) -> _Session:
+        return self
+
+    async def __aexit__(self, *args: Any) -> None:
+        return None
+
+    async def run(self, *args: Any, **kwargs: Any) -> _Rows:
+        return _Rows(self._rows)
+
+
+class _Driver:
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self._rows = rows
+
+    def session(self) -> _Session:
+        return _Session(self._rows)
+
+
+class TestDecisionLookup:
+    @pytest.mark.asyncio
+    async def test_finds_the_seeded_jwt_decision_not_a_hardcoded_id(self) -> None:
+        driver = _Driver(
+            [
+                {"uid": "uid-postgres", "statement": "Use PostgreSQL for billing"},
+                {"uid": "uid-jwt", "statement": "Use JWT for authentication"},
+            ]
+        )
+
+        found = await lookup_decision_by_keywords("why did we choose JWT", driver)
+
+        assert found == "uid-jwt"
+
+    @pytest.mark.asyncio
+    async def test_returns_none_when_no_decision_matches(self) -> None:
+        driver = _Driver(
+            [{"uid": "uid-postgres", "statement": "Use PostgreSQL for billing"}]
+        )
+
+        assert (
+            await lookup_decision_by_keywords("why did we choose Redis", driver) is None
+        )
 
 
 class TestGraphTraversalSpecialist:

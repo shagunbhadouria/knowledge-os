@@ -124,7 +124,15 @@ async def _enforce_top3(doc: dict[str, Any], claims: Any) -> None:
     driver = _get_neo4j_driver()
     if driver is None:
         return
-    candidates = {claims.user_id, claims.email}
+    candidates = {
+        str(value)
+        for value in (
+            getattr(claims, "user_id", ""),
+            getattr(claims, "email", ""),
+            getattr(claims, "name", ""),
+        )
+        if value
+    }
     async with driver.session() as session:
         result = await session.run(
             "MATCH (e:Entity {canonical_name: $name})-"

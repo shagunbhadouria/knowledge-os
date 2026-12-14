@@ -147,6 +147,33 @@ async def test_list_nodes_returns_nodes_and_total_for_a_valid_type(
     assert body["nodes"][0]["properties"] == {"name": "PostgreSQL"}
 
 
+async def test_list_nodes_returns_links_between_the_returned_nodes(
+    _auth_headers: dict[str, str],
+) -> None:
+    link = {"source": "PostgreSQL", "target": "MongoDB", "type": "RELATED_TO"}
+    with (
+        patch.object(
+            repository,
+            "list_nodes_by_label",
+            new=AsyncMock(
+                return_value=([{"name": "PostgreSQL"}, {"name": "MongoDB"}], 2)
+            ),
+        ),
+        patch.object(
+            repository, "list_all_relationships", new=AsyncMock(return_value=[link])
+        ),
+    ):
+        async with api_client() as client:
+            response = await client.get(
+                "/api/v1/graph/nodes",
+                params={"type": "Concept"},
+                headers=_auth_headers,
+            )
+
+    assert response.status_code == 200
+    assert response.json()["data"]["links"] == [link]
+
+
 async def test_get_node_returns_404_when_repository_finds_nothing(
     _auth_headers: dict[str, str],
 ) -> None:

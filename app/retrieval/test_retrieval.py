@@ -49,6 +49,11 @@ def test_classify_query_type_list() -> None:
     assert classify_query_type("Show me the experts") == "EXPERTISE"
 
 
+def test_classify_who_knows_and_who_owns_as_expertise() -> None:
+    assert classify_query_type("Who knows about Kubernetes?") == "EXPERTISE"
+    assert classify_query_type("Who owns the billing service?") == "EXPERTISE"
+
+
 def test_classify_query_type_unknown() -> None:
     assert classify_query_type("hello world") == "FACTUAL"
 

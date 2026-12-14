@@ -202,7 +202,11 @@ class StreamConsumer:
         """One poll: reclaim stale messages, then read new ones. Returns
         the number of messages handled (for tests and idle detection)."""
 
-        messages = await self._reclaim() + await self._read_new()
+        try:
+            messages = await self._reclaim() + await self._read_new()
+        except PyMongoError as exc:
+            logger.error("ingest.mongo_error", error=str(exc), exc_info=True)
+            return 0
         for message_id, fields in messages:
             try:
                 await self._handle(message_id, fields)

@@ -313,6 +313,27 @@ class TestTemporalReads:
         assert await merge_repository.find_alias_root("Priya S.") == "Priya Sharma"
 
 
+async def test_drift_reads_two_states_of_one_concept() -> None:
+    await write_event(_event(), classification=_decision())
+    await write_event(
+        _event(
+            content="We are no longer using MongoDB.",
+            external_id="slack:C1:ts2",
+            occurred_at=_NOW + timedelta(days=10),
+        ),
+        classification=_decision(),
+    )
+
+    drift = await temporal_repository.drift_at_timestamp(
+        "MongoDB", _NOW + timedelta(days=1), _NOW + timedelta(days=20)
+    )
+
+    older = [node["statement"] for node in drift["older_valid"]]
+    newer = [node["statement"] for node in drift["newer_valid"]]
+    assert older == ["We decided to move to MongoDB for analytics."]
+    assert newer == ["We are no longer using MongoDB."]
+
+
 class TestMergeLifecycle:
     async def test_merge_record_then_undo_restores_the_alias(self) -> None:
         driver = neo4j.get_driver()

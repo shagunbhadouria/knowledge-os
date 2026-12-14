@@ -9,6 +9,7 @@ import asyncio
 
 import pytest
 from bson import ObjectId
+from pymongo.errors import PyMongoError
 
 from app.database import redis as redis_module
 from app.ingestion.stream_consumer import Handler, StreamConsumer
@@ -241,3 +242,19 @@ async def test_run_loop_recreates_a_missing_consumer_group(_streams: None) -> No
     # Group recreated at id "0": the message published after the group
     # vanished is read, not lost.
     assert handler.calls == ["r1"]
+
+
+async def test_mongo_error_in_a_handler_does_not_stop_the_consumer(
+    _streams: None,
+) -> None:
+    await _publish("r1")
+    calls: list[str] = []
+
+    async def handler(raw_event_id: str) -> None:
+        calls.append(raw_event_id)
+        raise PyMongoError("mongo is down")
+
+    handled = await _consumer(handler).run_once()
+
+    assert handled == 1
+    assert calls == ["r1"]

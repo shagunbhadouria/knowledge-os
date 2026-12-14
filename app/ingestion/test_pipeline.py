@@ -319,3 +319,33 @@ class TestDefaultAuthorResolution:
 
         assert await _default_resolve_author(event) is None
         assert called is False
+
+
+async def test_ollama_down_skips_external_calls_for_the_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    event = UnifiedEvent.model_validate(_event_dict("a private fact in prose"))
+    classify = AsyncMock(
+        return_value=Classification(MessageType.CONTEXT, 0.8, "rule_based")
+    )
+    write = AsyncMock(
+        return_value=GraphWriteResult(
+            external_id="slack:C1:1",
+            source_created=True,
+            entity_canonical_name="Priya Sharma",
+        )
+    )
+    resolve = AsyncMock(return_value="Priya Sharma")
+    monkeypatch.setattr(pipeline, "_default_classify", classify)
+    monkeypatch.setattr(pipeline, "_default_write", write)
+    monkeypatch.setattr(pipeline, "_default_resolve_author", resolve)
+
+    await pipeline._run_stages(
+        event, PrivacyLevel.INTERNAL_KNOWLEDGE, True, None, None, None
+    )
+
+    assert classify.await_args is not None
+    assert classify.await_args.kwargs["skip_llm"] is True
+    assert write.await_args is not None
+    assert write.await_args.kwargs["skip_llm"] is True
+    assert write.await_args.kwargs["privacy_level"] == "internal_knowledge"

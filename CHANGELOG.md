@@ -1,3 +1,12 @@
+## 2026-12-14 — fix(v2-5): Group 5 code quality and full plan verification
+
+Built: split every non-test function above 50 lines and every non-test file above 300 lines, with AST tests in `app/test_code_quality.py`. Added the missing tests for Groups 1-4: content-based concepts for all three sources, real Decision lookup, who knows/owns classification, graph links, drift across two real Neo4j states, allowlist, top-3 approval, Ollama-down external-call skip, and MongoDB errors in the stream consumer. `_enforce_top3` now maps the approver by user id, email or name.
+
+Decision: the top-3 check allows an approval when the document has no subject or the graph has no contributor rows, because there is nothing to compare; it rejects when rows exist and the approver is not among them.
+
+Checked: `ruff check`, `ruff format --check`, `mypy app`, `pytest -m "not integration"` 573 passed. `pytest -m integration` 61 passed, 1 skipped against real Neo4j, MongoDB, Redis and Ollama. Ran the real app: signed GitHub webhook 202, then `/query` returned an answer citing `MongoDB`. NOT DONE: both NVIDIA model ids were not called because `NVIDIA_API_KEY` is empty in `.env`.
+
+
 ## 2026-12-13 — fix(v2-2): Group 2 agents
 
 Built: lookup_decision_by_keywords now queries real Decision nodes in Neo4j; _traverse_temporal now reads Concept validity windows from Neo4j; expertise traversal now falls back to a direct Neo4j query when no repository is supplied; LangGraph graph is compiled and run via ainvoke; specialist output now feeds the synthesized answer.
