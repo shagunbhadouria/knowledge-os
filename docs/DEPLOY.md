@@ -63,6 +63,12 @@ This starts all services (MongoDB, Neo4j, Redis, and the API).
 
 ## Production Deployment (Render)
 
+> **Not yet deployed.** The app needs about 700 MB of memory, so Render's free
+> and Starter plans (512 MB) are too small; use Standard (2 GB). The database
+> addresses below are the local Docker ones: on Render use Atlas, AuraDB and
+> Upstash, set `GOOGLE_REDIRECT_URI` and `FRONTEND_URL` to your web page's
+> address, and set `ALLOWED_EMAILS`.
+
 ### Step 1: Connect Repository
 
 1. Go to [Render](https://render.com) and create a new account
@@ -74,7 +80,7 @@ This starts all services (MongoDB, Neo4j, Redis, and the API).
 - **Name:** `omnirag` (or your preferred name)
 - **Environment:** `Python`
 - **Build Command:** `pip install -r requirements.txt`
-- **Start Command:** `gunicorn app.server:app -k uvicorn.workers.UvicornWorker --bind 0.0.0.0:3001`
+- **Start Command:** `gunicorn app.server:app -k uvicorn.workers.UvicornWorker --bind 0.0.0.0:$PORT`
 - **Runtime:** `Python 3.12`
 - **Plan:** `Free` (or higher for production use)
 
