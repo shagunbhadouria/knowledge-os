@@ -11,6 +11,7 @@ rejected by the guard, the Blueprint 8.5 zero-evidence message is returned.
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -64,6 +65,35 @@ def build_citations(fused: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return citations
 
 
+_EVIDENCE_PREFIXES = ("source:", "decision:")
+_WORD = re.compile(r"[a-z0-9]{4,}")
+_MIN_SHARED_WORDS = 2
+
+
+def _words(text: str) -> set[str]:
+    return set(_WORD.findall(text.lower()))
+
+
+def _evidence_citations(
+    citations: list[dict[str, Any]], answer: str
+) -> list[dict[str, Any]]:
+    """Cite only the records that back the answer.
+
+    Concept names are labels, not evidence, and a retrieved record the answer
+    never mentions is not a citation. When nothing qualifies the full list is
+    kept so a concept-only answer still shows where it came from.
+    """
+
+    answer_words = _words(answer)
+    backing = [
+        c
+        for c in citations
+        if c["source_id"].startswith(_EVIDENCE_PREFIXES)
+        and len(_words(c["excerpt"]) & answer_words) >= _MIN_SHARED_WORDS
+    ]
+    return backing or citations
+
+
 def _extractive_answer(fused: list[dict[str, Any]]) -> str:
     """Deterministic answer: one bullet per retrieved node, in rank order."""
 
@@ -95,7 +125,10 @@ def _confidence_block(
 ) -> tuple[float, dict[str, float | int]]:
     """Confidence and its breakdown for an answer with citations."""
 
-    source_count = len({citation["source_id"] for citation in citations})
+    ids = {citation["source_id"] for citation in citations}
+    sources = {i for i in ids if i.startswith("source:")}
+    decisions = {i for i in ids if i.startswith("decision:")}
+    source_count = max(1, len(sources or decisions))
     recency_days = _recency_days(fused)
     breakdown = build_breakdown(source_count=source_count, recency_days=recency_days)
     confidence = (
@@ -116,7 +149,7 @@ def build_answer(
     """Build the answer payload both endpoints return."""
 
     answer, guard = _guarded_answer(fused, llm_answer)
-    citations = build_citations(fused) if answer else []
+    citations = _evidence_citations(build_citations(fused), answer) if answer else []
     confidence, breakdown = _confidence_block(fused, citations, answer)
     return {
         "answer": answer or ZERO_EVIDENCE_MESSAGE,
