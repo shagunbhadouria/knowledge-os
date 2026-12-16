@@ -8,9 +8,9 @@ resolves to a document), stream second. If the publish fails the
 document is marked failed so a redelivery requeues it (see
 deduplication.py) instead of being swallowed as a duplicate.
 
-TECH DEBT: PERF-002 - the stream is never trimmed; XACKed entries
-accumulate. Trim (XTRIM MINID by age) in Phase 10, not before: trimming
-can drop entries still pending redelivery.
+Phase 10: the stream is now trimmed with XTRIM MINID by age after
+processing each batch (see stream_consumer.py). Trimming removes
+entries older than INGESTION_STREAM_TRIM_MAX_AGE_SECONDS.
 """
 
 from __future__ import annotations

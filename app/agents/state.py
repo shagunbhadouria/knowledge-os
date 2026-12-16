@@ -52,7 +52,9 @@ def initial_state(
     s: QueryState = {
         "query": query,
         "query_type": query_type,
-        "retrieved_context": list(retrieved_context or []),
+        "retrieved_context": (
+            list(retrieved_context) if retrieved_context is not None else None
+        ),
         "specialist_outputs": {},
         "answer": None,
         "citations": [],

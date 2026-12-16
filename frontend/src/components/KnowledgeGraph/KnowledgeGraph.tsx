@@ -34,6 +34,7 @@ interface GraphNode {
 interface GraphNodesResponse {
   nodes: GraphNode[];
   total: number;
+  links?: { source: string; target: string }[];
 }
 
 interface NodeDetailResponse {
@@ -70,6 +71,7 @@ function describe(row: Record<string, unknown>): string {
 export function KnowledgeGraph({ token }: KnowledgeGraphProps) {
   const [label, setLabel] = useState<NodeLabel>("Concept");
   const [nodes, setNodes] = useState<GraphNode[]>([]);
+  const [links, setLinks] = useState<{ source: string; target: string }[]>([]);
   const [total, setTotal] = useState(0);
   const [selected, setSelected] = useState<NodeDetailResponse | null>(null);
   const [history, setHistory] = useState<GraphHistoryResponse | null>(null);
@@ -98,6 +100,12 @@ export function KnowledgeGraph({ token }: KnowledgeGraphProps) {
         if (!active) return;
         setNodes(data.nodes ?? []);
         setTotal(data.total ?? 0);
+        setLinks(
+          (data.links ?? []).map((link) => ({
+            source: String(link.source),
+            target: String(link.target),
+          }))
+        );
       })
       .catch((err) => active && fail(err))
       .finally(() => active && setIsLoading(false));
@@ -154,7 +162,7 @@ export function KnowledgeGraph({ token }: KnowledgeGraphProps) {
       name: String(node.properties?.name ?? node.id),
       type: node.type,
     })),
-    links: [] as { source: string; target: string }[],
+    links: links,
   };
 
   const historyNodes = history?.node_state_at_timestamp?.nodes ?? [];
@@ -187,6 +195,32 @@ export function KnowledgeGraph({ token }: KnowledgeGraphProps) {
             onChange={(event) => setAt(event.target.value)}
             className="rounded border border-gray-300 px-3 py-2 text-sm"
           />
+        </label>
+
+        <label className="text-sm flex-1 min-w-[200px]">
+          <span className="mb-1 block text-xs text-muted-foreground">
+            Temporal slider
+          </span>
+          <input
+            type="range"
+            min={0}
+            max={365}
+            value={Math.max(
+              0,
+              Math.round(
+                (new Date().getTime() - new Date(`${at}T00:00:00Z`).getTime()) /
+                  (1000 * 60 * 60 * 24)
+              )
+            )}
+            onChange={(event) => {
+              const daysAgo = Number(event.target.value);
+              const date = new Date();
+              date.setDate(date.getDate() - daysAgo);
+              setAt(date.toISOString().slice(0, 10));
+            }}
+            className="w-full"
+          />
+          <span className="text-xs text-muted-foreground">{at}</span>
         </label>
 
         <button

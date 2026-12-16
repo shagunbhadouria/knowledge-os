@@ -100,6 +100,34 @@ class TestChatCompletion:
         assert body["max_tokens"] == 25
         assert body["temperature"] == 0.0
 
+    async def test_requests_disable_reasoning_so_a_small_token_budget_is_answered(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The current Nemotron models think first and spend the whole budget.
+
+        With a classifier budget of 120 tokens the reasoning trace fills it and
+        `content` comes back null, which maps to LLMUnavailableError and makes
+        every message fall back. The request must turn thinking off.
+        """
+
+        _patch_settings(monkeypatch)
+        seen: dict[str, object] = {}
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            seen["body"] = json.loads(request.content)
+            return httpx2.Response(200, text=_completion_body("ok"))
+
+        await chat_completion(
+            model="nvidia/fake",
+            messages=[{"role": "user", "content": "hello"}],
+            max_tokens=120,
+            client=_client(handler),
+        )
+
+        body = seen["body"]
+        assert isinstance(body, dict)
+        assert body["chat_template_kwargs"] == {"enable_thinking": False}
+
     async def test_http_error_becomes_llm_unavailable(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -163,6 +191,19 @@ class TestChatCompletion:
                 max_tokens=5,
                 client=_client(handler),
             )
+
+
+def test_pytest_runs_without_a_key_even_when_dotenv_has_one() -> None:
+    """Settings reads `.env`, so a real key must not reach the test run.
+
+    Without this, the suite made live provider calls as soon as the
+    developer added a key to `.env`, and a model's concept order decided
+    whether a unit test passed.
+    """
+
+    from app.config import get_settings
+
+    assert not get_settings().nvidia_api_key
 
 
 class TestClientLifecycle:

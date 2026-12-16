@@ -18,7 +18,57 @@ from app.agents.tools import find_causal_chain
 NO_DECISION_KEYWORDS_ERROR = "No decision-related keywords found"
 
 
-def _find_causal_chain(decision_id: str, driver: Any = None) -> dict[str, Any]:
+def decision_keywords_found(query_lower: str) -> bool:
+    """Check if the query contains decision-related keywords."""
+    keywords = ["why", "cause", "reason", "led to", "triggered"]
+    return any(kw in query_lower for kw in keywords)
+
+
+async def lookup_decision_by_keywords(query: str, driver: Any = None) -> str | None:
+    """Look up a Decision node from the graph by keyword matching.
+
+    Searches real Decision nodes in Neo4j. Returns the decision's uid,
+    or None when no decision matches or no driver is available.
+    """
+    if driver is None:
+        try:
+            from app.database.neo4j import get_driver
+
+            driver = get_driver()
+        except Exception:  # noqa: BLE001
+            return None
+    if driver is None:
+        return None
+
+    q_lower = query.lower()
+    tokens = [t for t in q_lower.split() if len(t) >= 3]
+    try:
+        async with driver.session() as session:
+            result = await session.run(
+                "MATCH (d:Decision) "
+                "RETURN d.uid AS uid, d.statement AS statement "
+                "ORDER BY d.decided_at DESC"
+            )
+            rows = await result.data()
+    except Exception:  # noqa: BLE001
+        from app.shared.logger import get_logger
+
+        get_logger(__name__).warning(
+            "lookup_decision_by_keywords.failed", exc_info=True
+        )
+        return None
+
+    for row in rows:
+        statement = str(row.get("statement") or "").lower()
+        uid = row.get("uid")
+        if uid is None:
+            continue
+        if q_lower in statement or any(tok in statement for tok in tokens):
+            return str(uid)
+    return None
+
+
+async def _find_causal_chain(decision_id: str, driver: Any = None) -> dict[str, Any]:
     """Find the causal chain stemming from a Decision node.
 
     Returns the CAUSED edges and Concept nodes reachable from the Decision,
@@ -51,7 +101,7 @@ def _find_causal_chain(decision_id: str, driver: Any = None) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def run(state: dict[str, Any], /) -> dict[str, Any]:
+async def run(state: dict[str, Any], /) -> dict[str, Any]:
     """Entry point for the CausalInferenceSpecialist.
 
     For CAUSAL queries ("why did we move to MongoDB?"):
@@ -71,24 +121,15 @@ def run(state: dict[str, Any], /) -> dict[str, Any]:
             "error": "Query type is not CAUSAL",
         }
 
-    # Heuristic: try to find a Decision related to the query
-    decision_keywords = ["why", "cause", "reason", "led to", "triggered"]
     q_lower = query.lower()
-
-    decision_id: str | None = None
-    for kw in decision_keywords:
-        if kw in q_lower:
-            # Try to find a decision by searching for keyword in statements.
-            # In production, this would query the graph. For Phase 8, attempt
-            # lookup; if the decision is not found, the chain result will
-            # carry an error that the pipeline handles gracefully.
-            driver = state.get("driver")
-            if driver is not None:
-                decision_id = "decision_demo_1"
-            break
+    # Try to find a Decision related to the query using keyword matching
+    if decision_keywords_found(q_lower):
+        decision_id = await lookup_decision_by_keywords(query, state.get("driver"))
+    else:
+        decision_id = None
 
     if decision_id:
-        chain_result = _find_causal_chain(decision_id, state.get("driver"))
+        chain_result = await _find_causal_chain(decision_id, state.get("driver"))
         output = {
             "specialist": "CausalInferenceSpecialist",
             "mode": "causal_traversal",

@@ -73,11 +73,25 @@ class Settings(BaseSettings):
     nvidia_model_fast: str = Field(alias="NVIDIA_MODEL_FAST")
     nvidia_model_smart: str = Field(alias="NVIDIA_MODEL_SMART")
     ollama_base_url: str = Field(alias="OLLAMA_BASE_URL")
+    # When Ollama (the local privacy classifier) is down, external LLM
+    # calls are skipped for the event by default: the keyword check ran,
+    # but nothing local vetted the text. Setting this true keeps the
+    # NVIDIA path for content the keyword check did not mark sensitive or
+    # HR. Sensitive/HR content is excluded before this setting matters.
+    allow_external_llm_without_ollama: bool = Field(
+        default=False, alias="ALLOW_EXTERNAL_LLM_WITHOUT_OLLAMA"
+    )
 
     # Auth
     google_client_id: str = Field(alias="GOOGLE_CLIENT_ID")
     google_client_secret: str = Field(alias="GOOGLE_CLIENT_SECRET")
     google_redirect_uri: str = Field(alias="GOOGLE_REDIRECT_URI")
+    # Email/domain allowlist for Google sign-in (Group 4). Comma-separated.
+    # Empty means allow all (backward compatible).
+    allowed_emails: str = Field(default="", alias="ALLOWED_EMAILS")
+    allowed_domains: str = Field(default="", alias="ALLOWED_DOMAINS")
+    google_allowed_emails: str = Field(default="", alias="GOOGLE_ALLOWED_EMAILS")
+    google_allowed_domains: str = Field(default="", alias="GOOGLE_ALLOWED_DOMAINS")
     jwt_private_key: str = Field(alias="JWT_PRIVATE_KEY")
     jwt_public_key: str = Field(alias="JWT_PUBLIC_KEY")
     jwt_algorithm: str = Field(default="RS256", alias="JWT_ALGORITHM")

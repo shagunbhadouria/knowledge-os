@@ -33,7 +33,16 @@ function citationLabel(citation: unknown): string {
   if (typeof citation === "string") return citation;
   if (citation && typeof citation === "object") {
     const record = citation as Record<string, unknown>;
-    return String(record.source ?? record.id ?? record.url ?? JSON.stringify(record));
+    const id =
+      record.source_id ?? record.source ?? record.id ?? record.name ?? record.url;
+    const excerpt =
+      record.excerpt ?? record.text ?? record.snippet ?? record.content_preview;
+    if (id !== undefined && excerpt !== undefined) {
+      return `${String(id)}: ${String(excerpt)}`;
+    }
+    if (id !== undefined) return String(id);
+    if (excerpt !== undefined) return String(excerpt);
+    return JSON.stringify(record);
   }
   return String(citation);
 }
@@ -110,6 +119,7 @@ export function QueryInterface({ token }: QueryInterfaceProps) {
               )
         );
         setAgentsUsed(event.agents_used ?? []);
+        setAgentStatus(null);
         setIsStreaming(false);
       },
       onError: (message) => {

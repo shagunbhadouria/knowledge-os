@@ -87,9 +87,16 @@ _INDEXES: list[str] = [
 # CREATE INDEX (this is also called out as a gotcha in Blueprint
 # Phase 3's callout box — tested manually in Browser before relying on
 # it in the retrieval pipeline, which Phase 7 will do).
-_FULLTEXT_INDEX = (
+## One FULLTEXT index per searchable node text. Retrieval searches all of
+# them: a decision statement and a source's wording are what answers
+# "why did we...", and Concept names alone never contain that.
+_FULLTEXT_INDEXES: tuple[str, ...] = (
     "CREATE FULLTEXT INDEX conceptSearch IF NOT EXISTS "
-    "FOR (c:Concept) ON EACH [c.name, c.aliases]"
+    "FOR (c:Concept) ON EACH [c.name, c.aliases]",
+    "CREATE FULLTEXT INDEX decisionSearch IF NOT EXISTS "
+    "FOR (d:Decision) ON EACH [d.statement]",
+    "CREATE FULLTEXT INDEX sourceSearch IF NOT EXISTS "
+    "FOR (s:Source) ON EACH [s.content_preview]",
 )
 
 
@@ -108,8 +115,9 @@ async def apply_schema(driver: AsyncDriver | None = None) -> None:
             await session.run(statement)
             logger.info("neo4j.schema.index_applied", statement=statement)
 
-        await session.run(_FULLTEXT_INDEX)
-        logger.info("neo4j.schema.fulltext_index_applied", statement=_FULLTEXT_INDEX)
+        for statement in _FULLTEXT_INDEXES:
+            await session.run(statement)
+            logger.info("neo4j.schema.fulltext_index_applied", statement=statement)
 
 
 async def list_indexes(driver: AsyncDriver | None = None) -> list[dict[str, object]]:

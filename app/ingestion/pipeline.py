@@ -29,6 +29,7 @@ from enum import StrEnum
 
 from pydantic import ValidationError
 
+from app.config import get_settings
 from app.database.mongo_repository import (
     find_raw_event_by_id,
     update_raw_event_processing_status,
@@ -36,10 +37,19 @@ from app.database.mongo_repository import (
 from app.entity_resolution import review_queue
 from app.entity_resolution.resolver import ResolutionDecision, resolve_entity
 from app.graph.classifier import Classification, classify_message
-from app.graph.writer import GraphWriteResult, extract_concepts, write_event
-from app.ingestion.privacy_classifier import EXCLUDED_PRIVACY_LEVELS, classify_privacy
+from app.graph.writer import (
+    GraphWriteResult,
+    extract_concepts,
+    neo4j_node_ids,
+    write_event,
+)
+from app.ingestion.privacy_classifier import (
+    EXCLUDED_PRIVACY_LEVELS,
+    classify_privacy,
+    ollama_available,
+)
 from app.shared.errors import NotFoundError
-from app.shared.event_schema import ProcessingState, UnifiedEvent
+from app.shared.event_schema import PrivacyLevel, ProcessingState, UnifiedEvent
 from app.shared.logger import get_logger
 
 logger = get_logger(__name__)
@@ -50,9 +60,7 @@ _FINISHED_STATES = frozenset(
 
 ClassifierFn = Callable[[UnifiedEvent], Awaitable[Classification]]
 AuthorResolverFn = Callable[[UnifiedEvent], Awaitable[str | None]]
-GraphWriterFn = Callable[
-    [UnifiedEvent, Classification, str | None], Awaitable[GraphWriteResult]
-]
+GraphWriterFn = Callable[..., Awaitable[GraphWriteResult]]
 
 
 class ProcessingOutcome(StrEnum):
@@ -62,8 +70,12 @@ class ProcessingOutcome(StrEnum):
     ALREADY_DONE = "already_done"
 
 
-async def _default_classify(event: UnifiedEvent) -> Classification:
-    return await classify_message(event.content, source_type=event.source_type)
+async def _default_classify(
+    event: UnifiedEvent, *, skip_llm: bool = False
+) -> Classification:
+    return await classify_message(
+        event.content, source_type=event.source_type, skip_llm=skip_llm
+    )
 
 
 async def _default_resolve_author(event: UnifiedEvent) -> str | None:
@@ -79,7 +91,7 @@ async def _default_resolve_author(event: UnifiedEvent) -> str | None:
         return None
 
     resolution = await resolve_entity(
-        event.author, event_concepts=extract_concepts(event)
+        event.author, event_concepts=await extract_concepts(event)
     )
     if resolution.decision is ResolutionDecision.AUTO_MERGE:
         return resolution.matched_canonical_name or event.author
@@ -89,11 +101,97 @@ async def _default_resolve_author(event: UnifiedEvent) -> str | None:
 
 
 async def _default_write(
-    event: UnifiedEvent, classification: Classification, canonical_entity: str | None
+    event: UnifiedEvent,
+    classification: Classification,
+    canonical_entity: str | None,
+    privacy_level: str | None = None,
+    skip_llm: bool = False,
 ) -> GraphWriteResult:
     return await write_event(
-        event, classification=classification, canonical_entity=canonical_entity
+        event,
+        classification=classification,
+        canonical_entity=canonical_entity,
+        privacy_level=privacy_level,
+        skip_llm=skip_llm,
     )
+
+
+async def _invalidate_cache() -> None:
+    try:
+        from app.database.redis import get_client as _get_redis_client
+        from app.query.cache import invalidate_query_cache
+
+        await invalidate_query_cache(_get_redis_client())
+    except Exception:
+        logger.warning("ingest.cache_invalidation_skipped", exc_info=True)
+
+
+async def _run_stages(
+    event: UnifiedEvent,
+    level: PrivacyLevel,
+    skip_external_calls: bool,
+    classify: ClassifierFn | None,
+    resolve_author: AuthorResolverFn | None,
+    write: GraphWriterFn | None,
+) -> tuple[Classification, GraphWriteResult]:
+    """Run the classify -> resolve -> write stages."""
+
+    if classify is None:
+        classification = await _default_classify(event, skip_llm=skip_external_calls)
+    else:
+        classification = await classify(event)
+    canonical_entity = await (resolve_author or _default_resolve_author)(event)
+    if write is None:
+        result = await _default_write(
+            event,
+            classification,
+            canonical_entity,
+            privacy_level=level.value,
+            skip_llm=skip_external_calls,
+        )
+    else:
+        result = await write(
+            event, classification, canonical_entity, privacy_level=level.value
+        )
+    return classification, result
+
+
+async def _mark_processed(
+    external_id: str,
+    level: PrivacyLevel,
+    classification: Classification,
+    result: GraphWriteResult,
+) -> None:
+    created_node_ids = neo4j_node_ids(result)
+    await update_raw_event_processing_status(
+        external_id,
+        status=ProcessingState.PROCESSED,
+        privacy_level=level.value,
+        neo4j_node_ids=created_node_ids,
+    )
+    await _invalidate_cache()
+    logger.info(
+        "ingest.processed",
+        external_id=external_id,
+        level=level,
+        message_type=classification.message_type,
+        method=classification.method,
+        source_created=result.source_created,
+        neo4j_nodes=len(created_node_ids),
+    )
+
+
+def _external_calls_allowed_without_ollama(level: PrivacyLevel) -> bool:
+    """Whether NVIDIA may run when the local Ollama check did not answer.
+
+    Only when the operator opted in AND the keyword layer did not mark the
+    event sensitive or HR. Those levels never reach this point, but the
+    check is repeated here so the rule is local to this decision.
+    """
+
+    if level in EXCLUDED_PRIVACY_LEVELS:
+        return False
+    return get_settings().allow_external_llm_without_ollama
 
 
 async def process_raw_event(
@@ -103,27 +201,19 @@ async def process_raw_event(
     resolve_author: AuthorResolverFn | None = None,
     write: GraphWriterFn | None = None,
 ) -> ProcessingOutcome:
-    """Classify privacy, resolve identity, classify, write the graph.
-
-    The three injectable stages exist for tests (no Neo4j, no model, no
-    network in the unit suite); production always passes None and gets the
-    real implementations.
-
-    Raises NotFoundError if the raw_events document is missing (must not be
-    silently swallowed, R-41) - the consumer retries, then dead-letters it.
-    """
+    """Classify privacy, resolve identity, classify, write the graph."""
 
     doc = await find_raw_event_by_id(raw_event_id)
     if doc is None:
         raise NotFoundError(f"raw_events document {raw_event_id} not found.")
-
-    status = doc.get("processing_status")
-    if status in _FINISHED_STATES:
+    if doc.get("processing_status") in _FINISHED_STATES:
         return ProcessingOutcome.ALREADY_DONE
 
     external_id = str(doc["external_id"])
     level = await classify_privacy(str(doc["normalized_event"]["content"]))
-
+    skip_external_calls = not ollama_available() and not (
+        _external_calls_allowed_without_ollama(level)
+    )
     if level in EXCLUDED_PRIVACY_LEVELS:
         await update_raw_event_processing_status(
             external_id,
@@ -136,29 +226,21 @@ async def process_raw_event(
     try:
         event = UnifiedEvent.model_validate(doc["normalized_event"])
     except ValidationError as exc:
-        # A document that cannot be reconstructed cannot be written to the
-        # graph. Reported, not silently marked processed: the raw event is
-        # preserved and can be replayed after the shape is fixed.
         logger.error(
             "ingest.event_reconstruction_failed",
             external_id=external_id,
             error=str(exc),
         )
         return ProcessingOutcome.CLASSIFIED
+    if skip_external_calls:
+        logger.info(
+            "privacy.external_calls_skipped_for_event",
+            external_id=external_id,
+            reason="ollama_unavailable",
+        )
 
-    classification = await (classify or _default_classify)(event)
-    canonical_entity = await (resolve_author or _default_resolve_author)(event)
-    result = await (write or _default_write)(event, classification, canonical_entity)
-
-    await update_raw_event_processing_status(
-        external_id, status=ProcessingState.PROCESSED, privacy_level=level.value
+    classification, result = await _run_stages(
+        event, level, skip_external_calls, classify, resolve_author, write
     )
-    logger.info(
-        "ingest.processed",
-        external_id=external_id,
-        level=level,
-        message_type=classification.message_type,
-        method=classification.method,
-        source_created=result.source_created,
-    )
+    await _mark_processed(external_id, level, classification, result)
     return ProcessingOutcome.PROCESSED

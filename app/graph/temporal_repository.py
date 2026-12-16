@@ -17,7 +17,7 @@ never carry caller-controlled text into the query (R-54).
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from neo4j import AsyncDriver
@@ -102,6 +102,91 @@ async def counts_valid_at(
     return counts
 
 
+def _drift_node_key(node: dict[str, Any]) -> str:
+    """Stable identity for a node returned by drift queries."""
+
+    parts = []
+    for key in ("uid", "external_id", "name", "canonical_name", "text", "statement"):
+        value = node.get(key)
+        if value is not None:
+            parts.append(f"{key}:{value}")
+    parts.append(f"vf:{node.get('valid_from')}")
+    parts.append(f"vu:{node.get('valid_until')}")
+    if parts:
+        return "|".join(parts)
+    return repr(sorted(node.items()))
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+async def _collect_drift_nodes(
+    concept: str, earlier: datetime, later: datetime, driver: AsyncDriver
+) -> list[dict[str, Any]]:
+    """Deduplicated nodes of `concept` alive anywhere in the window."""
+
+    async with driver.session() as session:
+        result = await session.run(
+            "MATCH (c:Concept) "
+            "WHERE toLower(c.name) = toLower($concept) "
+            "   OR any(a IN coalesce(c.aliases, []) "
+            "          WHERE toLower(a) = toLower($concept)) "
+            "OPTIONAL MATCH (c)--(n) "
+            "WHERE n IS NOT NULL AND n.valid_from IS NOT NULL "
+            "WITH c, collect(DISTINCT n) AS neighbors "
+            "WITH [c] + neighbors AS allnodes "
+            "UNWIND allnodes AS node "
+            "WITH DISTINCT node "
+            "WHERE node.valid_from IS NOT NULL "
+            "  AND node.valid_from <= datetime($later) "
+            "  AND (node.valid_until IS NULL OR node.valid_until > datetime($earlier)) "
+            "RETURN node ORDER BY node.valid_from",
+            concept=concept,
+            earlier=earlier.isoformat(),
+            later=later.isoformat(),
+        )
+        records = await result.data()
+
+    nodes: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for record in records:
+        node = _coerce_neo4j_datetimes(dict(record["node"]))
+        key = _drift_node_key(node)
+        if key not in seen:
+            seen.add(key)
+            nodes.append(node)
+    return nodes
+
+
+def _split_validity(
+    nodes: list[dict[str, Any]], earlier: datetime, later: datetime
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Split nodes into (valid at earlier only, valid at later only)."""
+
+    earlier_aware, later_aware = _aware(earlier), _aware(later)
+    older_valid: list[dict[str, Any]] = []
+    newer_valid: list[dict[str, Any]] = []
+    for node in nodes:
+        valid_from = _aware(node.get("valid_from"))
+        valid_until = _aware(node.get("valid_until"))
+        if valid_from is None or earlier_aware is None or later_aware is None:
+            continue
+        at_earlier = valid_from <= earlier_aware and (
+            valid_until is None or valid_until > earlier_aware
+        )
+        at_later = valid_from <= later_aware and (
+            valid_until is None or valid_until > later_aware
+        )
+        if at_earlier and not at_later:
+            older_valid.append(node)
+        elif not at_earlier and at_later:
+            newer_valid.append(node)
+    return older_valid, newer_valid
+
+
 async def drift_at_timestamp(
     concept: str,
     earlier: datetime,
@@ -109,58 +194,13 @@ async def drift_at_timestamp(
     *,
     driver: AsyncDriver | None = None,
 ) -> dict[str, Any]:
-    """Find nodes of `concept` that changed between `earlier` and `later`.
-
-    Returns a dict with three keys:
-    - `changes`: list of nodes whose valid_until fell in (earlier, later]
-      or whose valid_from entered [later, infinity). These are nodes that
-      had a validity change in the interval.
-    - `older_valid`: nodes valid at `earlier` but not at `later` (wrapped up).
-    - `newer_valid`: nodes first appearing at `later` or after.
-
-    Uses the same parameterised Cypher pattern as nodes_valid_at (R-54:
-    label interpolation only, closed label set).
-    """
-
-    _validate_label(concept)
+    """Nodes of `concept` that changed between `earlier` and `later`."""
 
     driver = driver or get_driver()
-    async with driver.session() as session:
-        # Nodes that changed validity between the two timestamps:
-        # - valid_until in (earlier, later]  -> closed in the interval
-        # - valid_from > later               -> newly appeared
-        result = await session.run(
-            "MATCH (n:Label) "
-            "WHERE n.valid_from <= datetime($later) "
-            "  AND (n.valid_until IS NULL OR n.valid_until > datetime($earlier)) "
-            "RETURN n ORDER BY n.valid_from",
-            earlier=earlier.isoformat(),
-            later=later.isoformat(),
-        )
-        changed_nodes = [
-            _coerce_neo4j_datetimes(dict(record["n"])) for record in await result.data()
-        ]
-
-        # Separate into: closed (valid_at_earlier but not valid_at_later)
-        # and newly_appeared (first valid_at_later)
-        older_valid: list[dict[str, Any]] = []
-        accounted_ids: set[str] = set()
-
-        for node in changed_nodes:
-            node_id = str(node.get("uid", ""))
-            # If node was valid at earlier but not at later, it closed
-            older_valid.append(node)
-            accounted_ids.add(node_id)
-
-        # Remaining changed nodes are newly appearing
-        newer_valid: list[dict[str, Any]] = [
-            node
-            for node in changed_nodes
-            if str(node.get("uid", "")) not in accounted_ids
-        ]
-
-        return {
-            "changes": older_valid + newer_valid,
-            "older_valid": older_valid,
-            "newer_valid": newer_valid,
-        }
+    nodes = await _collect_drift_nodes(concept, earlier, later, driver)
+    older_valid, newer_valid = _split_validity(nodes, earlier, later)
+    return {
+        "changes": older_valid + newer_valid,
+        "older_valid": older_valid,
+        "newer_valid": newer_valid,
+    }

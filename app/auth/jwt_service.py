@@ -37,12 +37,12 @@ _REFRESH_KEY_PREFIX = "auth:refresh:"
 
 @dataclass(frozen=True)
 class TokenPair:
-    """Access + refresh token pair returned to the client. email/name
-    are only populated by issue_token_pair (initial login) - rotate_
-    refresh_token leaves them blank since a refresh call has no user
-    profile lookup in scope (see DEBT-009 note on rotate_refresh_token
-    below) and the frontend already has the profile from initial
-    login."""
+    """Access + refresh token pair returned to the client.
+
+    DEBT-009 (resolved in Phase 2): email/name are now carried on the
+    refresh token's own Redis record, so rotate_refresh_token can put
+    the email claim back into the reissued access token instead of
+    leaving it empty."""
 
     access_token: str
     refresh_token: str
@@ -97,6 +97,10 @@ def _issue_access_token(user_id: str, workspace_id: str, email: str) -> str:
         "workspace_id": workspace_id,
         "email": email,
         "iss": JWT_ISSUER,
+        # jti makes every access token unique even when two are issued in
+        # the same second for the same user - without it, /auth/refresh
+        # returned a byte-identical token once the email claim was fixed.
+        "jti": str(uuid.uuid4()),
         "iat": now,
         "exp": now + timedelta(minutes=settings.jwt_access_token_expiry_minutes),
     }
@@ -105,14 +109,19 @@ def _issue_access_token(user_id: str, workspace_id: str, email: str) -> str:
     )
 
 
-async def _issue_refresh_token(user_id: str, workspace_id: str) -> str:
+async def _issue_refresh_token(
+    user_id: str, workspace_id: str, email: str = "", name: str = ""
+) -> str:
     """Create a new refresh token, store its hash in Redis with a TTL
     matching its own expiry, and return the raw token to the caller.
 
     The raw token is never stored anywhere - only returned once, to
-    the client. Redis holds: hash -> {user_id, workspace_id}, so a
-    later refresh call can look up who the token belonged to without
-    ever storing the token itself in reversible form.
+    the client. Redis holds: hash -> {user_id, workspace_id, email,
+    name}, so a later refresh call can look up who the token belonged
+    to without ever storing the token itself in reversible form.
+
+    email/name are stored so the reissued access token keeps the email
+    claim the API requires (DEBT-009).
     """
 
     settings = get_settings()
@@ -134,6 +143,8 @@ async def _issue_refresh_token(user_id: str, workspace_id: str) -> str:
                 "hash": _hash_refresh_token(raw_token),
                 "user_id": user_id,
                 "workspace_id": workspace_id,
+                "email": email,
+                "name": name,
             },
         ),
     )
@@ -156,7 +167,7 @@ async def issue_token_pair(
     Google OAuth exchange (POST /auth/google)."""
 
     access_token = _issue_access_token(user_id, workspace_id, email)
-    refresh_token = await _issue_refresh_token(user_id, workspace_id)
+    refresh_token = await _issue_refresh_token(user_id, workspace_id, email, name)
     logger.info("auth.token_pair_issued", user_id=user_id, workspace_id=workspace_id)
     return TokenPair(
         access_token=access_token,
@@ -198,14 +209,10 @@ def decode_access_token(token: str) -> AccessTokenClaims:
         raise UnauthorizedError("Access token is missing required claims.") from exc
 
 
-async def rotate_refresh_token(raw_token: str) -> TokenPair:
-    """Redeem a refresh token for a new token pair, invalidating the
-    old refresh token in the same operation (Rule R-53: refresh
-    rotation, not reuse).
-
-    Raises UnauthorizedError if the token is malformed, unknown,
-    already used/rotated, or expired (TTL lapsed server-side).
-    """
+async def _load_refresh_record(
+    raw_token: str,
+) -> tuple[str, dict[str, str]]:
+    """Split and verify a refresh token, returning its Redis record."""
 
     try:
         token_id, _secret = raw_token.split(".", 1)
@@ -214,38 +221,41 @@ async def rotate_refresh_token(raw_token: str) -> TokenPair:
 
     client = get_client()
     key = _refresh_key(token_id)
-    # Same redis-py stub ambiguity as _issue_refresh_token's expire()
-    # call above - hgetall() is typed Union[Awaitable[dict], dict].
     stored = await cast(Awaitable[dict[str, str]], client.hgetall(key))
-
     if not stored or stored.get("hash") != _hash_refresh_token(raw_token):
         logger.warning("auth.refresh_token_rejected", token_id=token_id)
         raise UnauthorizedError("Refresh token is invalid or has already been used.")
-
-    # Rotation: delete the old token immediately, before issuing the
-    # new pair. If the process crashes between delete and re-issue,
-    # the user simply has to log in again - safer than a window where
-    # the same refresh token could be redeemed twice.
     await client.delete(key)
+    return token_id, stored
+
+
+async def _issue_rotated_pair(token_id: str, stored: dict[str, str]) -> TokenPair:
+    """Issue the new pair from a verified refresh record."""
 
     user_id = stored["user_id"]
     workspace_id = stored["workspace_id"]
+    email = stored.get("email", "")
+    name = stored.get("name", "")
+    if not email:
+        logger.warning("auth.refresh_token_missing_email", token_id=token_id)
 
-    # The new access token needs an email claim; refresh tokens don't
-    # carry it (Blueprint 2.4 /auth/refresh request is just
-    # { refresh_token }, no user profile data). Re-deriving email
-    # would require a MongoDB user lookup, which is out of scope for
-    # this module (Rule R-48: this module does no DB queries beyond
-    # its own Redis-backed refresh store). TECH DEBT: DEBT-009 -
-    # /auth/refresh currently omits the email claim in the reissued
-    # access token; add a user repository lookup here once
-    # app/database user collection exists, or accept email is only
-    # populated at initial /auth/google login and re-fetched from
-    # /workspace/status by clients that need it.
-    access_token = _issue_access_token(user_id, workspace_id, email="")
-    refresh_token = await _issue_refresh_token(user_id, workspace_id)
+    access_token = _issue_access_token(user_id, workspace_id, email)
+    refresh_token = await _issue_refresh_token(user_id, workspace_id, email, name)
     logger.info("auth.token_rotated", user_id=user_id, workspace_id=workspace_id)
-    return TokenPair(access_token=access_token, refresh_token=refresh_token)
+    return TokenPair(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        email=email,
+        name=name,
+        workspace_id=workspace_id,
+    )
+
+
+async def rotate_refresh_token(raw_token: str) -> TokenPair:
+    """Redeem a refresh token for a new pair and invalidate the old one."""
+
+    token_id, stored = await _load_refresh_record(raw_token)
+    return await _issue_rotated_pair(token_id, stored)
 
 
 async def revoke_refresh_token(raw_token: str) -> None:

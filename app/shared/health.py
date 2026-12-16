@@ -33,7 +33,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Request, Response
 
-from app.database import mongodb, neo4j, redis
+from app.database import mongodb, neo4j, ollama, redis
 from app.shared.constants import RATE_LIMIT_HEALTH
 from app.shared.limiter import limiter
 from app.shared.schemas import Envelope, HealthResponse
@@ -59,8 +59,8 @@ async def _check_redis() -> ServiceState:
 
 
 async def _check_ollama() -> ServiceState:
-    """Placeholder until Phase 5 wires a real Ollama /api/tags probe."""
-    return "starting"
+    """Real Ollama /api/tags probe."""
+    return "healthy" if await ollama.verify_connectivity() else "unhealthy"
 
 
 @router.get("/health", response_model=Envelope[HealthResponse])
@@ -93,5 +93,16 @@ async def health(request: Request, response: Response) -> Envelope[HealthRespons
     else:
         overall = "starting"
 
-    data = HealthResponse(status=overall, services=services)
+    # Measure memory usage (Phase 11: check if 512 MB is enough)
+    import resource
+
+    memory_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+    if memory_mb < 1.0:
+        # macOS reports in bytes
+        ru = resource.getrusage(resource.RUSAGE_SELF)
+        memory_mb = ru.ru_maxrss / (1024.0 * 1024.0)
+
+    data = HealthResponse(
+        status=overall, services=services, memory_mb=round(memory_mb, 1)
+    )
     return Envelope.ok(data, request_id=request.state.request_id)

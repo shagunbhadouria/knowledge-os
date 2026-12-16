@@ -49,6 +49,11 @@ def test_classify_query_type_list() -> None:
     assert classify_query_type("Show me the experts") == "EXPERTISE"
 
 
+def test_classify_who_knows_and_who_owns_as_expertise() -> None:
+    assert classify_query_type("Who knows about Kubernetes?") == "EXPERTISE"
+    assert classify_query_type("Who owns the billing service?") == "EXPERTISE"
+
+
 def test_classify_query_type_unknown() -> None:
     assert classify_query_type("hello world") == "FACTUAL"
 
@@ -188,6 +193,22 @@ def test_cosine_similarity_orthogonal() -> None:
     assert _cosine_similarity(a, b) == pytest.approx(0.0)
 
 
+def test_fuse_rrf_identifies_items_by_id_not_by_hashing_the_dict() -> None:
+    from app.retrieval.results import RetrievalResultError
+
+    # A node property list used to reach hash(frozenset(item.items())) and
+    # raise "unhashable type: 'list'". A missing id must now raise a typed
+    # error instead, and a list-valued property must not matter.
+    with pytest.raises(RetrievalResultError):
+        fuse_rrf([{"name": "MongoDB", "aliases": ["Mongo"]}], [])
+
+    fused = fuse_rrf(
+        [{"id": "A", "aliases": ["a", "b"]}],
+        [{"id": "A", "aliases": ["a", "b"]}],
+    )
+    assert [item["id"] for item in fused] == ["A"]
+
+
 def test_vector_search_with_fallback_empty() -> None:
     import asyncio
 
@@ -222,4 +243,6 @@ def test_vector_search_with_fallback_results() -> None:
     assert len(result) == 2
     # The most similar should be "alpha" (id A)
     assert result[0]["id"] == "A"
-    assert "similarity" in result[0]
+    assert result[0]["text"] == "alpha"
+    # Ranked by score, best first: the top entry never scores below the next.
+    assert result[0]["score"] >= result[1]["score"]

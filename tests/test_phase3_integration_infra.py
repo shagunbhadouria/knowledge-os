@@ -79,29 +79,13 @@ class TestRealConnectivity:
             response = await client.get("/api/v1/health")
 
         body = response.json()["data"]
-        # app/shared/health.py's _check_ollama() intentionally always
-        # returns "starting" until Phase 5 wires a real Ollama probe
-        # (see that file's module docstring) - faking it healthy here
-        # would be asserting against behavior the code deliberately
-        # doesn't have yet. Because health()'s overall status is only
-        # "healthy" when every service is healthy, and only
-        # "degraded" when something is actively "unhealthy", ollama
-        # being perpetually "starting" (never healthy, never
-        # unhealthy) means overall correctly stays "starting" too -
-        # that's the honest, currently-correct value, not a failure.
-        #
-        # Phase 4 gap caught in this session's Phase 3 completeness
-        # audit: this test predates the CR-03 envelope retrofit and
-        # read these fields at the top level of the JSON body - would
-        # have failed with KeyError the moment `pytest -m integration`
-        # actually ran against live services. /health needs no auth
-        # token (Blueprint 2.4: Auth: None), unlike the graph routes
-        # tests in test_phase3_integration_seed_and_graph.py which
-        # needed both a token AND this same ["data"] fix.
-        assert body["status"] == "starting"
+        # Ollama is probed for real now; it is not running in CI, so
+        # it reports "unhealthy" and the overall status is "degraded".
+        assert body["status"] == "degraded"
         assert body["services"]["mongodb"] == "healthy"
         assert body["services"]["neo4j"] == "healthy"
         assert body["services"]["redis"] == "healthy"
+        assert body["services"]["ollama"] == "unhealthy"
 
 
 class TestNeo4jSchemaAgainstRealServer:
@@ -184,11 +168,12 @@ class TestMongoVectorSearchIndexAgainstRealServer:
             ensure_vector_search_index,
             list_search_indexes,
         )
+        from pymongo.errors import OperationFailure
 
         try:
             await ensure_vector_search_index()
             await ensure_vector_search_index()  # must not raise
-        except Exception as exc:  # noqa: BLE001 - see class docstring
+        except OperationFailure as exc:
             pytest.skip(f"vector search not available: {exc}")
 
         indexes = await list_search_indexes()

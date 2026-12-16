@@ -28,6 +28,7 @@ pretend a similarity of 0 was measured (Rule R-07: no silent stubs).
 
 from __future__ import annotations
 
+import asyncio
 import math
 import time
 from collections.abc import Callable, Sequence
@@ -101,6 +102,18 @@ def embed_text(text: str) -> list[float]:
     """Embed one string."""
 
     return embed_many([text])[0]
+
+
+async def async_embed_text(text: str) -> list[float]:
+    """Async wrapper around embed_text using asyncio.to_thread."""
+
+    return await asyncio.to_thread(embed_text, text)
+
+
+async def async_embed_many(texts: Sequence[str]) -> list[list[float]]:
+    """Async wrapper around embed_many using asyncio.to_thread."""
+
+    return await asyncio.to_thread(embed_many, texts)
 
 
 def cosine(a: Sequence[float], b: Sequence[float]) -> float:

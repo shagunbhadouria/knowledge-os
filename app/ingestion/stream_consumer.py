@@ -16,11 +16,13 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 import structlog
+from pymongo.errors import PyMongoError
 from redis.exceptions import RedisError, ResponseError
 
 from app.database import redis as redis_module
@@ -36,6 +38,7 @@ from app.shared.constants import (
     INGESTION_READ_BLOCK_MS,
     INGESTION_RETRY_IDLE_MS,
     INGESTION_STREAM_NAME,
+    INGESTION_STREAM_TRIM_MAX_AGE_SECONDS,
 )
 from app.shared.event_schema import ProcessingState
 from app.shared.logger import get_logger
@@ -176,13 +179,44 @@ class StreamConsumer:
             (mid, fields) for _stream, items in reply or [] for mid, fields in items
         ]
 
+    async def trim_stream(self) -> None:
+        """Trim the stream to remove entries older than the configured age.
+
+        Uses XTRIM MINID by age to remove entries older than
+        INGESTION_STREAM_TRIM_MAX_AGE_SECONDS. This prevents unbounded
+        stream growth (Phase 10 tech debt fix).
+        """
+
+        client = redis_module.get_client()
+        cutoff_ms = int((time.time() - INGESTION_STREAM_TRIM_MAX_AGE_SECONDS) * 1000)
+        try:
+            await client.xtrim(
+                INGESTION_STREAM_NAME,
+                minid=f"{cutoff_ms}-0",
+                approximate=True,
+            )
+        except (RedisError, OSError) as exc:
+            logger.warning("ingest.stream_trim_failed", error=str(exc))
+
     async def run_once(self) -> int:
         """One poll: reclaim stale messages, then read new ones. Returns
         the number of messages handled (for tests and idle detection)."""
 
-        messages = await self._reclaim() + await self._read_new()
+        try:
+            messages = await self._reclaim() + await self._read_new()
+        except PyMongoError as exc:
+            logger.error("ingest.mongo_error", error=str(exc), exc_info=True)
+            return 0
         for message_id, fields in messages:
-            await self._handle(message_id, fields)
+            try:
+                await self._handle(message_id, fields)
+            except PyMongoError as exc:
+                logger.error("ingest.mongo_error", error=str(exc), exc_info=True)
+        # Trim old entries from the stream (Phase 10)
+        try:
+            await self.trim_stream()
+        except PyMongoError as exc:
+            logger.error("ingest.mongo_error", error=str(exc), exc_info=True)
         return len(messages)
 
     async def run(self, stop: asyncio.Event) -> None:
@@ -202,7 +236,7 @@ class StreamConsumer:
                     await redis_module.ensure_streams()
                 else:
                     await self._backoff(stop, exc)
-            except (RedisError, OSError) as exc:
+            except (RedisError, OSError, PyMongoError) as exc:
                 await self._backoff(stop, exc)
         logger.info("ingest.consumer_stopped", consumer=self.name)
 

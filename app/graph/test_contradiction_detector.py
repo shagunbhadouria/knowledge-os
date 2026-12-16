@@ -98,13 +98,13 @@ class TestExtractClaims:
 
 class TestDeterministicKey:
     def test_is_order_independent(self) -> None:
-        first = contradiction_key("temporal", ["auth", "db"], ["b", "a"])
-        second = contradiction_key("temporal", ["db", "auth"], ["a", "b"])
+        first = contradiction_key("temporal", ["b", "a"])
+        second = contradiction_key("temporal", ["a", "b"])
         assert first == second
 
     def test_type_is_part_of_identity(self) -> None:
-        assert contradiction_key("temporal", ["db"], ["a"]) != contradiction_key(
-            "direct_factual", ["db"], ["a"]
+        assert contradiction_key("temporal", ["a"]) != contradiction_key(
+            "direct_factual", ["a"]
         )
 
 
@@ -145,6 +145,42 @@ class TestDirectFactual:
         assert "PostgreSQL" in findings[0].description
         record.assert_awaited_once()
         increment.assert_awaited_once()
+
+    async def test_different_concept_sets_keep_one_contradiction_key(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A replay may name a different concept set; the key must not move."""
+
+        async def conflicting(**kwargs: Any) -> list[SourceClaim]:
+            return [
+                SourceClaim(
+                    external_id="github:commit:abc",
+                    source_type="github",
+                    value="PostgreSQL",
+                    asserted_at=_AT,
+                )
+            ]
+
+        record = AsyncMock(return_value=_record(created=False))
+        monkeypatch.setattr(
+            contradiction_repository, "conflicting_choice_sources", conflicting
+        )
+        monkeypatch.setattr(contradiction_repository, "record_contradiction", record)
+        monkeypatch.setattr(
+            contradiction_repository,
+            "increment_concept_contradiction_count",
+            AsyncMock(),
+        )
+
+        for concepts in (["analytics", "database"], ["analytics"]):
+            await detect_contradictions(
+                event=_event(),
+                concept_names=concepts,
+                claims=extract_claims("we use MongoDB"),
+            )
+
+        keys = {call.kwargs["key"] for call in record.await_args_list}
+        assert len(keys) == 1
 
     async def test_detection_is_idempotent_when_the_node_exists(
         self, monkeypatch: pytest.MonkeyPatch

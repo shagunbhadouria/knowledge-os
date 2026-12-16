@@ -1,7 +1,6 @@
 """Exactly six tools for the LangGraph agent pipeline.
 
-Every tool has typed inputs and outputs. Each calls repository/retrieval
-functions through injected dependencies — no Cypher in app/agents.
+Each tool calls repository/retrieval functions through dependencies.
 Unknown tool or bad arguments are handled as a recoverable error; every
 result carries the node ids it touched (Rule R-07: no silent stubs).
 """
@@ -13,9 +12,7 @@ from typing import Any
 
 from neo4j import AsyncDriver
 
-# ---------------------------------------------------------------------------
 # Tool I/O types (Rule R-07: honest labels, always)
-# ---------------------------------------------------------------------------
 
 ToolInput = dict[str, Any]
 ToolOutput = dict[str, Any]
@@ -23,10 +20,7 @@ ToolOutput = dict[str, Any]
 # Result carries the node ids it touched, for traceability.
 ToolResult = dict[str, Any]
 
-
-# ---------------------------------------------------------------------------
 # 1. search_knowledge_graph
-# ---------------------------------------------------------------------------
 
 
 def search_knowledge_graph(
@@ -57,9 +51,7 @@ def search_knowledge_graph(
         }
 
 
-# ---------------------------------------------------------------------------
 # 2. find_causal_chain
-# ---------------------------------------------------------------------------
 
 
 def find_causal_chain(
@@ -110,9 +102,7 @@ def find_causal_chain(
         }
 
 
-# ---------------------------------------------------------------------------
 # 3. get_decision_history
-# ---------------------------------------------------------------------------
 
 
 def get_decision_history(
@@ -157,9 +147,7 @@ def get_decision_history(
         }
 
 
-# ---------------------------------------------------------------------------
 # 3. find_expert
-# ---------------------------------------------------------------------------
 
 
 def find_expert(
@@ -195,9 +183,7 @@ def find_expert(
         }
 
 
-# ---------------------------------------------------------------------------
 # 5. detect_contradictions
-# ---------------------------------------------------------------------------
 
 
 async def detect_contradictions(
@@ -244,9 +230,7 @@ async def detect_contradictions(
         }
 
 
-# ---------------------------------------------------------------------------
 # 6. get_temporal_state
-# ---------------------------------------------------------------------------
 
 
 def get_temporal_state(
@@ -286,9 +270,7 @@ def get_temporal_state(
         }
 
 
-# ---------------------------------------------------------------------------
 # Tool registry — maps tool name to callable for validation/dispatch.
-# ---------------------------------------------------------------------------
 
 TOOL_REGISTRY: dict[str, Callable[..., Any]] = {
     "search_knowledge_graph": search_knowledge_graph,
@@ -301,14 +283,8 @@ TOOL_REGISTRY: dict[str, Callable[..., Any]] = {
 
 
 def validate_tool_arguments(tool_name: str, args: ToolInput) -> tuple[bool, str]:
-    """Validate that the requested tool and its arguments are supported.
-
-    Returns (is_valid, error_message). A return value of (False, msg)
-    means the call should be treated as a handled error, not an exception.
-    """
+    """Return (is_valid, error_message) for a tool call."""
     if tool_name not in TOOL_REGISTRY:
         return False, f"Unknown tool: {tool_name}"
 
-    # Each tool function can have its own arg validation; here we just
-    # ensure the tool exists in the registry.
     return True, ""

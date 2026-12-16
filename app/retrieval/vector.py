@@ -1,53 +1,55 @@
-"""In-process vector search with sentence-transformers + cosine fallback.
+"""Vector search over the stored 384-d embeddings in MongoDB.
 
-Rule R-54: pure Python — no Neo4j Cypher, no MongoDB $vectorSearch.
-This module runs entirely in-process. The "fallback" path is used when
-MongoDB Atlas Vector Search is unavailable locally (DEBT-008): we compute
-cosine similarity in Python against the stored 384-d embeddings.
+DEBT-008: MongoDB Atlas `$vectorSearch` is unavailable locally (plain
+`mongo:7` has no mongot), so this module ranks the stored vectors with cosine
+similarity in process. The call shape stays Atlas-compatible.
 
-DEBT-008: MongoDB Atlas $vectorSearch is unavailable locally.
-This module provides an in-process cosine-similarity fallback behind
-the same interface so callers do not need to know which backend is active.
+The previous version swallowed every MongoDB error with
+`except Exception: stored_docs = []`, so a broken database looked like "no
+matches" and the query answered with nothing. Errors propagate now.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-import numpy as np
-
-from app.shared.constants import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL_NAME
-
-# ---------------------------------------------------------------------------
-# In-process embedding — loaded once as a singleton at startup
-# ---------------------------------------------------------------------------
-
-_embed_model = None
-
-
-def _get_model() -> Any:
-    """Return the sentence-transformers model, loading it on first call."""
-    global _embed_model
-    if _embed_model is None:
-        from sentence_transformers import SentenceTransformer
-
-        _embed_model = SentenceTransformer(EMBEDDING_MODEL_NAME)
-    return _embed_model
-
+from app.database.mongodb import get_embeddings_collection
+from app.entity_resolution.stage2_semantic import async_embed_text, cosine
+from app.retrieval.results import make_item
+from app.shared.constants import EMBEDDING_DIMENSIONS
 
 # ---------------------------------------------------------------------------
-# Embedding helper
+# Cosine helper kept for existing callers and tests
 # ---------------------------------------------------------------------------
 
 
-def _cosine_similarity(
-    a: np.ndarray[Any, Any],
-    b: np.ndarray[Any, Any],
-) -> float:
-    """Cosine similarity between two 384-d vectors."""
-    if np.linalg.norm(a) == 0 or np.linalg.norm(b) == 0:
-        return 0.0
-    return float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))
+def _cosine_similarity(a: Any, b: Any) -> float:
+    """Cosine similarity between two vectors (any sequence of numbers)."""
+
+    return cosine(list(a), list(b))
+
+
+def _usable_embedding(vector: Any, node_id: Any, text: Any) -> bool:
+    """True when a stored embedding row is searchable."""
+
+    return (
+        isinstance(vector, list)
+        and len(vector) == EMBEDDING_DIMENSIONS
+        and isinstance(node_id, str)
+        and bool(node_id)
+        and isinstance(text, str)
+        and bool(text.strip())
+    )
+
+
+def _keep_relevant(
+    scored: list[tuple[float, dict[str, Any]]],
+) -> list[tuple[float, dict[str, Any]]]:
+    """Drop vector hits far below the best similarity for this query."""
+    if not scored:
+        return scored
+    cutoff = max(pair[0] for pair in scored) * 0.5
+    return [pair for pair in scored if pair[0] >= cutoff]
 
 
 # ---------------------------------------------------------------------------
@@ -58,32 +60,51 @@ def _cosine_similarity(
 async def vector_search(
     query_text: str,
     *,
-    embed_model: Any | None = None,
     top_k: int = 50,
 ) -> list[dict[str, Any]]:
-    """Embed the query and return top-k most similar stored embeddings.
+    """Embed the query and return the top-k stored embeddings by cosine.
 
-    Falls back to in-process cosine similarity against all stored
-    384-d vectors when Atlas $vectorSearch is unavailable (DEBT-008).
-
-    Returns list of dicts with at minimum: "id", "embedding", "text",
-    and a computed "similarity" field (0.0 = no match, 1.0 = identical).
+    Reads every stored vector and ranks it: the corpus is small and this
+    keeps local behaviour identical to CI. Returns the shared result shape
+    with `id` = the node id the embedding belongs to.
     """
-    # Try MongoDB Atlas Vector Search first; if the cluster is offline
-    # or the index does not exist, fall back to in-process scan.
-    # The caller (retrieval router) decides which path to take based on
-    # whether Mongo is reachable — this function always attempts the
-    # in-process fallback so the API surface is uniform.
 
-    # In-process fallback: scan stored vectors and rank by cosine similarity.
-    # In a real deployment the stored vectors would come from MongoDB; for
-    # Phase 7 we scan the in-memory index that was populated during ingestion.
-    # Since we have no live Mongo here, we return an empty list with a
-    # note that Atlas is the preferred path (DEBT-008).
-    #
-    # TODO(DEBT-008): when MongoDB is available, query $vectorSearch and
-    # merge/fuse with BM25 results via RRF.
-    return []
+    collection = get_embeddings_collection()
+    documents = await collection.find({}).to_list(length=None)
+    if not documents:
+        return []
+
+    query_vector = await async_embed_text(query_text)
+    scored: list[tuple[float, dict[str, Any]]] = []
+    for document in documents:
+        vector = document.get("embedding")
+        node_id = document.get("neo4j_node_id")
+        text = document.get("content_text")
+        if not _usable_embedding(vector, node_id, text):
+            continue
+        similarity = cosine(query_vector, list(vector))  # type: ignore[arg-type]
+        if similarity <= 0.0:
+            continue
+        scored.append(
+            (
+                similarity,
+                make_item(
+                    node_id=str(node_id),
+                    node_type=str(document.get("node_type") or "Concept"),
+                    text=str(text),
+                    score=similarity,
+                    origin="vector",
+                    properties={
+                        "raw_event_id": document.get("raw_event_id"),
+                        "embedding_model": document.get("embedding_model"),
+                    },
+                ),
+            )
+        )
+
+    scored = _keep_relevant(scored)
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return [item for _, item in scored[:top_k]]
 
 
 async def vector_search_with_fallback(
@@ -92,42 +113,47 @@ async def vector_search_with_fallback(
     stored_vectors: list[dict[str, Any]] | None = None,
     top_k: int = 50,
 ) -> list[dict[str, Any]]:
-    """Vector search with explicit stored-vectors fallback.
+    """Rank caller-supplied vectors, for tests that inject their own corpus.
 
-    Used in unit tests where we inject the vectors directly rather than
-    hitting MongoDB. The stored_vectors list expects entries with at least
-    "id", "embedding" (list or np.ndarray), and optionally "text"/"metadata".
+    Entries need `id` (or `neo4j_node_id`), `embedding` and `text`.
     """
-    import numpy as np
 
     vectors = stored_vectors or []
-
     if not vectors:
         return []
 
-    query_embedding = np.array(_get_model().encode(query_text), dtype=np.float32)
-
+    query_vector = await async_embed_text(query_text)
     scored: list[tuple[float, dict[str, Any]]] = []
-    for vec_entry in vectors:
-        entry_embedding = (
-            np.array(vec_entry["embedding"], dtype=np.float32)
-            if not isinstance(vec_entry["embedding"], np.ndarray)
-            else vec_entry["embedding"]
+    for entry in vectors:
+        embedding = entry.get("embedding")
+        if not isinstance(embedding, list) or len(embedding) != EMBEDDING_DIMENSIONS:
+            continue
+        node_id = entry.get("id") or entry.get("neo4j_node_id")
+        text = entry.get("text", "")
+        similarity = cosine(query_vector, list(embedding))
+        if similarity <= 0.0:
+            continue
+        scored.append(
+            (
+                similarity,
+                make_item(
+                    node_id=str(node_id),
+                    node_type=str(entry.get("node_type") or "Concept"),
+                    text=str(text),
+                    score=similarity,
+                    origin="vector",
+                    properties={"similarity": round(similarity, 6)},
+                ),
+            )
         )
-        sim = _cosine_similarity(query_embedding, entry_embedding)
-        entry = dict(vec_entry)
-        entry["similarity"] = round(sim, 6)
-        scored.append((sim, entry))
 
-    scored.sort(key=lambda x: x[0], reverse=True)
-    top = scored[:top_k]
-    return [entry for _, entry in top]
+    scored = _keep_relevant(scored)
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return [item for _, item in scored[:top_k]]
 
 
 __all__ = [
     "vector_search",
     "vector_search_with_fallback",
     "_cosine_similarity",
-    "EMBEDDING_MODEL_NAME",
-    "EMBEDDING_DIMENSIONS",
 ]

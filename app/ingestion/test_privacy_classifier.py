@@ -3,16 +3,19 @@ the single _ask_ollama seam (R-102); the keyword fallback runs real."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from structlog.testing import capture_logs
 
 from app.ingestion import privacy_classifier
 from app.ingestion.privacy_classifier import (
     EXCLUDED_PRIVACY_LEVELS,
     classify_privacy,
     classify_with_keywords,
+    log_privacy_model_status,
     parse_ollama_level,
     stricter,
 )
@@ -116,6 +119,61 @@ async def test_ollama_failure_falls_back_to_keywords_never_raises(
         assert await classify_privacy("password: hunter22") is PII
     with _ollama(failure):
         assert await classify_privacy("we chose JWT for auth") is INTERNAL
+
+
+async def test_every_event_logs_which_layer_decided() -> None:
+    """The Blueprint 2.6/8.1 decision is logged, not implicit."""
+
+    with _ollama('{"privacy_level": "public_knowledge"}'), capture_logs() as logs:
+        await classify_privacy("the production password: hunter22")
+    (entry,) = [log for log in logs if log["event"] == "privacy.classified"]
+    assert entry["level"] == "sensitive_personal"
+    assert entry["keyword_level"] == "sensitive_personal"
+    assert entry["llm_level"] == "public_knowledge"
+    assert entry["method"] == "strictest_of_keywords_and_llm"
+
+    with _ollama(ConnectionError("down")), capture_logs() as logs:
+        await classify_privacy("we chose JWT for auth")
+    (fallback,) = [log for log in logs if log["event"] == "privacy.classified"]
+    assert fallback["method"] == "keywords_only"
+    assert fallback["llm_level"] is None
+
+
+def _fake_ollama(listing: Any) -> Any:
+    """Patch AsyncClient so the model check sees `listing` (or raises it)."""
+
+    if isinstance(listing, Exception):
+        lister: Any = AsyncMock(side_effect=listing)
+    else:
+        lister = AsyncMock(return_value=listing)
+    return patch.object(
+        privacy_classifier, "AsyncClient", return_value=SimpleNamespace(list=lister)
+    )
+
+
+async def test_startup_logs_model_ready_when_llama3_is_pulled() -> None:
+    listing = {"models": [{"model": "llama3:latest"}]}
+    with _fake_ollama(listing), capture_logs() as logs:
+        await log_privacy_model_status()
+
+    assert any(log["event"] == "privacy.model_ready" for log in logs)
+
+
+async def test_startup_logs_the_pull_models_hint_when_the_model_is_missing() -> None:
+    listing = {"models": [{"model": "mistral:latest"}]}
+    with _fake_ollama(listing), capture_logs() as logs:
+        await log_privacy_model_status()
+
+    (entry,) = [log for log in logs if log["event"] == "privacy.model_missing"]
+    assert entry["model"] == "llama3"
+    assert "make pull-models" in entry["hint"]
+
+
+async def test_startup_model_check_never_raises_when_ollama_is_down() -> None:
+    with _fake_ollama(ConnectionError("down")), capture_logs() as logs:
+        await log_privacy_model_status()
+
+    assert any(log["event"] == "privacy.model_check_unavailable" for log in logs)
 
 
 async def test_garbage_ollama_reply_falls_back_to_keywords() -> None:

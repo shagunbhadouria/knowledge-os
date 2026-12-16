@@ -1,84 +1,126 @@
-"""Deterministic hallucination guard for Phase 7b.
+"""Deterministic hallucination guard for Phase 7b (Blueprint 8.5).
 
-Rule R-54: pure Python, no LLM calls, no external API.
-Cross-references generated claims against retrieved source nodes.
+Every generated claim is cross-referenced against the retrieved nodes before
+it is returned. The guard is deterministic: no LLM, no network.
 
-Blueprint 8.5: "Query-time hallucination guard — every generated claim
-cross-referenced against source nodes before returning".
+The previous version had two holes. It split the answer on newlines, so one
+paragraph counted as one claim; and it accepted a claim when any 4+ letter
+word matched any stored fact, so "The team decided that Oracle will replace
+Neo4j" passed against a node about a team wiki.
 
-The guard is deterministic: it checks whether each claim's key entities
-and facts appear in the source node properties. Claims that cannot be
-traced to any source node are flagged as potentially hallucinated.
+Now a claim is a sentence, and every named entity in it (a capitalised proper
+noun, an ALL-CAPS token, or a token with a digit) must appear in one single
+cited node. A claim with no entity falls back to its substantive words and
+needs all of them in that same node.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
+
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
+_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_+.-]*")
+
+_STOPWORDS = frozenset(
+    "the and for with that this from will was were are has have had not but "
+    "into about when what why how they their there then than also been being "
+    "used our you its can could would should may might must does did do is of "
+    "to in on at by as an a it be or if so we i based".split()
+)
+
+
+def _sentences(answer: str) -> list[str]:
+    """Sentence-level claims, newlines included as boundaries."""
+
+    return [part.strip() for part in _SENTENCE_SPLIT.split(answer) if part.strip()]
+
+
+def _entities(sentence: str) -> list[str]:
+    """Named entities in one claim: proper nouns, ALL-CAPS and numeric tokens.
+
+    The first token of the sentence is skipped unless it is ALL-CAPS or holds
+    a digit: English capitalises it whatever the word is ("Based ..."), so
+    including it would reject ordinary sentences for no reason.
+    """
+
+    tokens = [token.strip(".,;:!?()[]") for token in _TOKEN.findall(sentence)]
+    tokens = [token for token in tokens if token]
+    entities: list[str] = []
+    for index, token in enumerate(tokens):
+        proper = token[0].isupper() and not token.isupper() and len(token) >= 2
+        shouted = token.isupper() and len(token) >= 2
+        numeric = any(char.isdigit() for char in token)
+        if not (proper or shouted or numeric):
+            continue
+        if index == 0 and proper and not numeric:
+            continue
+        entities.append(token)
+    return entities
+
+
+def _node_corpus(node: dict[str, Any]) -> str:
+    """Every string property of one retrieved node, lowercased, as one text."""
+
+    props = node.get("properties")
+    bag = props if isinstance(props, dict) else node
+    parts: list[str] = []
+    for value in bag.values():
+        if isinstance(value, str):
+            parts.append(value)
+        elif isinstance(value, list):
+            parts.extend(item for item in value if isinstance(item, str))
+    text = node.get("text")
+    if isinstance(text, str):
+        parts.append(text)
+    return " ".join(parts).lower()
+
+
+def _terms(sentence: str) -> list[str]:
+    """What a claim must have supported: its entities, else its long words."""
+
+    entities = _entities(sentence)
+    if entities:
+        return [entity.lower() for entity in entities]
+    terms: list[str] = []
+    for raw in _TOKEN.findall(sentence):
+        token = raw.strip(".,;:!?()[]")
+        if len(token) >= 4 and token.lower() not in _STOPWORDS:
+            terms.append(token.lower())
+    return terms
+
+
+def _supported(sentence: str, corpora: list[str]) -> bool:
+    """True when one single node contains every term of the claim."""
+
+    terms = _terms(sentence)
+    if not terms:
+        return True
+    return any(all(term in corpus for term in terms) for corpus in corpora)
 
 
 def check_claims(
     claims: list[str],
     source_nodes: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Cross-reference each claim against the set of source nodes.
+    """Cross-reference each claim against the source nodes.
 
-    Returns a dict with:
-        supported: list of claims that can be traced to a source node
-        rejected: list of claims that cannot be traced to any source node
-        support_ratio: fraction of claims that are supported (0.0-1.0)
+    Returns supported, rejected and support_ratio.
     """
+
+    corpora = [_node_corpus(node) for node in source_nodes]
     supported: list[str] = []
     rejected: list[str] = []
-
-    # Build a set of known facts from source node properties
-    known_facts: set[str] = set()
-    for node in source_nodes:
-        props = node.get("properties") or node
-        for _key, value in props.items():
-            if isinstance(value, str) and value.strip():
-                known_facts.add(value.strip().lower())
-            elif isinstance(value, int | float):
-                known_facts.add(str(value))
-            elif isinstance(value, list | tuple):
-                for item in value:
-                    if isinstance(item, str) and item.strip():
-                        known_facts.add(item.strip().lower())
-
     for claim in claims:
-        claim_lower = claim.strip().lower()
-        if not claim_lower:
+        if not claim.strip():
             continue
-
-        # A claim is "supported" if at least one of its significant
-        # tokens (words of length >= 4) appears in the known facts
-        claim_tokens = [w for w in claim_lower.split() if len(w) >= 4]
-        if not claim_tokens:
-            # Very short claims are always supported (too little to verify)
-            supported.append(claim)
-            continue
-
-        # Check if any claim token appears in any known fact
-        found = False
-        for token in claim_tokens:
-            for fact in known_facts:
-                if token in fact:
-                    found = True
-                    break
-            if found:
-                break
-
-        if found:
-            supported.append(claim)
-        else:
-            rejected.append(claim)
+        (supported if _supported(claim, corpora) else rejected).append(claim)
 
     total = len(supported) + len(rejected)
-    support_ratio = len(supported) / total if total > 0 else 1.0
-
     return {
         "supported": supported,
         "rejected": rejected,
-        "support_ratio": round(support_ratio, 3),
+        "support_ratio": round(len(supported) / total, 3) if total else 1.0,
     }
 
 
@@ -86,26 +128,16 @@ def guard_answer(
     answer: str,
     source_nodes: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Guard a full answer text against source nodes.
+    """Guard a full answer, returning it with rejected sentences removed."""
 
-    Splits the answer into sentence-level claims and checks each one.
-    Returns the same structure as check_claims plus the filtered answer
-    (with rejected claims removed or annotated).
-    """
-    # Split into sentences (simple: by period/newline)
-    sentences = [s.strip() for s in answer.split("\n") if s.strip()]
-    claims = [s for s in sentences if s]
-
+    claims = _sentences(answer)
     result = check_claims(claims, source_nodes)
-
-    # Build a filtered answer that excludes rejected claims
-    rejected_set = set(result["rejected"])
-    filtered_sentences = [s for s in claims if s not in rejected_set]
-    filtered_answer = "\n".join(filtered_sentences)
+    rejected = set(result["rejected"])
+    kept = [claim for claim in claims if claim not in rejected]
 
     return {
         "original_answer": answer,
-        "filtered_answer": filtered_answer,
+        "filtered_answer": "\n".join(kept),
         "supported": result["supported"],
         "rejected": result["rejected"],
         "support_ratio": result["support_ratio"],

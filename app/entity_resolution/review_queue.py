@@ -94,24 +94,12 @@ def pair_key(incoming_name: str, candidate_canonical_name: str) -> str:
     return f"{first}|{second}"
 
 
-async def enqueue(result: ResolutionResult) -> ReviewItem | None:
-    """Queue a REVIEW-band result. Returns None for any other decision.
+def _enqueue_update(
+    result: ResolutionResult, best: Any, now: datetime
+) -> dict[str, Any]:
+    """The $set/$setOnInsert document for one review item."""
 
-    Only the best candidate is queued: the resolver already picks the most
-    likely identity, and queueing every candidate above 0.60 would turn one
-    ambiguous handle into five review items.
-    """
-
-    if result.decision is not ResolutionDecision.REVIEW:
-        return None
-    if not result.candidates:
-        return None
-
-    best = max(result.candidates, key=lambda c: (c.confidence, c.canonical_name))
-    key = pair_key(result.name, best.canonical_name)
-    now = datetime.now(UTC)
-
-    update = {
+    return {
         "$set": {
             "incoming_name": result.name,
             "candidate_canonical_name": best.canonical_name,
@@ -130,6 +118,10 @@ async def enqueue(result: ResolutionResult) -> ReviewItem | None:
         },
     }
 
+
+async def _upsert_review(key: str, update: dict[str, Any]) -> dict[str, Any] | None:
+    """Upsert one pair, retrying after a concurrent-insert DuplicateKeyError."""
+
     async def _upsert() -> dict[str, Any] | None:
         return await get_entity_review_queue_collection().find_one_and_update(
             {"pair_key": key},
@@ -139,17 +131,26 @@ async def enqueue(result: ResolutionResult) -> ReviewItem | None:
         )
 
     try:
-        document = await _upsert()
+        return await _upsert()
     except DuplicateKeyError:
-        # Two workers enqueued the same pair at the same instant. The unique
-        # pair_key index lets exactly one insert through; the loser takes the
-        # update path on the retry, so both callers end up with the same
-        # document instead of one of them getting a 500.
         logger.info("entity_resolution.review_enqueue_race", pair_key=key)
-        document = await _upsert()
-    if document is None:  # pragma: no cover - upsert always returns a doc
+        return await _upsert()
+
+
+async def enqueue(result: ResolutionResult) -> ReviewItem | None:
+    """Queue a REVIEW-band result. Returns None for any other decision."""
+
+    if result.decision is not ResolutionDecision.REVIEW:
+        return None
+    if not result.candidates:
         return None
 
+    best = max(result.candidates, key=lambda c: (c.confidence, c.canonical_name))
+    key = pair_key(result.name, best.canonical_name)
+    update = _enqueue_update(result, best, datetime.now(UTC))
+    document = await _upsert_review(key, update)
+    if document is None:  # pragma: no cover - upsert always returns a doc
+        return None
     logger.info(
         "entity_resolution.review_enqueued",
         pair_key=key,

@@ -20,6 +20,7 @@ from app.database import mongodb, neo4j, redis
 from app.entity_resolution import stage2_semantic
 from app.graph.routes import router as graph_router
 from app.ingestion.lifecycle import start_ingestion, stop_ingestion
+from app.ingestion.privacy_classifier import log_privacy_model_status
 from app.ingestion.routes import router as ingestion_router
 from app.intelligence.community_verification import (
     router as generated_documents_router,
@@ -40,42 +41,71 @@ from app.shared.middleware import (
 logger = get_logger(__name__)
 
 
-@asynccontextmanager
-async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Open DB singletons, start the ingestion consumer, close all on
-    shutdown. A DB outage must not crash boot (Blueprint 2.6)."""
-    neo4j.get_driver()
-    mongodb.get_client()
-    redis.get_client()
+async def _init_indexes() -> None:
+    """Create indexes; a failure is logged, never fatal at boot."""
+
     try:
         await ensure_user_indexes()
-    except Exception as exc:  # noqa: BLE001 - startup must not crash on this
+    except Exception as exc:  # noqa: BLE001
         logger.error(
             "startup.ensure_user_indexes_failed", error=str(exc), exc_info=True
         )
     try:
         await mongodb.ensure_entity_resolution_indexes()
-    except Exception as exc:  # noqa: BLE001 - same policy as above
+    except Exception as exc:  # noqa: BLE001
         logger.error(
             "startup.ensure_entity_resolution_indexes_failed",
             error=str(exc),
             exc_info=True,
         )
-    # Blueprint Phase 6: "model loaded as singleton on server startup —
-    # model warmup so first call is not slow". In a thread because loading
-    # torch blocks; not fatal if it fails, because resolution then reports
-    # stage 2 unavailable and keeps working on stages 1 and 3.
+
+
+async def _warm_models() -> None:
+    """Warm the embedder and log the privacy model status."""
+
     try:
         await asyncio.to_thread(stage2_semantic.warmup)
     except stage2_semantic.EmbeddingUnavailableError as exc:
         logger.warning("startup.embedding_warmup_unavailable", error=str(exc))
-    ingestion = start_ingestion()
-    yield
-    await stop_ingestion(ingestion)
+    await log_privacy_model_status()
+
+
+async def _close_services() -> None:
     await llm_client.close_client()
     await neo4j.close_driver()
     await mongodb.close_client()
     await redis.close_client()
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Open DB singletons, start consumers, close all on shutdown."""
+
+    neo4j.get_driver()
+    mongodb.get_client()
+    redis.get_client()
+    await _init_indexes()
+    await _warm_models()
+    ingestion = start_ingestion()
+
+    from app.database.neo4j import get_driver as _get_neo4j_driver
+    from app.intelligence.ktd_generator import ktd_monitor_loop
+
+    _ktd_driver = _get_neo4j_driver()
+    ktd_task = (
+        asyncio.create_task(ktd_monitor_loop(_ktd_driver))
+        if _ktd_driver is not None
+        else None
+    )
+    yield
+    if ktd_task is not None:
+        ktd_task.cancel()
+        try:
+            await ktd_task
+        except asyncio.CancelledError:
+            pass
+    await stop_ingestion(ingestion)
+    await _close_services()
 
 
 def create_app() -> FastAPI:

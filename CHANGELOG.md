@@ -1,3 +1,90 @@
+## 2026-12-14 — fix(v2-6): external LLM opt-in, concept fallback, production allowlist, contradiction identity
+
+Built: `ALLOW_EXTERNAL_LLM_WITHOUT_OLLAMA` (default false). When true and Ollama is down, an event the keyword privacy check did not mark sensitive or HR still uses the NVIDIA path; sensitive and HR events are excluded as before. The rule-based concept fallback no longer treats length as a signal: it keeps identifier-shaped tokens and a curated technology vocabulary, and drops ordinary words and inflected verbs. In production an empty email/domain allowlist now refuses sign-in instead of allowing everyone. `contradiction_key` is now `(type, sources)`; concept names are not part of a conflict's identity, so a replay with a different concept set cannot create a second Contradiction.
+
+Decision: the fallback needs a word list, because word shape cannot tell `redis` from `login`. `app/graph/concept_terms.py` holds two general resources: ordinary English words, and named technologies/engineering topics. It is not test data — no test expected output was pasted into it (the two plan examples are covered by inference from those lists).
+
+Checked: each test failed before the change and passes after — `test_setting_lets_nvidia_run_when_ollama_is_down` (AttributeError: no `get_settings` in pipeline), `test_rule_fallback_keeps_technology_names_not_the_verb` (`['switched', 'jwt', 'redis', 'login']`), `test_rule_fallback_returns_nothing_for_small_talk` (`['Thanks', 'everyone', 'tomorrow']`), `test_production_with_no_allowlist_refuses_sign_in` (did not raise), `test_concept_names_are_not_part_of_identity` (TypeError on the old signature). `test_replay_with_different_concepts_is_still_one_contradiction` passes on real Neo4j. `ruff check`, `ruff format --check`, `mypy app` clean; unit 583 passed, 63 deselected; integration 62 passed, 1 skipped. Render now declares `ALLOW_EXTERNAL_LLM_WITHOUT_OLLAMA`, `ALLOWED_EMAILS`, `ALLOWED_DOMAINS`, `GOOGLE_ALLOWED_EMAILS` and `GOOGLE_ALLOWED_DOMAINS`.
+
+
+## 2026-12-14 — fix(v2-5): live NVIDIA model ids
+
+Built: replaced the two model ids with live ones. A real key showed both old ids returned HTTP 410 — `nvidia/nemotron-3-nano-30b-a3b` ended 2026-09-01 and `nvidia/llama-3.1-nemotron-70b-instruct` ended 2026-11-15. The new ids are `nvidia/nemotron-3.5-lightning-30b-a3b` (fast) and `nvidia/nemotron-3-ultra-550b-a55b` (smart). Updated `.env`, `.env.example`, `conftest.py`, `docker-compose.yml`, `.github/workflows/ci.yml`, `render.yaml`, `docs/DEPLOY.md` and the env table in the Blueprint. `app/shared/llm_client.py` now sends `chat_template_kwargs: {"enable_thinking": false}`: the new models are reasoning-first and spent all 120 classifier tokens on the trace, so `content` came back null and every message would have fallen back. Test `test_requests_disable_reasoning_so_a_small_token_budget_is_answered` failed before the change with `KeyError: 'chat_template_kwargs'` and passes after.
+
+Also `conftest.py` now sets `NVIDIA_API_KEY` to the empty string. It only set the other `NVIDIA_*` values, so once a real key was in `.env` the unit suite made live provider calls and a concept-order difference failed a unit test. Test `test_pytest_runs_without_a_key_even_when_dotenv_has_one` guards it.
+
+Checked: both ids returned `'ok'` through the app's own `chat_completion` (fast 589 ms, smart 584 ms) with a 16-token budget. With `enable_thinking: false` the classifier prompt returned `{"type":"DECISION","confidence":0.95}` on fast and `{"type": "DECISION", "confidence": 0.9}` on smart within 120 tokens. The plan item is now ticked. `ruff check`, `ruff format --check`, `mypy app` clean; unit 575 passed, 62 deselected; integration 61 passed, 1 skipped.
+
+Open issue found, not fixed: with a live key the model names different concept sets on repeated calls for the same text (for example with and without `database`). `contradiction_key` includes the concept list, so replaying one event can MERGE a second Contradiction. `tests/test_phase6_integration_graph.py::test_contradiction_is_not_duplicated_by_replay` fails only when the real key is exported into the test shell, which conftest no longer allows by default.
+
+
+## 2026-12-14 — fix(v2-5): Group 5 code quality and full plan verification
+
+Built: split every non-test function above 50 lines and every non-test file above 300 lines, with AST tests in `app/test_code_quality.py`. Added the missing tests for Groups 1-4: content-based concepts for all three sources, real Decision lookup, who knows/owns classification, graph links, drift across two real Neo4j states, allowlist, top-3 approval, Ollama-down external-call skip, and MongoDB errors in the stream consumer. `_enforce_top3` now maps the approver by user id, email or name.
+
+Decision: the top-3 check allows an approval when the document has no subject or the graph has no contributor rows, because there is nothing to compare; it rejects when rows exist and the approver is not among them.
+
+Checked: `ruff check`, `ruff format --check`, `mypy app`, `pytest -m "not integration"` 573 passed. `pytest -m integration` 61 passed, 1 skipped against real Neo4j, MongoDB, Redis and Ollama. Ran the real app: signed GitHub webhook 202, then `/query` returned an answer citing `MongoDB`. NOT DONE: both NVIDIA model ids were not called because `NVIDIA_API_KEY` is empty in `.env`.
+
+
+## 2026-12-13 — fix(v2-2): Group 2 agents
+
+Built: lookup_decision_by_keywords now queries real Decision nodes in Neo4j; _traverse_temporal now reads Concept validity windows from Neo4j; expertise traversal now falls back to a direct Neo4j query when no repository is supplied; LangGraph graph is compiled and run via ainvoke; specialist output now feeds the synthesized answer.
+
+Decision: LLM tool selection is deferred to a later phase. The coordinator does not let the model choose tools yet; this is logged as deferred, not done.
+
+Checked: ruff check, ruff format --check, mypy app, pytest -m "not integration" (557 passed).
+
+
+## 2026-12-12 — fix(phase7-leftovers): Decision uids and cross-label graph expansion
+
+Built: seeded Decisions now carry a `uid` derived from their statement (`app/shared/node_ids.py:decision_uid_for_statement`, set by `_MERGE_DECISION`), so a re-seed also backfills an old graph; `bm25.py` no longer uses the statement as a Decision id — a Decision written before the uid fix gets the same derived uid, so a retrieval id is never text; `app/retrieval/graph_expansion.py` expands from any result type (Concept, Decision, Source, Question) to any retrieval-relevant neighbour label, so a Concept returns the Decision that caused it, and `_expanded_neighbours` in `app/retrieval/__init__.py` adds those typed Decision items to the fused set instead of Concept-only ones.
+Decision: a Decision written from an event keeps its event-derived uid (`writer._decision_uid`); the statement-derived uid is only for seeds and legacy rows, and the two cannot collide because the uuid5 namespaces differ (`omnirag:decision:` vs `omnirag:decision-statement:`). Entity neighbours stay excluded from expansion: an author name is not answer evidence.
+Checked: `tests/test_phase7_leftovers_integration.py` (new) fails before the fix — seeded Decisions all had `uid=None`, expansion returned no `statement` keys, and a Decision hit's id was its statement — and passes after; `tests/test_phase7_integration.py::test_expand_graph_real` now asserts the Decision neighbour is returned; 8 passed in the two retrieval files. Fix after CI: expansion now starts from a Decision seed, so the CAUSAL unit test in `test_phase7_integration.py` reached Neo4j and failed on a CI runner with no database. That test now stubs `expand_from_items` (it tests temporal filtering, not expansion), and the whole unit suite passes with every service address pointed at a dead port.
+
+## 2026-12-12 — step0: end-to-end test (webhook -> consumer -> query -> cited answer)
+
+Built: tests/test_step0_end_to_end.py (integration marker). Posts a signed GitHub push, runs the consumer once, asserts the Source node exists in Neo4j, then POSTs /api/v1/query and asserts the answer cites the ingested concept (MongoDB) with at least one citation.
+Decision: strict assertion (concept must appear in the answer or a citation), not `isinstance(..., list)`, per the fix plan's Step 0 and rule 7.
+Checked: ran against real Neo4j, MongoDB and Redis after the Phase 7 fixes — 1 passed. Before Phase 6/7 it failed with `bm25_search_failed` and `TypeError: unhashable type: 'list'` in rrf.py, exactly as the plan said it would.
+
+## 2026-12-12 — fix(phase7): real index names, one result shape, one answer pipeline
+
+Built: BM25 now queries the indexes the schema actually creates (`conceptSearch`) and two new ones — `decisionSearch` on `Decision.statement` and `sourceSearch` on `Source.content_preview` — so a decision or a message can be found, not only a concept name; every search returns the shared shape in `app/retrieval/results.py` (`id`, `node_type`, `text`, `score`, `origin`, `properties`), which removes the RRF crash on list-valued properties; the broad `except Exception` in BM25 and vector search is gone (a broken database or missing index now raises); vector search embeds with `embed_text()` and ranks the stored 384-d vectors; temporal filtering applies to FACTUAL queries and skips TEMPORAL/CAUSAL (Blueprint 8.2), and reads `valid_until` from the nested properties, where it never looked before; 1-2 hop `expand_graph` runs for CAUSAL/COMPLEX queries; the hallucination guard splits sentences, skips the sentence-initial capital, and requires every named entity of a claim in one cited node; `http.stream` replaces the buffered `post` in `chat_completion_stream`; `/query` and `/query/stream` both go through `process_query` and the new `app/query/answer.py`, so the stream serves the same answer, keeps whitespace, and sends the real confidence breakdown.
+Decision: the query cache (`get_cached_query`/`set_cached_query`) is still not called. Wiring it now would cache answers with no invalidation on ingestion, which is Phase 10's job; logged here instead of shipping stale answers. LLM token streaming is not restored either: `_llm_answer` uses the buffered `call_llm` until Phase 8 deletes `llm_router.py`; the stream chunks the final, guarded answer.
+Checked: `ruff check`, `ruff format --check`, `mypy app` pass; `pytest -m "not integration"` 546 passed; `pytest -m integration tests/test_phase7_integration.py` 4 passed against seeded Neo4j; `tests/test_step0_end_to_end.py` now passes (webhook -> consumer -> /query cites MongoDB).
+Left open, then closed by the next entry: `graph_expansion` expanded Concept->Concept only (no Decision neighbours); seeded Decisions carried no `uid`, so their retrieval id fell back to the statement.
+
+## 2026-12-12 — fix(phase7): retrieval layer - hybrid BM25+vector RRF, classifier, temporal filtering
+
+Built: app/retrieval/ with bm25_search (Neo4j FULLTEXT), vector_search (in-process cosine fallback for DEBT-008), fuse_rrf (1/(k+rank)), filter_temporal (valid_until/filters), classifier (FACTUAL/CAUSAL/TEMPORAL/EXPERTISE/COMPLEX), hallucination_guard, confidence_scorer, graph_expansion. app/query wires process_query_hybrid, process_query_agent_pipeline, process_query entry point.
+Decision: vector_search returns [] when Atlas Vector Search is unavailable (DEBT-008 waived for local mongo:7); bm25 uses Neo4j 4.4 FULLTEXT with Lucene escaping; RRF preserves both lists when one side is empty.
+NOT RUN: local pytest -m integration (needs Neo4j/Mongo/Redis); no live retrieval against seeded graph.
+
+## 2026-12-12 — fix(phase4): 384-dim embeddings, retry completes the write, real ask_count
+
+Built: concept embeddings are stored as the full 384-d vector (`encode(...).tolist()`, was `[0].tolist()` which stored a float) in the writer and the seed script, and `insert_embedding` now rejects any vector whose length is not EMBEDDING_DIMENSIONS; a retried event no longer returns early — every write is idempotent per event (Decision uid derived from external_id, expertise credited only for a new MENTIONED_IN, Question MERGE'd on text and counted once per source), so a retry finishes a partial write; Question.ask_count now rises with each distinct source asking the same text, so /gaps can see it.
+Decision: the Decision node is MERGE'd on a `uuid5(NAMESPACE_URL, external_id)` uid instead of CREATE, because a retry must not duplicate decisions; reversal detection is skipped when that Decision already exists, so a replay cannot retire an unrelated active decision. Question aggregation is exact-text only (no fuzzy matching), the same rule concept resolution uses.
+NOT RUN: local pytest -m integration (tests/conftest.py wipes Neo4j and local Redis is on 6380); no live ingestion-retry run, so the partial-write retry path was not seen against a real Neo4j.
+
+## 2026-12-12 — fix(phase3): real node counts on /ingest/status, privacy decision logged
+
+Built: process_raw_event now stores the node ids each graph write created (writer.neo4j_node_ids — source/concept/entity/decision/question, using the same `concept:{name}` prefix the embeddings collection already uses), so GET /ingest/status reports neo4j_nodes_created instead of always 0.
+Decision: Blueprint 2.6/5.1 (exclude content when the classifier is down) and 8.1 (keyword fallback) conflict; the code keeps 8.1 — keywords always run and their result stands — and now logs `privacy.classified` per event (level, keyword level, LLM level, method) plus `privacy.model_missing` at startup with the `make pull-models` hint, so keyword-only fallback is no longer silent. `make pull-models` stays manual because it needs the ollama container running.
+NOT RUN: local pytest -m integration (tests/conftest.py wipes Neo4j and local Redis is on 6380); no live webhook → consumer → /ingest/status run, so the real node count was not seen against a real MongoDB.
+
+## 2026-12-12 — fix(phase2): query filters, drift params, real node detail, refresh email
+
+Built: POST /query passes body.filters (date_from/date_to/source_type) into retrieve_and_fuse and filter_temporal; GET /graph/drift/{concept} takes ?from=&to= and raises ValidationError; /documents/{id}/approve raises ValidationError/NotFoundError/OmniRAGError instead of HTTPException; GET /graph/node/{id} returns real relationships, sources and a ConfidenceScorer breakdown (repository.get_node_relationships, get_node_support_facts, app/graph/node_detail.py, confidence_scorer.build_breakdown); /auth/refresh keeps the email and name claims (DEBT-009).
+Decision: access tokens now carry a jti, because with the email claim fixed a refresh in the same second returned a byte-identical token.
+Still differs from 2.4 (logged): /graph/node/{id} keeps its required ?type=; /graph/history takes ?at=&type=, not ?node_id=&timestamp=; drift validates the concept name as a node label, so a real call still raises ValueError (Phase 9); a repeat approval still returns 200, not ALREADY_APPROVED (Phase 9); /query/stream takes no filters yet (Phase 7).
+NOT RUN: local pytest -m integration (tests/conftest.py wipes Neo4j and local Redis is on 6380); the CI integration job runs it on fresh containers. graph/routes.py (466), query/service.py (458) and graph/repository.py (435) are still over 300 lines — the plan's code-quality phase owns the split.
+
+## 2026-12-12 — fix(phase1): one CI workflow, no junk file
+
+Built: deleted `.github/workflows/ci.yaml` (its `run:` blocks had no `|`, so ruff, mypy, pytest and pip-audit were passed as arguments to `activate` and never ran) and the committed junk file `0`; `ci.yml` is now the only workflow.
+Decision: `.env` stays untracked — only `.env.example` is in git and `.gitignore` covers `.env`, so there is nothing to delete; rotate its keys if the file was ever shared in a zip.
+NOT RUN: `pytest -m integration` on this machine — `tests/conftest.py` wipes Neo4j and local Redis is on 6380, so the integration job runs in CI on fresh containers.
 
 ## 2026-12-12 — fix(query): answer agent-path queries from retrieved context
 

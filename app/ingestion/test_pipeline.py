@@ -161,6 +161,36 @@ async def test_graph_stage_receives_classification_and_canonical_entity(
     assert args[2] == "Priya Sharma"
 
 
+async def test_processed_event_stores_the_neo4j_node_ids_it_created(
+    _raw_events: FakeRawEventsCollection,
+) -> None:
+    """Blueprint 2.7 step 12. Nothing stored these, so /ingest/status
+    always reported neo4j_nodes_created 0."""
+
+    raw_id = _seed(_raw_events, "We decided to use Redis.")
+    classify, resolve, write = _stages(message_type=MessageType.DECISION)
+    write.return_value = GraphWriteResult(
+        external_id="slack:C1:1",
+        source_created=True,
+        entity_canonical_name="Priya Sharma",
+        concept_names=["#auth-service", "Redis"],
+        decision_id="dec-1",
+    )
+    with patch.object(
+        pipeline, "classify_privacy", _classifier(PrivacyLevel.INTERNAL_KNOWLEDGE)
+    ):
+        await _process(raw_id, (classify, resolve, write))
+
+    assert _raw_events.docs[0]["neo4j_node_ids"] == [
+        "source:slack:C1:1",
+        "concept:#auth-service",
+        "concept:Redis",
+        "entity:Priya Sharma",
+        "decision:dec-1",
+    ]
+    assert _raw_events.docs[0]["processing_status"] == "processed"
+
+
 async def test_graph_failure_leaves_the_event_pending(
     _raw_events: FakeRawEventsCollection,
 ) -> None:
@@ -289,3 +319,123 @@ class TestDefaultAuthorResolution:
 
         assert await _default_resolve_author(event) is None
         assert called is False
+
+
+def _settings_with_external_llm(allow: bool) -> Any:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(allow_external_llm_without_ollama=allow)
+
+
+async def _process_real_stages(
+    monkeypatch: pytest.MonkeyPatch,
+    raw_id: str,
+    *,
+    allow_external: bool,
+    level: PrivacyLevel = PrivacyLevel.INTERNAL_KNOWLEDGE,
+) -> tuple[AsyncMock, AsyncMock]:
+    """Run the real pipeline with only the graph stages faked."""
+
+    classify = AsyncMock(
+        return_value=Classification(MessageType.CONTEXT, 0.8, "rule_based")
+    )
+    write = AsyncMock(
+        return_value=GraphWriteResult(
+            external_id="ext-1",
+            source_created=True,
+            entity_canonical_name="Priya Sharma",
+        )
+    )
+    resolve = AsyncMock(return_value="Priya Sharma")
+    monkeypatch.setattr(pipeline, "_default_classify", classify)
+    monkeypatch.setattr(pipeline, "_default_write", write)
+    monkeypatch.setattr(pipeline, "_default_resolve_author", resolve)
+    monkeypatch.setattr(pipeline, "classify_privacy", _classifier(level))
+    monkeypatch.setattr(pipeline, "ollama_available", lambda: False)
+    monkeypatch.setattr(
+        pipeline,
+        "get_settings",
+        lambda: _settings_with_external_llm(allow_external),
+    )
+    await process_raw_event(raw_id)
+    return classify, write
+
+
+async def test_setting_lets_nvidia_run_when_ollama_is_down(
+    _raw_events: FakeRawEventsCollection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ALLOW_EXTERNAL_LLM_WITHOUT_OLLAMA=true keeps the NVIDIA path."""
+
+    raw_id = _seed(_raw_events, "we switched to jwt and redis for login")
+
+    classify, write = await _process_real_stages(
+        monkeypatch, raw_id, allow_external=True
+    )
+
+    assert classify.await_args is not None
+    assert classify.await_args.kwargs["skip_llm"] is False
+    assert write.await_args is not None
+    assert write.await_args.kwargs["skip_llm"] is False
+
+
+async def test_setting_off_still_skips_nvidia_when_ollama_is_down(
+    _raw_events: FakeRawEventsCollection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw_id = _seed(_raw_events, "we switched to jwt and redis for login")
+
+    classify, write = await _process_real_stages(
+        monkeypatch, raw_id, allow_external=False
+    )
+
+    assert classify.await_args is not None
+    assert classify.await_args.kwargs["skip_llm"] is True
+    assert write.await_args is not None
+    assert write.await_args.kwargs["skip_llm"] is True
+
+
+async def test_setting_does_not_send_sensitive_events_to_nvidia(
+    _raw_events: FakeRawEventsCollection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The setting applies only to content the keyword check did not flag."""
+
+    raw_id = _seed(_raw_events, "Priya's salary and performance review")
+
+    _, write = await _process_real_stages(
+        monkeypatch,
+        raw_id,
+        allow_external=True,
+        level=PrivacyLevel.SENSITIVE_PERSONAL,
+    )
+
+    write.assert_not_awaited()
+    assert _raw_events.docs[0]["processing_status"] == "excluded_private"
+
+
+async def test_ollama_down_skips_external_calls_for_the_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    event = UnifiedEvent.model_validate(_event_dict("a private fact in prose"))
+    classify = AsyncMock(
+        return_value=Classification(MessageType.CONTEXT, 0.8, "rule_based")
+    )
+    write = AsyncMock(
+        return_value=GraphWriteResult(
+            external_id="slack:C1:1",
+            source_created=True,
+            entity_canonical_name="Priya Sharma",
+        )
+    )
+    resolve = AsyncMock(return_value="Priya Sharma")
+    monkeypatch.setattr(pipeline, "_default_classify", classify)
+    monkeypatch.setattr(pipeline, "_default_write", write)
+    monkeypatch.setattr(pipeline, "_default_resolve_author", resolve)
+
+    await pipeline._run_stages(
+        event, PrivacyLevel.INTERNAL_KNOWLEDGE, True, None, None, None
+    )
+
+    assert classify.await_args is not None
+    assert classify.await_args.kwargs["skip_llm"] is True
+    assert write.await_args is not None
+    assert write.await_args.kwargs["skip_llm"] is True
+    assert write.await_args.kwargs["privacy_level"] == "internal_knowledge"

@@ -92,6 +92,7 @@ class _Graph:
             "link_mentioned_in",
             AsyncMock(side_effect=lambda **kwargs: self.mention_created),
         )
+        monkeypatch.setattr(repo, "decision_exists", AsyncMock(return_value=False))
         monkeypatch.setattr(
             repo, "create_decision", AsyncMock(return_value="decision-1")
         )
@@ -128,24 +129,62 @@ class _Graph:
 
 
 class TestPureHelpers:
-    def test_explicit_concepts_are_used(self) -> None:
+    async def test_explicit_concepts_are_used(self) -> None:
         event = _event(metadata={"concepts": ["auth", "JWT", "auth"]})
-        assert extract_concepts(event) == ["auth", "JWT"]
+        assert await extract_concepts(event) == ["auth", "JWT"]
 
-    def test_repo_fallback(self) -> None:
-        event = _event(metadata={"repo": "payments-service"})
-        assert extract_concepts(event) == ["payments-service"]
+    async def test_repo_fallback(self) -> None:
+        event = _event(metadata={"repo": "payments-service"}, content="   ")
+        assert await extract_concepts(event) == ["payments-service"]
 
-    def test_channel_fallback(self) -> None:
-        event = _event(metadata={"channel": "#auth-service"})
-        assert extract_concepts(event) == ["#auth-service"]
+    async def test_channel_fallback(self) -> None:
+        event = _event(metadata={"channel": "#auth-service"}, content="   ")
+        assert await extract_concepts(event) == ["#auth-service"]
 
-    def test_file_name_fallback(self) -> None:
-        event = _event(metadata={"file_name": "lecture_notes_os.pdf"})
-        assert extract_concepts(event) == ["lecture_notes_os.pdf"]
+    async def test_file_name_fallback(self) -> None:
+        event = _event(metadata={"filename": "lecture_notes_os.pdf"}, content="   ")
+        assert await extract_concepts(event) == ["lecture_notes_os.pdf"]
 
-    def test_no_topical_metadata_yields_no_concepts(self) -> None:
-        assert extract_concepts(_event(metadata={"sha": "abc"})) == []
+    @pytest.mark.parametrize(
+        ("source_type", "metadata"),
+        [
+            (SourceType.GITHUB, {"repo": "payments-service"}),
+            (SourceType.SLACK, {"channel": "#auth-service"}),
+            (SourceType.FILE, {"filename": "auth-notes.md"}),
+        ],
+    )
+    async def test_content_decides_concepts_for_every_source(
+        self, source_type: SourceType, metadata: dict[str, Any]
+    ) -> None:
+        event = UnifiedEvent(
+            source_type=source_type,
+            external_id=f"{source_type.value}:1",
+            event_type="message",
+            content="we moved authentication to JWT",
+            author="Priya Sharma",
+            occurred_at=_OCCURRED,
+            url="https://example.test/1",
+            metadata=metadata,
+        )
+
+        assert await extract_concepts(event) == ["authentication", "JWT"]
+
+    async def test_no_topical_metadata_yields_no_concepts(self) -> None:
+        assert (
+            await extract_concepts(_event(metadata={"sha": "abc"}, content="   ")) == []
+        )
+
+    async def test_rule_fallback_keeps_technology_names_not_the_verb(
+        self,
+    ) -> None:
+        event = _event(content="we switched to jwt and redis for login")
+
+        assert await extract_concepts(event) == ["jwt", "redis"]
+
+    async def test_rule_fallback_returns_nothing_for_small_talk(self) -> None:
+        event = _event(content="Thanks everyone, please review tomorrow")
+
+        assert await extract_concepts(event) == []
 
     @pytest.mark.parametrize(
         ("text", "expected"),
@@ -171,7 +210,9 @@ class TestPureHelpers:
 
 
 class TestWriteEvent:
-    async def test_replay_writes_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_replay_completes_the_write_without_a_new_source(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         graph = _Graph()
         graph.install(monkeypatch)
         monkeypatch.setattr(
@@ -185,7 +226,9 @@ class TestWriteEvent:
         )
 
         assert result.source_created is False
-        assert graph.called("upsert_source") == []
+        # The retry re-runs the idempotent writes instead of returning
+        # early, so a partial first attempt is completed (Phase 4 fix).
+        assert graph.called("upsert_source") != []
 
     async def test_contradictions_reach_the_result(
         self, monkeypatch: pytest.MonkeyPatch
