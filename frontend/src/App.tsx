@@ -18,6 +18,7 @@ import {
 import { Dashboard } from "./components/Dashboard/Dashboard";
 import { KnowledgeGraph } from "./components/KnowledgeGraph/KnowledgeGraph";
 import { QueryInterface } from "./components/QueryInterface/QueryInterface";
+import { signedInAs } from "./tokenInfo";
 
 type Tab = "query" | "graph" | "dashboard";
 
@@ -103,6 +104,8 @@ export function App() {
     setTokenInput("");
   };
 
+  const who = signedInAs(token);
+
   return (
     <div className="min-h-screen bg-gray-50 text-gray-900">
       <header className="border-b border-gray-200 bg-white">
@@ -115,6 +118,12 @@ export function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {token && (
+              <span className="text-sm text-success-600">
+                Signed in as {who ?? "dev token"}
+              </span>
+            )}
+            {!token && (
             <button
               type="button"
               onClick={() => {
@@ -136,6 +145,7 @@ export function App() {
             >
               Sign in with Google
             </button>
+            )}
           </div>
 
           {authError && (

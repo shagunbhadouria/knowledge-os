@@ -2,10 +2,12 @@ services:
   - type: web
     name: omnirag-api
     env: python
+    # The app needs about 700 MB. Free and Starter have 512 MB, so use
+    # `standard` (2 GB) or the service is killed for running out of memory.
     plan: free
     rootDir: .
     buildCommand: pip install -r requirements.txt
-    startCommand: python -m uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    startCommand: gunicorn app.server:app -k uvicorn.workers.UvicornWorker --bind 0.0.0.0:$PORT
     healthCheckPath: /api/v1/health
     envVars:
       - key: MONGODB_URI

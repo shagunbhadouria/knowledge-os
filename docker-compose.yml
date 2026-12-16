@@ -114,8 +114,6 @@ services:
     container_name: omnirag-neo4j
     environment:
       NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-omnirag_password}
-      NEO4JLABS_PLUGINS: '["apoc"]'
-      NEO4J_dbms_security_procedures_unrestricted: apoc.*
     ports:
       - "7474:7474"
       - "7687:7687"
