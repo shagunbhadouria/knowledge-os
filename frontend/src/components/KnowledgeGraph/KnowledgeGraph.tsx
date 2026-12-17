@@ -15,6 +15,7 @@ import ForceGraph2D from "react-force-graph-2d";
 import { apiGet, ApiRequestError } from "../../apiClient";
 
 const NODE_LABELS = [
+  "All",
   "Concept",
   "Entity",
   "Decision",
@@ -69,7 +70,7 @@ function describe(row: Record<string, unknown>): string {
 }
 
 export function KnowledgeGraph({ token }: KnowledgeGraphProps) {
-  const [label, setLabel] = useState<NodeLabel>("Concept");
+  const [label, setLabel] = useState<NodeLabel>("All");
   const [nodes, setNodes] = useState<GraphNode[]>([]);
   const [links, setLinks] = useState<{ source: string; target: string }[]>([]);
   const [total, setTotal] = useState(0);
@@ -134,7 +135,9 @@ export function KnowledgeGraph({ token }: KnowledgeGraphProps) {
 
     apiGet<GraphHistoryResponse>("graph/history", {
       token,
-      params: { at: toIso(at), type: label },
+      // "All" is a view only; the time slider replays Decisions, the type that
+      // gets reversed and superseded.
+      params: { at: toIso(at), type: label === "All" ? "Decision" : label },
     })
       .then(setHistory)
       .catch(fail)
@@ -150,7 +153,10 @@ export function KnowledgeGraph({ token }: KnowledgeGraphProps) {
 
     apiGet<NodeDetailResponse>(`graph/node/${encodeURIComponent(node.id)}`, {
       token,
-      params: { type: node.type || label },
+      params: {
+        type: node.type || label,
+        key_property: String(node.properties?.key_property ?? "name"),
+      },
     })
       .then(setSelected)
       .catch(fail);
@@ -251,6 +257,16 @@ export function KnowledgeGraph({ token }: KnowledgeGraphProps) {
             height={420}
             nodeLabel={(node) => String((node as { name?: string }).name ?? "")}
             nodeAutoColorBy="type"
+            linkLabel={(link) => String((link as { type?: string }).type ?? "")}
+            nodeCanvasObjectMode={() => "after"}
+            nodeCanvasObject={(node, ctx, scale) => {
+              const n = node as { name?: string; x?: number; y?: number };
+              if (!n.name || n.x === undefined || n.y === undefined) return;
+              ctx.font = `${10 / scale}px sans-serif`;
+              ctx.fillStyle = "#374151";
+              ctx.textAlign = "center";
+              ctx.fillText(n.name.slice(0, 28), n.x, n.y + 9);
+            }}
             linkDirectionalArrowLength={3}
             onNodeClick={(node) => {
               const id = String((node as { id?: string }).id ?? "");
