@@ -50,13 +50,13 @@ Decision Log.
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
 from app.auth.dependencies import require_auth
 from app.auth.jwt_service import AccessTokenClaims
-from app.graph import repository
+from app.graph import graph_view, repository
 from app.shared.constants import (
     RATE_LIMIT_EXPERTS,
     RATE_LIMIT_GRAPH_READ,
@@ -216,15 +216,28 @@ async def list_nodes(
     request: Request,
     response: Response,
     claims: _Claims,
-    type: repository.NodeLabel = Query(
+    type: Literal[
+        "All", "Concept", "Entity", "Decision", "Source", "Question", "Contradiction"
+    ] = Query(
         ...,
-        description="Node label to list, e.g. Concept",
+        description="Node label to list, e.g. Concept, or All for a mixed view",
     ),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ) -> Envelope[GraphNodesResponse]:
     """Paginated node listing by type. Rate limit: 60/min (Blueprint
-    2.4)."""
+    2.4). `type=All` returns every viewable type with the links among them.
+    """
+    if type == "All":
+        view_nodes, view_total, view_links = await graph_view.build_graph_view(limit)
+        view = GraphNodesResponse(
+            nodes=view_nodes,
+            total=view_total,
+            links=view_links,
+            relationships=view_links,
+        )
+        return Envelope.ok(view, request_id=request.state.request_id)
+
     properties_list, total = await repository.list_nodes_by_label(
         type, limit=limit, offset=offset
     )
