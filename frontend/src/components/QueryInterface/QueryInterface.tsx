@@ -1,11 +1,6 @@
 /**
- * QueryInterface — GET /query/stream (Blueprint 2.4 SSE) plus
- * POST /ingest/files and GET /ingest/status/{file_id} for PDF/DOCX uploads.
- *
- * EventSource cannot send an Authorization header, so the stream is read
- * with fetch() + ReadableStream through apiClient.streamQuery(). Events:
- * retrieval_context, agent_status, token, hallucination_check, complete,
- * done, error.
+ * Ask — one question box, PDF/DOCX upload, streamed answer, evidence rail
+ * and a plain-language confidence explanation.
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -15,28 +10,28 @@ import {
   apiGet,
   apiUpload,
   formatApiError,
+  formatStreamError,
   streamQuery,
 } from "../../apiClient";
 import type {
-  AgentStatusEvent,
   FileUploadAcceptedResponse,
   IngestStatusResponse,
   StreamCompleteEvent,
 } from "../../apiClient";
+import {
+  buildEvidenceMaps,
+  confidenceSummary,
+  describeBreakdown,
+  toEvidenceBase,
+  toEvidenceItem,
+} from "../../evidence";
+import type { EvidenceItem, RawGraphNode } from "../../evidence";
+import { formatShortDate } from "../../format";
+import { ask, common, dot } from "../../tokens";
 
 export interface QueryInterfaceProps {
   /** Bearer token from the Google sign-in session. */
   token: string | null;
-}
-
-interface RetrievalInfo {
-  queryType?: string;
-  resultsCount?: number;
-}
-
-interface HallucinationInfo {
-  claimsChecked: number;
-  claimsRejected: number;
 }
 
 interface UploadState {
@@ -46,90 +41,48 @@ interface UploadState {
   error: string | null;
 }
 
-const TERMINAL_UPLOAD_STATUSES = new Set(["processed", "failed", "excluded_private"]);
+interface GraphNodesResponse {
+  nodes: RawGraphNode[];
+  total: number;
+}
+
+const TERMINAL_UPLOAD_STATUSES = new Set([
+  "processed",
+  "failed",
+  "excluded_private",
+]);
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const POLL_INTERVAL_MS = 1500;
 
-function citationTypeLabel(sourceId: string, url: string | null): string {
-  const id = sourceId.toLowerCase();
-  const link = (url ?? "").toLowerCase();
-  if (id.startsWith("decision:") || id === "decision") return "Decision";
-  if (id.startsWith("concept:")) return "Concept";
-
-  const sourcePart = id.startsWith("source:") ? id.slice("source:".length) : id;
-  if (
-    sourcePart.includes("slack") ||
-    link.includes("slack.com")
-  ) {
-    return "Slack message";
+function evidenceMeta(item: EvidenceItem, loading: boolean): string {
+  if (!item.author && !item.date && loading) {
+    return "Loading author and date...";
   }
-  if (
-    sourcePart.includes("github") ||
-    sourcePart.includes("commit") ||
-    sourcePart.includes("pr-") ||
-    link.includes("github.com")
-  ) {
-    return "GitHub commit";
+  const parts: string[] = [];
+  if (item.author) {
+    parts.push(item.author);
+  } else {
+    parts.push(loading ? "Loading author" : "Author not stated");
   }
-  if (sourcePart.includes("file") || link.includes("/file/")) return "File";
-  return "Source";
-}
-
-interface CitationItem {
-  label: string;
-  excerpt: string;
-  url: string | null;
-}
-
-/** Show a readable source type and excerpt, never the raw source id. */
-function toCitationItem(citation: unknown): CitationItem {
-  if (typeof citation === "string") {
-    return {
-      label: citationTypeLabel(citation, null),
-      excerpt: "No excerpt was included with this source.",
-      url: null,
-    };
+  if (item.date) {
+    parts.push(formatShortDate(item.date));
+  } else {
+    parts.push(loading ? "loading date" : "Date not stated");
   }
-  if (citation && typeof citation === "object") {
-    const record = citation as Record<string, unknown>;
-    const rawId = String(
-      record.source_id ?? record.sourceId ?? record.source ?? record.id ?? ""
-    );
-    const rawUrl = record.url;
-    const url =
-      typeof rawUrl === "string" && /^https?:\/\//i.test(rawUrl) ? rawUrl : null;
-    const excerpt =
-      record.excerpt ?? record.snippet ?? record.text ?? record.content_preview;
-    return {
-      label: citationTypeLabel(rawId, url),
-      excerpt:
-        excerpt !== undefined && excerpt !== null && String(excerpt).trim()
-          ? String(excerpt)
-          : "No excerpt was included with this source.",
-      url,
-    };
-  }
-  return {
-    label: "Source",
-    excerpt: "No excerpt was included with this source.",
-    url: null,
-  };
+  return parts.join(", ");
 }
 
 export function QueryInterface({ token }: QueryInterfaceProps) {
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
+  const [completed, setCompleted] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [citations, setCitations] = useState<unknown[]>([]);
   const [confidence, setConfidence] = useState<number | null>(null);
-  const [breakdown, setBreakdown] = useState<string[]>([]);
-  const [agentsUsed, setAgentsUsed] = useState<string[]>([]);
-  const [retrieval, setRetrieval] = useState<RetrievalInfo | null>(null);
-  const [hallucination, setHallucination] = useState<HallucinationInfo | null>(
-    null
-  );
-  const [agentStatus, setAgentStatus] = useState<AgentStatusEvent | null>(null);
+  const [breakdown, setBreakdown] = useState<unknown>(null);
+  const [evidence, setEvidence] = useState<EvidenceItem[]>([]);
+  const [evidenceLoading, setEvidenceLoading] = useState(false);
+  const [evidenceNotice, setEvidenceNotice] = useState<string | null>(null);
   const [upload, setUpload] = useState<UploadState | null>(null);
 
   const abortRef = useRef<(() => void) | null>(null);
@@ -138,6 +91,7 @@ export function QueryInterface({ token }: QueryInterfaceProps) {
   const uploadAbortRef = useRef<AbortController | null>(null);
   const pollTimerRef = useRef<number | null>(null);
   const uploadGenerationRef = useRef(0);
+  const evidenceGenerationRef = useRef(0);
 
   const clearUploadWork = () => {
     uploadAbortRef.current?.abort();
@@ -154,11 +108,12 @@ export function QueryInterface({ token }: QueryInterfaceProps) {
     () => () => {
       abortRef.current?.();
       clearUploadWork();
+      evidenceGenerationRef.current += 1;
     },
     []
   );
 
-  // Keep the console scrolled to the newest token.
+  // Keep the answer scrolled to the newest token.
   useEffect(() => {
     const node = outputRef.current;
     if (node) node.scrollTop = node.scrollHeight;
@@ -170,6 +125,57 @@ export function QueryInterface({ token }: QueryInterfaceProps) {
     setIsStreaming(false);
   };
 
+  const enrichEvidence = async (
+    rawCitations: unknown[],
+    requestToken: string
+  ) => {
+    const generation = ++evidenceGenerationRef.current;
+    const bases = rawCitations.map(toEvidenceBase);
+    setEvidence(bases.map((base) => toEvidenceItem(base)));
+
+    if (bases.length === 0) {
+      setEvidenceLoading(false);
+      setEvidenceNotice(null);
+      return;
+    }
+
+    setEvidenceLoading(true);
+    setEvidenceNotice(null);
+
+    try {
+      const [sources, decisions, concepts] = await Promise.all([
+        apiGet<GraphNodesResponse>("graph/nodes", {
+          token: requestToken,
+          params: { type: "Source", limit: 200 },
+        }),
+        apiGet<GraphNodesResponse>("graph/nodes", {
+          token: requestToken,
+          params: { type: "Decision", limit: 200 },
+        }),
+        apiGet<GraphNodesResponse>("graph/nodes", {
+          token: requestToken,
+          params: { type: "Concept", limit: 200 },
+        }),
+      ]);
+      if (generation !== evidenceGenerationRef.current) return;
+      const maps = buildEvidenceMaps(
+        sources.nodes ?? [],
+        decisions.nodes ?? [],
+        concepts.nodes ?? []
+      );
+      setEvidence(bases.map((base) => toEvidenceItem(base, maps)));
+    } catch {
+      if (generation !== evidenceGenerationRef.current) return;
+      setEvidenceNotice(
+        "Author and date details could not load. The excerpt is still shown."
+      );
+    } finally {
+      if (generation === evidenceGenerationRef.current) {
+        setEvidenceLoading(false);
+      }
+    }
+  };
+
   const start = (text: string) => {
     if (!text.trim()) return;
     if (!token) {
@@ -178,49 +184,29 @@ export function QueryInterface({ token }: QueryInterfaceProps) {
     }
 
     stop();
+    evidenceGenerationRef.current += 1;
     setAnswer("");
-    setCitations([]);
     setConfidence(null);
-    setBreakdown([]);
-    setAgentsUsed([]);
-    setRetrieval(null);
-    setHallucination(null);
-    setAgentStatus(null);
+    setBreakdown(null);
+    setEvidence([]);
+    setEvidenceLoading(false);
+    setEvidenceNotice(null);
+    setCompleted(false);
     setError(null);
     setIsStreaming(true);
 
     abortRef.current = streamQuery(text, token, {
       onToken: (chunk) => setAnswer((previous) => previous + chunk),
-      onAgentStatus: (event) => setAgentStatus(event),
-      onRetrievalContext: (event) =>
-        setRetrieval({
-          queryType: event.query_type,
-          resultsCount: event.results_count,
-        }),
-      onHallucinationCheck: (event) =>
-        setHallucination({
-          claimsChecked: event.claims_checked,
-          claimsRejected: event.claims_rejected,
-        }),
       onComplete: (event: StreamCompleteEvent) => {
         setAnswer(event.answer);
-        setCitations(event.citations ?? []);
         setConfidence(event.confidence);
-        setBreakdown(
-          Array.isArray(event.confidence_breakdown)
-            ? event.confidence_breakdown
-            : Object.entries(event.confidence_breakdown ?? {}).map(
-                ([key, value]) => `${key}: ${String(value)}`
-              )
-        );
-        setAgentsUsed(event.agents_used ?? []);
-        setAgentStatus(null);
+        setBreakdown(event.confidence_breakdown);
+        setCompleted(true);
         setIsStreaming(false);
+        void enrichEvidence(event.citations ?? [], token);
       },
       onError: (message, code) => {
-        setError(
-          code && !message.includes(code) ? `${message} (${code})` : message
-        );
+        setError(formatStreamError(message, code));
         setIsStreaming(false);
       },
     });
@@ -245,7 +231,9 @@ export function QueryInterface({ token }: QueryInterfaceProps) {
                       ? data.error_message
                         ? `Processing failed: ${data.error_message}`
                         : "Processing failed. The server did not say why; check the API logs."
-                      : null,
+                      : data.status === "excluded_private"
+                        ? "The server excluded this file because it contains private content."
+                        : null,
                 }
               : previous
           );
@@ -350,184 +338,206 @@ export function QueryInterface({ token }: QueryInterfaceProps) {
     start(question);
   };
 
-  const lowConfidence = confidence !== null && confidence > 0 && confidence < 0.5;
+  const summary =
+    confidence !== null && completed
+      ? confidenceSummary(confidence, breakdown)
+      : null;
+  const factors =
+    confidence !== null && completed ? describeBreakdown(breakdown) : [];
+  const uploadIsError =
+    Boolean(upload?.error) ||
+    upload?.status === "failed" ||
+    upload?.status === "excluded_private";
+  const uploadStatusClass = uploadIsError
+    ? ask.uploadStatusError
+    : upload?.status === "processed"
+      ? ask.uploadStatusOk
+      : ask.uploadStatusNeutral;
 
   return (
-    <section className="space-y-4">
-      <form onSubmit={handleSubmit} className="flex flex-wrap gap-2">
+    <section className={ask.page}>
+      <div className={ask.header}>
+        <h1 className={ask.title}>Ask a question about your team's history</h1>
+        <div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            onChange={handleFileChange}
+            className={common.srOnly}
+            aria-label="Choose a PDF or DOCX file to upload"
+          />
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={upload?.status === "uploading"}
+            className={ask.uploadButton}
+          >
+            {upload?.status === "uploading"
+              ? "Uploading..."
+              : "Upload PDF or DOCX"}
+          </button>
+        </div>
+      </div>
+
+      <form onSubmit={handleSubmit} className={ask.form}>
+        <label className={common.srOnly} htmlFor="ask-question">
+          Question
+        </label>
         <input
+          id="ask-question"
           type="text"
           value={question}
           onChange={(event) => setQuestion(event.target.value)}
-          placeholder="why did we move away from PostgreSQL"
-          className="min-w-[240px] flex-1 rounded border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
+          placeholder="Why did we move away from PostgreSQL?"
+          className={ask.input}
         />
         <button
           type="submit"
           disabled={isStreaming}
-          className="rounded bg-primary-600 px-4 py-2 text-sm text-white hover:bg-primary-700 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-primary-500"
+          className={ask.askButton}
         >
-          {isStreaming ? "Streaming…" : "Ask"}
+          {isStreaming ? "Asking..." : "Ask"}
         </button>
         <button
           type="button"
           onClick={stop}
           disabled={!isStreaming}
-          className="rounded border border-gray-300 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-primary-500"
+          className={ask.stopButton}
         >
           Stop
         </button>
       </form>
 
-      <div className="flex flex-wrap items-center gap-3">
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-          onChange={handleFileChange}
-          className="sr-only"
-          aria-label="Choose a PDF or DOCX file to upload"
-        />
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          disabled={upload?.status === "uploading"}
-          className="rounded border border-gray-300 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-primary-500"
-        >
-          {upload?.status === "uploading" ? "Uploading…" : "Upload PDF or DOCX"}
-        </button>
-        <span className="text-xs text-muted-foreground">
-          Files up to 10 MB. The server reports processing status below.
-        </span>
-      </div>
-
       {upload && (
         <div
-          role={upload.error ? "alert" : "status"}
-          className={`rounded border-l-4 p-3 text-sm ${
-            upload.error
-              ? "border-error-600 bg-error-50 text-error-600"
-              : upload.status === "processed"
-                ? "border-success-600 bg-success-50 text-success-600"
-                : "border-gray-300 bg-white text-gray-700"
-          }`}
+          role={uploadIsError ? "alert" : "status"}
+          className={`${ask.uploadStatus} ${uploadStatusClass}`}
         >
-          <p>
-            <span className="font-medium">{upload.fileName}</span>
-            {" — "}
-            file status: <span className="font-semibold">{upload.status}</span>
+          <p className={ask.uploadFileName}>{upload.fileName}</p>
+          <p className={ask.uploadLine}>
+            File status: {upload.status}.
             {upload.status === "processed" && upload.nodeCount !== null
-              ? ` (${upload.nodeCount} graph nodes created)`
+              ? ` ${upload.nodeCount} graph node${
+                  upload.nodeCount === 1 ? "" : "s"
+                } created.`
               : ""}
           </p>
-          {upload.status === "failed" && upload.error && (
-            <p className="mt-1">{upload.error}</p>
-          )}
+          {upload.error && <p className={ask.uploadError}>{upload.error}</p>}
         </div>
       )}
 
       {error && (
-        <p
-          role="alert"
-          className="rounded border-l-4 border-error-600 bg-error-50 p-3 text-sm text-error-600"
-        >
+        <p role="alert" className={ask.error}>
           {error}
         </p>
       )}
 
-      <div
-        ref={outputRef}
-        className="card h-64 overflow-y-auto whitespace-pre-wrap p-4 text-sm"
-        aria-live="polite"
-      >
-        {answer || (
-          <span className="text-muted-foreground">
-            {isStreaming
-              ? "Searching the workspace and writing the answer…"
-              : "Ask a question about your team's history. The answer appears here."}
-          </span>
-        )}
-      </div>
+      <div className={ask.layout}>
+        <div className={ask.answerColumn}>
+          <div
+            ref={outputRef}
+            className={ask.answerPanel}
+            aria-live="polite"
+          >
+            <p className={ask.panelLabel}>Answer</p>
+            {answer ? (
+              <div className={ask.answerText}>{answer}</div>
+            ) : isStreaming ? (
+              <p className={ask.answerEmpty}>
+                Searching the workspace and writing the answer...
+              </p>
+            ) : (
+              <p className={ask.answerEmpty}>
+                Ask a question about a decision, a person or a system. The answer
+                streams in here with its sources.
+              </p>
+            )}
+            {isStreaming && answer && (
+              <p className={ask.streamStatus}>Streaming the answer...</p>
+            )}
+          </div>
 
-      <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
-        {retrieval && (
-          <span>
-            {retrieval.queryType ?? "query"}, {retrieval.resultsCount ?? 0}{" "}
-            retrieved
-          </span>
-        )}
-        {agentStatus && (
-          <span>
-            {agentStatus.agent}: {agentStatus.status}
-            {agentStatus.summary ? ` (${agentStatus.summary})` : ""}
-          </span>
-        )}
-        {hallucination && (
-          <span>
-            claims checked {hallucination.claimsChecked}, rejected{" "}
-            {hallucination.claimsRejected}
-          </span>
-        )}
-        {confidence !== null && (
-          <span className={lowConfidence ? "text-error-600" : "text-success-600"}>
-            confidence {Math.round(confidence * 100)}%
-          </span>
-        )}
-        {agentsUsed.length > 0 && <span>agents: {agentsUsed.join(", ")}</span>}
-      </div>
-
-      {lowConfidence && (
-        <p className="rounded border-l-4 border-warning-600 bg-warning-50 p-3 text-sm text-warning-600">
-          Low confidence answer. Check the citations before you use it.
-        </p>
-      )}
-
-      {breakdown.length > 0 && (
-        <div className="card p-4 text-xs">
-          <h3 className="mb-2 text-sm font-medium">Confidence breakdown</h3>
-          <ul className="space-y-1 text-muted-foreground">
-            {breakdown.map((line) => (
-              <li key={line}>{line}</li>
-            ))}
-          </ul>
+          <div className={ask.confidence}>
+            <h2 className={ask.confidenceTitle}>How confident is this?</h2>
+            {summary ? (
+              <>
+                <p className={ask.confidenceLevel}>{summary.level}</p>
+                <p className={ask.confidenceSentence}>{summary.sentence}</p>
+                {factors.length > 0 && (
+                  <ul className={ask.confidenceList}>
+                    {factors.map((line) => (
+                      <li key={line}>{line}</li>
+                    ))}
+                  </ul>
+                )}
+              </>
+            ) : (
+              <p className={ask.confidencePlaceholder}>
+                {isStreaming
+                  ? "Confidence appears when the answer completes."
+                  : error
+                    ? "Confidence is not available because the answer failed."
+                    : "Confidence and its breakdown appear when an answer completes."}
+              </p>
+            )}
+          </div>
         </div>
-      )}
 
-      {citations.length > 0 && (
-        <div className="card p-4">
-          <h3 className="mb-2 text-sm font-medium">
-            Citations ({citations.length})
-          </h3>
-          <ul className="space-y-3 text-xs">
-            {citations.map((citation, index) => {
-              const item = toCitationItem(citation);
-              return (
-                <li
-                  key={`${item.label}-${index}`}
-                  className="border-l-4 border-gray-300 pl-3"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded bg-gray-100 px-2 py-0.5 font-medium text-gray-800">
-                      {item.label}
-                    </span>
-                    {item.url && (
-                      <a
-                        href={item.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-primary-600 underline hover:text-primary-700"
-                      >
-                        Open source
-                      </a>
-                    )}
-                  </div>
-                  <p className="mt-1 text-gray-700">{item.excerpt}</p>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      )}
+        <aside className={ask.evidenceRail} aria-label="Evidence">
+          <div className={ask.evidenceHeader}>
+            <h2 className={ask.evidenceTitle}>Evidence</h2>
+            {evidence.length > 0 && (
+              <span className={ask.evidenceCount}>
+                {evidence.length} source{evidence.length === 1 ? "" : "s"}
+              </span>
+            )}
+          </div>
+
+          {evidence.length > 0 ? (
+            <>
+              <ul className={ask.evidenceList}>
+                {evidence.map((item) => (
+                  <li key={item.key} className={ask.evidenceItem}>
+                    <div className={ask.evidenceTop}>
+                      <span
+                        className={`${common.tagDot} ${dot[item.type]}`}
+                        aria-hidden="true"
+                      />
+                      <span className={ask.evidenceType}>{item.label}</span>
+                      {item.url && (
+                        <a
+                          href={item.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className={ask.evidenceLink}
+                        >
+                          Open source
+                        </a>
+                      )}
+                    </div>
+                    <p className={ask.evidenceMeta}>
+                      {evidenceMeta(item, evidenceLoading)}
+                    </p>
+                    <p className={ask.evidenceExcerpt}>{item.excerpt}</p>
+                  </li>
+                ))}
+              </ul>
+              {evidenceNotice && (
+                <p className={ask.evidenceNotice}>{evidenceNotice}</p>
+              )}
+            </>
+          ) : (
+            <p className={ask.evidenceEmpty}>
+              {isStreaming
+                ? "Looking for sources..."
+                : completed
+                  ? "No sources were cited for this answer. Ask a different question or upload a source."
+                  : "Sources appear here with the type, author, date and matching excerpt."}
+            </p>
+          )}
+        </aside>
+      </div>
     </section>
   );
 }

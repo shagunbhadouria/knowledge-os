@@ -1,36 +1,34 @@
 /**
- * App shell: Google sign-in plus three tabs (Query, Graph, Dashboard).
- *
- * The bearer token is kept in localStorage (`auth_token`) after the Google
- * OAuth redirect exchanges the code. Every tab sends it as
- * `Authorization: Bearer ...`.
+ * App shell: left navigation on desktop, top navigation on phone, and a top
+ * bar with the signed-in user and Sign out.
  */
 
 import { useEffect, useState } from "react";
 
 import {
-  API_BASE_URL,
   apiPost,
   clearStoredToken,
   formatApiError,
   getStoredToken,
   setStoredToken,
 } from "./apiClient";
-import { Dashboard } from "./components/Dashboard/Dashboard";
 import { KnowledgeGraph } from "./components/KnowledgeGraph/KnowledgeGraph";
 import { QueryInterface } from "./components/QueryInterface/QueryInterface";
+import { Documents, TeamHealth } from "./components/Dashboard/Dashboard";
+import { shell } from "./tokens";
 import { signedInAs } from "./tokenInfo";
 
-type Tab = "query" | "graph" | "dashboard";
+type Page = "ask" | "graph" | "team-health" | "documents";
 
-const TABS: { id: Tab; label: string }[] = [
-  { id: "query", label: "Query" },
-  { id: "graph", label: "Graph" },
-  { id: "dashboard", label: "Dashboard" },
+const PAGES: { id: Page; label: string; topbarLabel: string }[] = [
+  { id: "ask", label: "Ask", topbarLabel: "Ask workspace" },
+  { id: "graph", label: "Graph", topbarLabel: "Graph" },
+  { id: "team-health", label: "Team health", topbarLabel: "Team health" },
+  { id: "documents", label: "Documents", topbarLabel: "Documents" },
 ];
 
 export function App() {
-  const [tab, setTab] = useState<Tab>("query");
+  const [page, setPage] = useState<Page>("ask");
   const [token, setToken] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -103,92 +101,108 @@ export function App() {
   };
 
   const who = signedInAs(token);
+  const current = PAGES.find((item) => item.id === page) ?? PAGES[0];
 
-  return (
-    <div className="min-h-screen bg-gray-50 text-gray-900">
-      <header className="border-b border-gray-200 bg-white">
-        <div className="mx-auto flex max-w-6xl flex-col gap-4 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-baseline gap-3">
-              <h1 className="text-xl font-semibold">OmniRAG</h1>
-              <span className="text-xs text-muted-foreground">
-                API:{" "}
-                <code className="rounded bg-gray-100 px-1">{API_BASE_URL}</code>
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3">
-              {token ? (
-                <>
-                  <span className="text-sm text-success-600">
-                    Signed in as {who ?? "your Google account"}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={signOut}
-                    className="rounded border border-gray-300 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-primary-500"
-                  >
-                    Sign out
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={signIn}
-                  className="rounded bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-primary-500"
-                >
-                  Sign in with Google
-                </button>
-              )}
-            </div>
-          </div>
-
+  if (!token) {
+    return (
+      <div className={shell.signedOutPage}>
+        <section className={shell.signedOutPanel}>
+          <p className={shell.signedOutBrand}>OmniRAG</p>
+          <h1 className={shell.signedOutTitle}>Sign in to OmniRAG</h1>
+          <p className={shell.signedOutText}>
+            Sign in with Google to ask questions, browse the graph and review
+            documents.
+          </p>
           {authError && (
-            <p
-              role="alert"
-              className="rounded border-l-4 border-error-600 bg-error-50 p-3 text-sm text-error-600"
-            >
+            <p role="alert" className={shell.signedOutError}>
               {authError}
             </p>
           )}
+          <div className={shell.signedOutAction}>
+            <button type="button" onClick={signIn} className={shell.signOutButton}>
+              Sign in with Google
+            </button>
+          </div>
+        </section>
+      </div>
+    );
+  }
 
-          <nav className="flex gap-1" aria-label="Tabs">
-            {TABS.map((item) => (
+  return (
+    <div className={shell.page}>
+      <div className={shell.frame}>
+        <aside className={shell.sidebar}>
+          <p className={shell.brand}>OmniRAG</p>
+          <nav className={shell.sidebarNav} aria-label="Main">
+            {PAGES.map((item) => (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setTab(item.id)}
-                aria-current={tab === item.id ? "page" : undefined}
-                className={`rounded-t px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 ${
-                  tab === item.id
-                    ? "border-b-2 border-primary-600 font-medium text-primary-700"
-                    : "text-muted-foreground hover:text-gray-900"
+                onClick={() => setPage(item.id)}
+                aria-current={page === item.id ? "page" : undefined}
+                className={`${shell.navItem} ${
+                  page === item.id ? shell.navItemActive : shell.navItemIdle
                 }`}
               >
                 {item.label}
               </button>
             ))}
           </nav>
-        </div>
-      </header>
+        </aside>
 
-      <main className="mx-auto max-w-6xl p-4">
-        {!token ? (
-          <section className="card p-6 text-sm">
-            <h2 className="text-base font-medium">Sign in to continue</h2>
-            <p className="mt-1 text-muted-foreground">
-              Sign in with Google to ask questions, browse the graph and
-              approve documents.
-            </p>
-          </section>
-        ) : (
-          <>
-            {tab === "query" && <QueryInterface token={token} />}
-            {tab === "graph" && <KnowledgeGraph token={token} />}
-            {tab === "dashboard" && <Dashboard token={token} />}
-          </>
-        )}
-      </main>
+        <div className={shell.main}>
+          <header className={shell.topbar}>
+            <div className={shell.topbarLeft}>
+              <span className={shell.mobileBrand}>OmniRAG</span>
+              <span className={shell.topbarPage}>{current.topbarLabel}</span>
+            </div>
+            <div className={shell.topbarRight}>
+              <span className={shell.user} title={who ? `Signed in as ${who}` : undefined}>
+                <span className={shell.userPrefix}>Signed in as </span>
+                {who ?? "your Google account"}
+              </span>
+              <button type="button" onClick={signOut} className={shell.signOutButton}>
+                Sign out
+              </button>
+            </div>
+          </header>
+
+          <nav className={shell.mobileNav} aria-label="Main">
+            {PAGES.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setPage(item.id)}
+                aria-current={page === item.id ? "page" : undefined}
+                className={`${shell.mobileNavItem} ${
+                  page === item.id
+                    ? shell.mobileNavItemActive
+                    : shell.mobileNavItemIdle
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+
+          <main
+            className={
+              page === "graph" ? shell.contentFill : shell.contentScroll
+            }
+          >
+            {page === "ask" && <QueryInterface token={token} />}
+            {page === "graph" && (
+              <KnowledgeGraph token={token} onOpenAsk={() => setPage("ask")} />
+            )}
+            {page === "team-health" && (
+              <TeamHealth token={token} onOpenAsk={() => setPage("ask")} />
+            )}
+            {page === "documents" && (
+              <Documents token={token} onOpenAsk={() => setPage("ask")} />
+            )}
+          </main>
+        </div>
+      </div>
     </div>
   );
 }

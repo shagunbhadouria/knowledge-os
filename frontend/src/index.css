@@ -1,21 +1,9 @@
+@import url("https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap");
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 :root {
   color-scheme: light;
-}
-
-body {
-  margin: 0;
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  background-color: #f9fafb;
-  color: #111827;
-}
-
-/* Utility used by the tab-strip and cards. */
-@layer components {
-  .card {
-    @apply rounded-lg border border-gray-200 bg-white shadow-sm;
-  }
 }

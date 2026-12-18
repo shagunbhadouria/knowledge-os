@@ -2,7 +2,7 @@
  * API client for the OmniRAG API — Blueprint 2.4 contract only.
  *
  * Base URL: VITE_API_URL, default http://localhost:3001/api/v1.
- * Auth: bearer dev token kept in localStorage under `auth_token`.
+ * Auth: bearer token kept in localStorage under `auth_token`.
  *
  * Standard response envelope (Blueprint 2.4, Rule R-28):
  *   { success: true,  data: T,    error: null,      meta: { version, request_id, timestamp } }
@@ -63,10 +63,33 @@ export function formatApiError(error: unknown): string {
     if (error.status === 403) {
       return `${detail} Ask a workspace admin for access, then retry.`;
     }
+    if (error.code === "NETWORK_ERROR" || error.status === 0) {
+      return `${detail} Check that the API server is running, then try again.`;
+    }
+    if (error.status >= 500) {
+      return `${detail} Try again. If it still fails, check the API logs.`;
+    }
     return detail;
   }
   if (error instanceof Error && error.message) return error.message;
   return "The request failed. Check your connection, then try again.";
+}
+
+/** Add an action hint to an SSE error event, which arrives as text. */
+export function formatStreamError(message: string, code?: string): string {
+  const detail =
+    code && !message.includes(code) ? `${message} (${code})` : message;
+  if (
+    code === "UNAUTHORIZED" ||
+    code === "TOKEN_EXPIRED" ||
+    /401|unauthorized/i.test(message)
+  ) {
+    return `${detail} Sign in again, then try again.`;
+  }
+  if (code === "NETWORK_ERROR" || /Cannot reach/i.test(message)) {
+    return `${detail} Check that the API server is running, then try again.`;
+  }
+  return `${detail} Try again. If it still fails, check the API logs.`;
 }
 
 /* ------------------------------------------------------------------ */
