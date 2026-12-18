@@ -70,6 +70,19 @@ async def upsert_user_from_google(
     )
 
 
+async def find_user_name_by_google_sub(google_sub: str) -> str:
+    """Return the display name stored for a Google user, or an empty string."""
+
+    if not google_sub:
+        return ""
+    existing = await get_users_collection().find_one(
+        {"google_sub": google_sub}, {"name": 1}
+    )
+    if not existing:
+        return ""
+    return str(existing.get("name") or "")
+
+
 async def ensure_indexes() -> None:
     """Unique index on google_sub - prevents two user documents ever
     representing the same Google account (e.g. under a race between

@@ -1,30 +1,18 @@
 /**
- * KnowledgeGraph — react-force-graph-2d over the Blueprint 2.4 graph routes.
+ * Graph — a full-screen force graph over GET /graph/nodes?type=All.
  *
- *   GET /graph/nodes?type=<label>&limit=&offset=  -> { nodes, total }
- *   GET /graph/node/:id?type=<label>              -> { node, relationships, sources, confidence_breakdown }
- *   GET /graph/history?at=<ISO8601>&type=<label>  -> { node_state_at_timestamp, changes_since }
- *
- * `type` is required by both /graph/nodes and /graph/node, so the tab has a
- * node-label picker instead of guessing.
+ * Name labels avoid overlap, search dims non-matches, clicking a node opens
+ * a detail panel, and the bottom scrubber redraws the graph at a chosen date.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import ForceGraph2D from "react-force-graph-2d";
+import type { ForceGraphMethods } from "react-force-graph-2d";
 
-import { apiGet, ApiRequestError } from "../../apiClient";
-
-const NODE_LABELS = [
-  "All",
-  "Concept",
-  "Entity",
-  "Decision",
-  "Source",
-  "Question",
-  "Contradiction",
-] as const;
-
-type NodeLabel = (typeof NODE_LABELS)[number];
+import { apiGet, formatApiError } from "../../apiClient";
+import { describeBreakdown, NODE_TYPES } from "../../evidence";
+import { formatIsoDate } from "../../format";
+import { colors, common, dot, graph, withAlpha } from "../../tokens";
 
 interface GraphNode {
   id: string;
@@ -45,52 +33,130 @@ interface NodeDetailResponse {
   confidence_breakdown: Record<string, unknown>;
 }
 
-interface GraphHistoryResponse {
-  node_state_at_timestamp: {
-    at?: string;
-    label?: string;
-    counts?: Record<string, number>;
-    nodes?: Record<string, unknown>[];
-  } | null;
-  changes_since: Record<string, unknown>[];
-}
-
 export interface KnowledgeGraphProps {
-  /** Dev JWT pasted in the login box. */
+  /** Bearer token from the Google sign-in session. */
   token: string | null;
+  onOpenAsk?: () => void;
 }
 
-function toIso(date: string): string {
-  return new Date(`${date}T00:00:00Z`).toISOString();
+interface LabelBox {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
 }
 
-function describe(row: Record<string, unknown>): string {
-  const name = row.name ?? row.id ?? row.text ?? row.code;
-  return typeof name === "string" ? name : JSON.stringify(row);
+function nodeDisplayName(node: GraphNode): string {
+  const props = node.properties ?? {};
+  const name =
+    props.name ??
+    props.canonical_name ??
+    props.statement ??
+    props.content_preview ??
+    props.text ??
+    props.external_id ??
+    node.id;
+  return String(name ?? "");
 }
 
-export function KnowledgeGraph({ token }: KnowledgeGraphProps) {
-  const [label, setLabel] = useState<NodeLabel>("All");
+/**
+ * Pick a key /graph/node accepts for this node. Decisions are stored with a
+ * uid that the endpoint's property allowlist rejects, so use the statement.
+ * Single-label responses can also have an empty id; fall back to the label's
+ * natural key in that case.
+ */
+function nodeLookup(node: GraphNode): { keyProperty: string; keyValue: string } {
+  const props = node.properties ?? {};
+  if (node.type === "Decision") {
+    const statement = props.statement;
+    if (typeof statement === "string" && statement) {
+      return { keyProperty: "statement", keyValue: statement };
+    }
+  }
+  if (!node.id) {
+    const byType: Record<string, string> = {
+      Concept: "name",
+      Entity: "canonical_name",
+      Decision: "statement",
+      Source: "external_id",
+      Question: "text",
+    };
+    const keyProperty = byType[node.type] ?? "name";
+    const value = props[keyProperty];
+    if (value !== undefined && value !== null && String(value)) {
+      return { keyProperty, keyValue: String(value) };
+    }
+  }
+  return {
+    keyProperty: String(props.key_property ?? "name"),
+    keyValue: node.id,
+  };
+}
+
+function boxesOverlap(a: LabelBox, b: LabelBox): boolean {
+  return !(
+    a.right < b.left ||
+    a.left > b.right ||
+    a.bottom < b.top ||
+    a.top > b.bottom
+  );
+}
+
+function nodeTypeColor(type: string): string {
+  return (colors.node as Record<string, string>)[type] ?? colors.slate;
+}
+
+function dotClass(type: string): string {
+  return dot[type as keyof typeof dot] ?? dot.Neutral;
+}
+
+function formatPropertyValue(value: unknown): string {
+  if (value === null || value === undefined) return "Not set";
+  if (Array.isArray(value)) return value.join(", ") || "Not set";
+  if (typeof value === "object") return JSON.stringify(value);
+  const text = String(value);
+  return text || "Not set";
+}
+
+function shortenLabel(text: string, maxChars: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  return `${trimmed.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+function describeRelationship(row: Record<string, unknown>): string {
+  const parts = [row.type, row.direction, row.node_type, row.node_id]
+    .filter((value) => value !== undefined && value !== null && String(value))
+    .map((value) => String(value));
+  if (parts.length > 0) return parts.join(" ");
+  return JSON.stringify(row);
+}
+
+export function KnowledgeGraph({ token, onOpenAsk }: KnowledgeGraphProps) {
   const [nodes, setNodes] = useState<GraphNode[]>([]);
   const [links, setLinks] = useState<{ source: string; target: string }[]>([]);
   const [total, setTotal] = useState(0);
   const [selected, setSelected] = useState<NodeDetailResponse | null>(null);
-  const [history, setHistory] = useState<GraphHistoryResponse | null>(null);
   const [at, setAt] = useState(() => new Date().toISOString().slice(0, 10));
+  const [search, setSearch] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [detailLoading, setDetailLoading] = useState(false);
   const [width, setWidth] = useState(640);
+  const [height, setHeight] = useState(420);
+  const [reloadKey, setReloadKey] = useState(0);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const graphRef = useRef<ForceGraphMethods | undefined>(undefined);
+  const shouldFitRef = useRef(false);
+  const drawnLabelsRef = useRef<LabelBox[]>([]);
 
-  const fail = (err: unknown) =>
-    setError(err instanceof ApiRequestError ? `${err.code}: ${err.message}` : String(err));
-
-  // Load nodes whenever the label, token or slider date changes. The short
-  // delay stops a dragged slider from sending a request per pixel. In the
-  // "All" view the slider redraws the graph as it was on that day.
+  // Load the All view whenever the date or token changes. The short delay
+  // stops a dragged slider from sending a request per pixel.
   useEffect(() => {
+    if (!token) return;
     let active = true;
+    let fitTimer: number | null = null;
     const timer = setTimeout(() => {
       setIsLoading(true);
       setSelected(null);
@@ -99,9 +165,9 @@ export function KnowledgeGraph({ token }: KnowledgeGraphProps) {
       apiGet<GraphNodesResponse>("graph/nodes", {
         token,
         params: {
-          type: label,
+          type: "All",
           limit: 100,
-          ...(label === "All" ? { at: `${at}T23:59:59Z` } : {}),
+          at: `${at}T23:59:59Z`,
         },
       })
         .then((data) => {
@@ -114,254 +180,451 @@ export function KnowledgeGraph({ token }: KnowledgeGraphProps) {
               target: String(link.target),
             }))
           );
+          shouldFitRef.current = true;
+          fitTimer = window.setTimeout(() => {
+            if (active) graphRef.current?.zoomToFit(450, 50);
+          }, 600);
         })
-        .catch((err) => active && fail(err))
+        .catch((err) => {
+          if (!active) return;
+          setError(`Could not load graph nodes. ${formatApiError(err)}`);
+        })
         .finally(() => active && setIsLoading(false));
     }, 250);
 
     return () => {
       active = false;
       clearTimeout(timer);
+      if (fitTimer !== null) window.clearTimeout(fitTimer);
     };
-  }, [label, token, at]);
+  }, [token, at, reloadKey]);
 
-  // Track the graph container width so the canvas fills the card.
+  // Give clustered nodes more room so labels have space to breathe.
+  useEffect(() => {
+    const graphInstance = graphRef.current;
+    if (!graphInstance) return;
+    const charge = graphInstance.d3Force("charge");
+    if (charge && typeof charge.strength === "function") charge.strength(-160);
+    if (charge && typeof charge.distanceMax === "function") charge.distanceMax(420);
+    const linkForce = graphInstance.d3Force("link");
+    if (linkForce && typeof linkForce.distance === "function") linkForce.distance(70);
+    graphInstance.d3ReheatSimulation?.();
+  }, [nodes, links]);
+
+  // Track the canvas area so the graph fills the available box.
   useEffect(() => {
     const element = containerRef.current;
     if (!element) return;
 
     const observer = new ResizeObserver((entries) => {
-      const next = entries[0]?.contentRect.width;
-      if (next) setWidth(Math.max(320, Math.floor(next)));
+      const rect = entries[0]?.contentRect;
+      if (!rect) return;
+      setWidth(Math.max(graph.minWidth, Math.floor(rect.width)));
+      setHeight(Math.max(graph.minHeight, Math.floor(rect.height)));
     });
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
 
-  const loadHistory = useCallback(() => {
-    setIsLoading(true);
-    setError(null);
-
-    apiGet<GraphHistoryResponse>("graph/history", {
-      token,
-      // "All" is a view only; the time slider replays Decisions, the type that
-      // gets reversed and superseded.
-      params: { at: toIso(at), type: label === "All" ? "Decision" : label },
-    })
-      .then(setHistory)
-      .catch(fail)
-      .finally(() => setIsLoading(false));
-  }, [at, label, token]);
-
   const selectNode = (node: GraphNode) => {
     if (!token) {
-      setError("Paste a dev token first — /graph/node requires a bearer token.");
+      setError("Sign in first. Node details need an account.");
       return;
     }
     setError(null);
+    setDetailLoading(true);
+    const lookup = nodeLookup(node);
 
-    apiGet<NodeDetailResponse>(`graph/node/${encodeURIComponent(node.id)}`, {
-      token,
-      params: {
-        type: node.type || label,
-        key_property: String(node.properties?.key_property ?? "name"),
-      },
-    })
+    apiGet<NodeDetailResponse>(
+      `graph/node/${encodeURIComponent(lookup.keyValue)}`,
+      {
+        token,
+        params: {
+          type: node.type,
+          key_property: lookup.keyProperty,
+        },
+      }
+    )
       .then(setSelected)
-      .catch(fail);
+      .catch((err) => {
+        setSelected(null);
+        setError(`Could not load node details. ${formatApiError(err)}`);
+      })
+      .finally(() => setDetailLoading(false));
   };
 
-  const graphData = {
-    nodes: nodes.map((node) => ({
-      id: node.id,
-      name: String(node.properties?.name ?? node.id),
-      type: node.type,
-    })),
-    links: links,
-  };
+  const graphData = useMemo(() => {
+    const idMap = new Map<string, string>();
+    const graphNodes = nodes.map((node) => {
+      const lookup = nodeLookup(node);
+      const graphId =
+        lookup.keyValue || `${node.type}:${nodeDisplayName(node)}`;
+      if (node.id) idMap.set(node.id, graphId);
+      return {
+        id: graphId,
+        name: nodeDisplayName(node),
+        type: node.type,
+      };
+    });
+    return {
+      nodes: graphNodes,
+      links: links.map((link) => ({
+        source: idMap.get(link.source) ?? link.source,
+        target: idMap.get(link.target) ?? link.target,
+      })),
+    };
+  }, [nodes, links]);
 
-  const historyNodes = history?.node_state_at_timestamp?.nodes ?? [];
+  const query = search.trim().toLowerCase();
+  const matchesNode = (node: { name?: string }) =>
+    !query || String(node.name ?? "").toLowerCase().includes(query);
+
+  const daysAgo = Math.max(
+    0,
+    Math.min(
+      365,
+      Math.round(
+        (Date.now() - new Date(`${at}T00:00:00Z`).getTime()) / 86400000
+      )
+    )
+  );
 
   return (
-    <section className="space-y-4">
-      <div className="flex flex-wrap items-end gap-3">
-        <label className="text-sm">
-          <span className="mb-1 block text-xs text-muted-foreground">Node label</span>
-          <select
-            value={label}
-            onChange={(event) => setLabel(event.target.value as NodeLabel)}
-            className="rounded border border-gray-300 px-3 py-2 text-sm"
-          >
-            {NODE_LABELS.map((option) => (
-              <option key={option} value={option}>
-                {option}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="text-sm">
-          <span className="mb-1 block text-xs text-muted-foreground">
-            Graph state at (UTC)
-          </span>
+    <section className={graph.page}>
+      <div className={graph.toolbar}>
+        <div className={graph.searchWrap}>
+          <label className={common.srOnly} htmlFor="graph-search">
+            Search nodes
+          </label>
           <input
-            type="date"
-            value={at}
-            onChange={(event) => setAt(event.target.value)}
-            className="rounded border border-gray-300 px-3 py-2 text-sm"
+            id="graph-search"
+            type="search"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Search nodes"
+            className={graph.searchInput}
           />
-        </label>
-
-        <label className="text-sm flex-1 min-w-[200px]">
-          <span className="mb-1 block text-xs text-muted-foreground">
-            Temporal slider
-          </span>
-          <input
-            type="range"
-            min={0}
-            max={365}
-            value={Math.max(
-              0,
-              Math.round(
-                (new Date().getTime() - new Date(`${at}T00:00:00Z`).getTime()) /
-                  (1000 * 60 * 60 * 24)
-              )
-            )}
-            onChange={(event) => {
-              const daysAgo = Number(event.target.value);
-              const date = new Date();
-              date.setDate(date.getDate() - daysAgo);
-              setAt(date.toISOString().slice(0, 10));
-            }}
-            className="w-full"
-          />
-          <span className="text-xs text-muted-foreground">{at}</span>
-        </label>
-
-        <button
-          type="button"
-          onClick={loadHistory}
-          disabled={isLoading}
-          className="rounded bg-primary-600 px-4 py-2 text-sm text-white hover:bg-primary-700 disabled:opacity-50"
-        >
-          Load temporal state
-        </button>
-
-        <span className="text-xs text-muted-foreground">
-          {isLoading ? "loading…" : `${nodes.length} of ${total} ${label} nodes`}
-        </span>
+        </div>
+        <div className={graph.legend} aria-label="Node types">
+          {NODE_TYPES.map((type) => (
+            <span key={type} className={graph.legendItem}>
+              <span
+                className={`${graph.legendDot} ${dot[type]}`}
+                aria-hidden="true"
+              />
+              {type}
+            </span>
+          ))}
+        </div>
       </div>
 
       {error && (
-        <p className="rounded border-l-4 border-error-600 bg-error-50 p-3 text-sm text-error-600">
-          {error}
-        </p>
+        <div role="alert" className={graph.error}>
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => setReloadKey((value) => value + 1)}
+            className={graph.retryButton}
+          >
+            Try again
+          </button>
+        </div>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
-        <div ref={containerRef} className="card overflow-hidden">
+      <div ref={containerRef} className={graph.canvasArea}>
+        <div className={graph.canvasHost}>
           <ForceGraph2D
+            ref={graphRef}
             graphData={graphData}
             width={width}
-            height={420}
-            nodeLabel={(node) => String((node as { name?: string }).name ?? "")}
-            nodeAutoColorBy="type"
-            linkLabel={(link) => String((link as { type?: string }).type ?? "")}
-            nodeCanvasObjectMode={() => "after"}
-            nodeCanvasObject={(node, ctx, scale) => {
-              const n = node as { name?: string; x?: number; y?: number };
-              if (!n.name || n.x === undefined || n.y === undefined) return;
-              ctx.font = `${10 / scale}px sans-serif`;
-              ctx.fillStyle = "#374151";
-              ctx.textAlign = "center";
-              ctx.fillText(n.name.slice(0, 28), n.x, n.y + 9);
+            height={height}
+            backgroundColor={colors.white}
+            nodeRelSize={5}
+            nodeLabel={(node) => {
+              const item = node as { name?: string; type?: string };
+              return `${String(item.name ?? "")} (${String(item.type ?? "")})`;
             }}
+            nodeColor={(node) => {
+              const item = node as { name?: string; type?: string };
+              return withAlpha(
+                nodeTypeColor(item.type ?? ""),
+                matchesNode(item) ? 1 : 0.18
+              );
+            }}
+            linkLabel={(link) =>
+              String((link as { type?: string }).type ?? "")
+            }
+            linkColor={() => colors.rule}
             linkDirectionalArrowLength={3}
+            linkDirectionalArrowRelPos={1}
+            cooldownTicks={120}
+            cooldownTime={4000}
+            nodeCanvasObjectMode={() => "after"}
+            onRenderFramePre={() => {
+              drawnLabelsRef.current = [];
+            }}
+            nodeCanvasObject={(node, ctx, scale) => {
+              const item = node as {
+                name?: string;
+                type?: string;
+                x?: number;
+                y?: number;
+              };
+              if (
+                !item.name ||
+                item.x === undefined ||
+                item.y === undefined
+              ) {
+                return;
+              }
+              if (!matchesNode(item)) return;
+
+              const text = shortenLabel(item.name, graph.labelMaxChars);
+              if (!text) return;
+
+              const fontSize = graph.labelSize / scale;
+              ctx.font = `500 ${fontSize}px ${graph.labelFont}`;
+              const textWidth = ctx.measureText(text).width;
+              const padX = 3 / scale;
+              const top = item.y + 9 / scale;
+              const box: LabelBox = {
+                left: item.x - textWidth / 2 - padX,
+                right: item.x + textWidth / 2 + padX,
+                top: top - 1 / scale,
+                bottom: top + fontSize + 2 / scale,
+              };
+
+              // Skip a label that would fall outside the canvas or overlap one
+              // already drawn this frame. Hovering still shows the full name.
+              const transform = ctx.getTransform();
+              const screenLeft = transform.a * box.left + transform.e;
+              const screenRight = transform.a * box.right + transform.e;
+              const screenTop = transform.d * box.top + transform.f;
+              const screenBottom = transform.d * box.bottom + transform.f;
+              if (
+                screenLeft < 4 ||
+                screenRight > ctx.canvas.width - 4 ||
+                screenTop < 4 ||
+                screenBottom > ctx.canvas.height - 4
+              ) {
+                return;
+              }
+
+              const drawn = drawnLabelsRef.current;
+              if (drawn.some((other) => boxesOverlap(other, box))) return;
+              drawn.push(box);
+
+              if (query) {
+                ctx.beginPath();
+                ctx.arc(item.x, item.y, 9 / scale, 0, Math.PI * 2);
+                ctx.strokeStyle = colors.teal;
+                ctx.lineWidth = 2 / scale;
+                ctx.stroke();
+              }
+
+              ctx.textAlign = "center";
+              ctx.textBaseline = "top";
+              ctx.lineJoin = "round";
+              ctx.lineWidth = 3 / scale;
+              ctx.strokeStyle = colors.white;
+              ctx.strokeText(text, item.x, top);
+              ctx.fillStyle = colors.ink;
+              ctx.fillText(text, item.x, top);
+            }}
+            onEngineStop={() => {
+              if (!shouldFitRef.current) return;
+              shouldFitRef.current = false;
+              graphRef.current?.zoomToFit(500, 50);
+            }}
+            onBackgroundClick={() => setSelected(null)}
             onNodeClick={(node) => {
               const id = String((node as { id?: string }).id ?? "");
-              const found = nodes.find((candidate) => candidate.id === id);
+              const found = nodes.find(
+                (candidate) =>
+                  nodeLookup(candidate).keyValue === id ||
+                  candidate.id === id
+              );
               if (found) selectNode(found);
             }}
           />
         </div>
 
-        <aside className="card h-fit p-4">
-          {selected ? (
-            <div className="space-y-3">
-              <div>
-                <h3 className="text-base font-medium">{selected.node.id}</h3>
-                <p className="text-xs text-muted-foreground">{selected.node.type}</p>
-              </div>
+        {isLoading && <p className={graph.loadingOverlay}>Loading graph...</p>}
 
-              <div>
-                <h4 className="mb-1 text-xs font-medium uppercase text-muted-foreground">
-                  Properties
-                </h4>
-                <dl className="space-y-1 text-xs">
-                  {Object.entries(selected.node.properties).map(([key, value]) => (
-                    <div key={key} className="flex gap-2">
-                      <dt className="shrink-0 text-muted-foreground">{key}</dt>
-                      <dd className="break-all">{String(value)}</dd>
+        {!isLoading && nodes.length === 0 && (
+          <div className={graph.emptyOverlay}>
+            {total === 0 ? (
+              <>
+                <p>
+                  No graph nodes yet. Upload a file or ask a question to build
+                  the graph.
+                </p>
+                {onOpenAsk && (
+                  <button
+                    type="button"
+                    onClick={onOpenAsk}
+                    className={graph.emptyAction}
+                  >
+                    Go to Ask
+                  </button>
+                )}
+              </>
+            ) : (
+              <p>No nodes at this date. Move the time scrubber to a later date.</p>
+            )}
+          </div>
+        )}
+
+        {(detailLoading || selected) && (
+          <aside className={graph.detailPanel} aria-label="Node details">
+            {detailLoading ? (
+              <p className={graph.detailLoading}>Loading node details...</p>
+            ) : selected ? (
+              <>
+                <div className={graph.detailHeader}>
+                  <div className={graph.detailHeaderText}>
+                    <div className={graph.detailTypeRow}>
+                      <span
+                        className={`${common.tagDot} ${dotClass(selected.node.type)}`}
+                        aria-hidden="true"
+                      />
+                      <span className={graph.detailType}>
+                        {selected.node.type}
+                      </span>
                     </div>
-                  ))}
-                </dl>
-              </div>
+                    <h2 className={graph.detailTitle}>
+                      {nodeDisplayName(selected.node)}
+                    </h2>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelected(null)}
+                    className={graph.detailClose}
+                  >
+                    Close
+                  </button>
+                </div>
 
-              <p className="text-xs text-muted-foreground">
-                relationships: {selected.relationships.length} · sources:{" "}
-                {selected.sources.length}
-              </p>
+                <div className={graph.detailSection}>
+                  <h3 className={graph.detailSectionTitle}>Properties</h3>
+                  <dl className={graph.detailList}>
+                    {Object.entries(selected.node.properties).map(
+                      ([key, value]) => (
+                        <div key={key} className={graph.detailRow}>
+                          <dt className={graph.detailKey}>{key}</dt>
+                          <dd className={graph.detailValue}>
+                            {formatPropertyValue(value)}
+                          </dd>
+                        </div>
+                      )
+                    )}
+                  </dl>
+                </div>
 
-              <button
-                type="button"
-                onClick={() => setSelected(null)}
-                className="text-xs text-primary-600 hover:text-primary-700"
-              >
-                Close
-              </button>
-            </div>
-          ) : (
-            <p className="text-sm text-muted-foreground">
-              Click a node to load its detail from /graph/node/:id.
-            </p>
-          )}
-        </aside>
+                <div className={graph.detailSection}>
+                  <h3 className={graph.detailSectionTitle}>
+                    Relationships ({selected.relationships.length})
+                  </h3>
+                  {selected.relationships.length === 0 ? (
+                    <p className={graph.detailMuted}>No relationships.</p>
+                  ) : (
+                    <ul className={graph.detailList}>
+                      {selected.relationships
+                        .slice(0, 6)
+                        .map((row, index) => (
+                          <li
+                            key={`${describeRelationship(row)}-${index}`}
+                            className={graph.detailRelationship}
+                          >
+                            {describeRelationship(row)}
+                          </li>
+                        ))}
+                      {selected.relationships.length > 6 && (
+                        <li className={graph.detailMuted}>
+                          And {selected.relationships.length - 6} more.
+                        </li>
+                      )}
+                    </ul>
+                  )}
+                </div>
+
+                <div className={graph.detailSection}>
+                  <h3 className={graph.detailSectionTitle}>
+                    Sources ({selected.sources.length})
+                  </h3>
+                  {selected.sources.length === 0 ? (
+                    <p className={graph.detailMuted}>No sources.</p>
+                  ) : (
+                    <ul className={graph.detailList}>
+                      {selected.sources.slice(0, 6).map((source, index) => (
+                        <li
+                          key={`${source}-${index}`}
+                          className={graph.detailSource}
+                        >
+                          {source}
+                        </li>
+                      ))}
+                      {selected.sources.length > 6 && (
+                        <li className={graph.detailMuted}>
+                          And {selected.sources.length - 6} more.
+                        </li>
+                      )}
+                    </ul>
+                  )}
+                </div>
+
+                <div className={graph.detailSection}>
+                  <h3 className={graph.detailSectionTitle}>
+                    Confidence factors
+                  </h3>
+                  <ul className={graph.detailList}>
+                    {describeBreakdown(
+                      selected.confidence_breakdown,
+                      "node"
+                    ).map((line) => (
+                        <li key={line} className={graph.detailMuted}>
+                          {line}
+                        </li>
+                      )
+                    )}
+                  </ul>
+                </div>
+              </>
+            ) : null}
+          </aside>
+        )}
       </div>
 
-      {history && (
-        <div className="grid gap-4 lg:grid-cols-2">
-          <div className="card p-4">
-            <h3 className="mb-2 text-sm font-medium">
-              State at {history.node_state_at_timestamp?.at ?? toIso(at)}
-            </h3>
-            <ul className="space-y-1 text-xs text-muted-foreground">
-              {Object.entries(history.node_state_at_timestamp?.counts ?? {}).map(
-                ([key, value]) => (
-                  <li key={key}>
-                    {key}: {value}
-                  </li>
-                )
-              )}
-              {historyNodes.length === 0 && <li>No nodes were valid at this time.</li>}
-              {historyNodes.slice(0, 10).map((row, index) => (
-                <li key={`${describe(row)}-${index}`}>{describe(row)}</li>
-              ))}
-            </ul>
-          </div>
-
-          <div className="card p-4">
-            <h3 className="mb-2 text-sm font-medium">
-              Changed since ({history.changes_since.length})
-            </h3>
-            <ul className="space-y-1 text-xs text-muted-foreground">
-              {history.changes_since.length === 0 && <li>Nothing ended after this date.</li>}
-              {history.changes_since.map((row, index) => (
-                <li key={`${describe(row)}-${index}`}>{describe(row)}</li>
-              ))}
-            </ul>
-          </div>
+      <div className={graph.scrubber}>
+        <label className={graph.scrubberLabel} htmlFor="graph-date">
+          Graph date
+        </label>
+        <input
+          id="graph-date"
+          type="range"
+          min={0}
+          max={365}
+          step={1}
+          value={daysAgo}
+          onChange={(event) => {
+            const nextDays = Number(event.target.value);
+            const date = new Date();
+            date.setUTCDate(date.getUTCDate() - nextDays);
+            setAt(date.toISOString().slice(0, 10));
+          }}
+          className={graph.scrubberInput}
+        />
+        <div className={graph.scrubberMeta}>
+          <span className={graph.scrubberDate}>{formatIsoDate(at)}</span>
+          <span>
+            {isLoading
+              ? "Loading nodes"
+              : nodes.length === total
+                ? `${nodes.length} nodes`
+                : `${nodes.length} of ${total} nodes`}
+          </span>
         </div>
-      )}
+      </div>
     </section>
   );
 }

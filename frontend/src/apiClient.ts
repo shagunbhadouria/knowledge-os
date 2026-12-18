@@ -2,7 +2,7 @@
  * API client for the OmniRAG API — Blueprint 2.4 contract only.
  *
  * Base URL: VITE_API_URL, default http://localhost:3001/api/v1.
- * Auth: bearer dev token kept in localStorage under `auth_token`.
+ * Auth: bearer token kept in localStorage under `auth_token`.
  *
  * Standard response envelope (Blueprint 2.4, Rule R-28):
  *   { success: true,  data: T,    error: null,      meta: { version, request_id, timestamp } }
@@ -48,6 +48,48 @@ export class ApiRequestError extends Error {
     this.code = code;
     this.status = status;
   }
+}
+
+/** Turn any thrown value into a message that says what failed and what to do. */
+export function formatApiError(error: unknown): string {
+  if (error instanceof ApiRequestError) {
+    const detail =
+      error.code && !error.message.includes(error.code)
+        ? `${error.message} (${error.code})`
+        : error.message;
+    if (error.status === 401) {
+      return `${detail} Sign in again, then retry.`;
+    }
+    if (error.status === 403) {
+      return `${detail} Ask a workspace admin for access, then retry.`;
+    }
+    if (error.code === "NETWORK_ERROR" || error.status === 0) {
+      return `${detail} Check that the API server is running, then try again.`;
+    }
+    if (error.status >= 500) {
+      return `${detail} Try again. If it still fails, check the API logs.`;
+    }
+    return detail;
+  }
+  if (error instanceof Error && error.message) return error.message;
+  return "The request failed. Check your connection, then try again.";
+}
+
+/** Add an action hint to an SSE error event, which arrives as text. */
+export function formatStreamError(message: string, code?: string): string {
+  const detail =
+    code && !message.includes(code) ? `${message} (${code})` : message;
+  if (
+    code === "UNAUTHORIZED" ||
+    code === "TOKEN_EXPIRED" ||
+    /401|unauthorized/i.test(message)
+  ) {
+    return `${detail} Sign in again, then try again.`;
+  }
+  if (code === "NETWORK_ERROR" || /Cannot reach/i.test(message)) {
+    return `${detail} Check that the API server is running, then try again.`;
+  }
+  return `${detail} Try again. If it still fails, check the API logs.`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -141,14 +183,22 @@ async function request<T>(
   body?: unknown
 ): Promise<T> {
   const headers = authHeaders(options.token);
-  if (body !== undefined) headers.set("Content-Type", "application/json");
+  const isFormData = typeof FormData !== "undefined" && body instanceof FormData;
+  if (body !== undefined && !isFormData) {
+    headers.set("Content-Type", "application/json");
+  }
 
   let response: Response;
   try {
     response = await fetch(buildUrl(path, options.params), {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body:
+        body === undefined
+          ? undefined
+          : isFormData
+            ? (body as FormData)
+            : JSON.stringify(body),
       signal: options.signal,
     });
   } catch (error) {
@@ -194,16 +244,38 @@ export function apiPut<T>(
   return request<T>("PUT", path, options, body);
 }
 
+/** Multipart upload. The browser sets the boundary for Content-Type. */
+export function apiUpload<T>(
+  path: string,
+  formData: FormData,
+  options: RequestOptions = {}
+): Promise<T> {
+  return request<T>("POST", path, options, formData);
+}
+
 /* ------------------------------------------------------------------ */
 /* GET /query/stream — raw SSE from Blueprint 2.4                      */
 /* ------------------------------------------------------------------ */
 
 export interface Citation {
+  source_id?: string;
   source?: string;
   url?: string;
+  excerpt?: string;
   snippet?: string;
   confidence?: number;
   [key: string]: unknown;
+}
+
+export interface FileUploadAcceptedResponse {
+  file_id: string;
+  status: string;
+}
+
+export interface IngestStatusResponse {
+  status: string;
+  neo4j_nodes_created: number;
+  error_message: string | null;
 }
 
 export interface RetrievalContextEvent {
@@ -291,6 +363,19 @@ export function streamQuery(
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    let sawComplete = false;
+    let sawError = false;
+    const tracked: StreamHandlers = {
+      ...handlers,
+      onComplete: (event) => {
+        sawComplete = true;
+        handlers.onComplete?.(event);
+      },
+      onError: (message, code) => {
+        sawError = true;
+        handlers.onError?.(message, code);
+      },
+    };
 
     try {
       for (;;) {
@@ -303,9 +388,14 @@ export function streamQuery(
         while (boundary !== -1) {
           const frame = buffer.slice(0, boundary);
           buffer = buffer.slice(boundary + 2);
-          dispatchFrame(frame, handlers);
+          dispatchFrame(frame, tracked);
           boundary = buffer.indexOf("\n\n");
         }
+      }
+      if (!sawComplete && !sawError && !controller.signal.aborted) {
+        handlers.onError?.(
+          "The answer stream ended before it finished. Try the question again."
+        );
       }
     } catch (error) {
       if (!controller.signal.aborted) {
