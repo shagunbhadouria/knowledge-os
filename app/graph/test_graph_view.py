@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -85,3 +86,48 @@ async def test_route_type_all_returns_nodes_and_links(
         "file:abc",
     }
     assert len(data["links"]) == 2
+
+
+def _at(day: int) -> datetime:
+    return datetime(2026, 1, day, tzinfo=UTC)
+
+
+def test_node_is_hidden_before_it_starts_and_after_it_ends() -> None:
+    props = {"valid_from": _at(10), "valid_until": _at(20)}
+    assert not graph_view.valid_at(props, _at(9))
+    assert graph_view.valid_at(props, _at(15))
+    assert not graph_view.valid_at(props, _at(20))
+
+
+def test_open_ended_and_undated_nodes_stay_visible() -> None:
+    assert graph_view.valid_at({"valid_from": _at(10)}, _at(30))
+    assert graph_view.valid_at({}, _at(1))
+    assert graph_view.valid_at({"ingested_at": "2026-01-05T00:00:00Z"}, _at(6))
+    assert not graph_view.valid_at({"ingested_at": "2026-01-05T00:00:00Z"}, _at(4))
+
+
+async def test_time_travel_drops_a_reversed_decision_and_its_links(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = {k: list(v) for k, v in ROWS.items()}
+    rows["Decision"] = [
+        {
+            "uid": "decision:1",
+            "statement": "Use NATS for billing",
+            "valid_from": _at(10),
+            "valid_until": _at(20),
+        }
+    ]
+
+    async def by_label(label: str, **_: Any) -> tuple[list[dict[str, Any]], int]:
+        return rows[label], len(rows[label])
+
+    monkeypatch.setattr(repository, "list_nodes_by_label", by_label)
+
+    during, _, during_links = await graph_view.build_graph_view(50, _at(15))
+    after, _, after_links = await graph_view.build_graph_view(50, _at(25))
+
+    assert "decision:1" in {n.id for n in during}
+    assert "decision:1" not in {n.id for n in after}
+    assert len(during_links) == 2
+    assert len(after_links) == 1

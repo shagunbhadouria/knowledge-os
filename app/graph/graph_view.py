@@ -11,10 +11,11 @@ the node ids the relationship query uses would not match them.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 from app.graph import repository
-from app.shared.schemas import GraphNode
+from app.shared.schemas import GraphNode, GraphNodesResponse
 
 VIEW_LABELS: tuple[repository.NodeLabel, ...] = (
     "Concept",
@@ -48,6 +49,34 @@ def _first(properties: dict[str, Any], keys: tuple[str, ...]) -> str:
     return ""
 
 
+# Where a node's life starts, in order of preference: Concepts, Entities and
+# Decisions carry valid_from; Sources and Questions only have their own date.
+_START_KEYS = ("valid_from", "ingested_at", "asked_at")
+
+
+def _as_utc(value: Any) -> datetime | None:
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if not isinstance(value, datetime):
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def valid_at(properties: dict[str, Any], at: datetime) -> bool:
+    """True when the node existed and had not ended at time `at`."""
+
+    start = next(
+        (d for d in (_as_utc(properties.get(k)) for k in _START_KEYS) if d), None
+    )
+    end = _as_utc(properties.get("valid_until"))
+    if start is not None and start > at:
+        return False
+    return end is None or end > at
+
+
 def to_view_node(label: str, properties: dict[str, Any]) -> GraphNode | None:
     """Shape one node for the view, or None when it has no usable id."""
 
@@ -60,9 +89,13 @@ def to_view_node(label: str, properties: dict[str, Any]) -> GraphNode | None:
 
 
 async def build_graph_view(
-    limit_per_label: int,
+    limit_per_label: int, at: datetime | None = None
 ) -> tuple[list[GraphNode], int, list[dict[str, Any]]]:
-    """Nodes of every viewable label, their total count and the links among them."""
+    """Nodes of every viewable label, their total count and the links among them.
+
+    With `at`, only nodes that were valid at that moment are returned, which is
+    what lets the time slider show a reversed decision disappearing.
+    """
 
     nodes: list[GraphNode] = []
     total = 0
@@ -70,6 +103,8 @@ async def build_graph_view(
         rows, count = await repository.list_nodes_by_label(label, limit=limit_per_label)
         total += count
         for properties in rows:
+            if at is not None and not valid_at(properties, _as_utc(at) or at):
+                continue
             node = to_view_node(label, properties)
             if node is not None:
                 nodes.append(node)
@@ -82,3 +117,14 @@ async def build_graph_view(
         if rel["source"] in node_ids and rel["target"] in node_ids
     ]
     return nodes, total, links
+
+
+async def graph_view_response(
+    limit_per_label: int, at: datetime | None = None
+) -> GraphNodesResponse:
+    """The /graph/nodes response body for type=All."""
+
+    nodes, total, links = await build_graph_view(limit_per_label, at)
+    return GraphNodesResponse(
+        nodes=nodes, total=total, links=links, relationships=links
+    )
