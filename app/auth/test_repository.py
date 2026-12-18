@@ -122,9 +122,7 @@ async def test_find_user_name_by_google_sub_returns_stored_name() -> None:
         name = await repository.find_user_name_by_google_sub("sub-123")
 
     assert name == "Priya Sharma"
-    collection.find_one.assert_awaited_once_with(
-        {"google_sub": "sub-123"}, {"name": 1}
-    )
+    collection.find_one.assert_awaited_once_with({"google_sub": "sub-123"}, {"name": 1})
 
 
 async def test_find_user_name_by_google_sub_returns_empty_when_missing() -> None:
