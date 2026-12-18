@@ -86,35 +86,44 @@ export function KnowledgeGraph({ token }: KnowledgeGraphProps) {
   const fail = (err: unknown) =>
     setError(err instanceof ApiRequestError ? `${err.code}: ${err.message}` : String(err));
 
-  // Load nodes whenever the label or token changes.
+  // Load nodes whenever the label, token or slider date changes. The short
+  // delay stops a dragged slider from sending a request per pixel. In the
+  // "All" view the slider redraws the graph as it was on that day.
   useEffect(() => {
     let active = true;
-    setIsLoading(true);
-    setSelected(null);
-    setError(null);
+    const timer = setTimeout(() => {
+      setIsLoading(true);
+      setSelected(null);
+      setError(null);
 
-    apiGet<GraphNodesResponse>("graph/nodes", {
-      token,
-      params: { type: label, limit: 100 },
-    })
-      .then((data) => {
-        if (!active) return;
-        setNodes(data.nodes ?? []);
-        setTotal(data.total ?? 0);
-        setLinks(
-          (data.links ?? []).map((link) => ({
-            source: String(link.source),
-            target: String(link.target),
-          }))
-        );
+      apiGet<GraphNodesResponse>("graph/nodes", {
+        token,
+        params: {
+          type: label,
+          limit: 100,
+          ...(label === "All" ? { at: `${at}T23:59:59Z` } : {}),
+        },
       })
-      .catch((err) => active && fail(err))
-      .finally(() => active && setIsLoading(false));
+        .then((data) => {
+          if (!active) return;
+          setNodes(data.nodes ?? []);
+          setTotal(data.total ?? 0);
+          setLinks(
+            (data.links ?? []).map((link) => ({
+              source: String(link.source),
+              target: String(link.target),
+            }))
+          );
+        })
+        .catch((err) => active && fail(err))
+        .finally(() => active && setIsLoading(false));
+    }, 250);
 
     return () => {
       active = false;
+      clearTimeout(timer);
     };
-  }, [label, token]);
+  }, [label, token, at]);
 
   // Track the graph container width so the canvas fills the card.
   useEffect(() => {

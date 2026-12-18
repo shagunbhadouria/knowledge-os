@@ -50,6 +50,7 @@ Decision Log.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -224,18 +225,16 @@ async def list_nodes(
     ),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
+    at: datetime | None = Query(
+        None,
+        description="With type=All: show the graph as it was at this ISO-8601 time",
+    ),
 ) -> Envelope[GraphNodesResponse]:
     """Paginated node listing by type. Rate limit: 60/min (Blueprint
     2.4). `type=All` returns every viewable type with the links among them.
     """
     if type == "All":
-        view_nodes, view_total, view_links = await graph_view.build_graph_view(limit)
-        view = GraphNodesResponse(
-            nodes=view_nodes,
-            total=view_total,
-            links=view_links,
-            relationships=view_links,
-        )
+        view = await graph_view.graph_view_response(limit, at)
         return Envelope.ok(view, request_id=request.state.request_id)
 
     properties_list, total = await repository.list_nodes_by_label(
