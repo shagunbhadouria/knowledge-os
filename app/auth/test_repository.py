@@ -114,6 +114,27 @@ async def test_upsert_user_from_google_upserts_and_returns_document() -> None:
     assert kwargs["return_document"] is True
 
 
+async def test_find_user_name_by_google_sub_returns_stored_name() -> None:
+    collection = MagicMock()
+    collection.find_one = AsyncMock(return_value={"name": "Priya Sharma"})
+
+    with patch.object(repository, "get_users_collection", return_value=collection):
+        name = await repository.find_user_name_by_google_sub("sub-123")
+
+    assert name == "Priya Sharma"
+    collection.find_one.assert_awaited_once_with({"google_sub": "sub-123"}, {"name": 1})
+
+
+async def test_find_user_name_by_google_sub_returns_empty_when_missing() -> None:
+    collection = MagicMock()
+    collection.find_one = AsyncMock(return_value=None)
+
+    with patch.object(repository, "get_users_collection", return_value=collection):
+        name = await repository.find_user_name_by_google_sub("missing")
+
+    assert name == ""
+
+
 async def test_ensure_indexes_creates_unique_index_on_google_sub() -> None:
     collection = MagicMock()
     collection.create_index = AsyncMock()

@@ -232,6 +232,9 @@ class GeneratedDocument(BaseModel):
     id: str
     doc_type: str
     trust_tier: str
+    # Person the document is about. KTD rows store the canonical Entity name
+    # here; older rows may not set it, so it stays optional.
+    subject_entity_id: str | None = None
     approvals_received: int
     # Set only once a KTD is promoted at KTD_APPROVALS_REQUIRED approvals
     # (Blueprint 2.3's generated_documents.verified_at column).

@@ -1,17 +1,18 @@
 /**
- * App shell: dev-token login box plus three tabs (Query, Graph, Dashboard).
+ * App shell: Google sign-in plus three tabs (Query, Graph, Dashboard).
  *
- * The token is pasted once, kept in localStorage (`auth_token`) and handed
- * to each tab as a prop. Every tab sends it as `Authorization: Bearer ...`.
+ * The bearer token is kept in localStorage (`auth_token`) after the Google
+ * OAuth redirect exchanges the code. Every tab sends it as
+ * `Authorization: Bearer ...`.
  */
 
 import { useEffect, useState } from "react";
-import type { FormEvent } from "react";
 
 import {
   API_BASE_URL,
   apiPost,
   clearStoredToken,
+  formatApiError,
   getStoredToken,
   setStoredToken,
 } from "./apiClient";
@@ -31,16 +32,12 @@ const TABS: { id: Tab; label: string }[] = [
 export function App() {
   const [tab, setTab] = useState<Tab>("query");
   const [token, setToken] = useState<string | null>(null);
-  const [tokenInput, setTokenInput] = useState("");
   const [authError, setAuthError] = useState<string | null>(null);
 
   // Read the saved token once on mount.
   useEffect(() => {
     const saved = getStoredToken();
-    if (saved) {
-      setToken(saved);
-      setTokenInput(saved);
-    }
+    if (saved) setToken(saved);
   }, []);
 
   // Handle the Google OAuth redirect: exchange the returned code for a session.
@@ -52,24 +49,18 @@ export function App() {
     let cancelled = false;
     (async () => {
       try {
-        const data = await apiPost<{ token: string }>(
-          "auth/google",
-          { code }
-        );
+        const data = await apiPost<{ token: string }>("auth/google", { code });
         if (cancelled) return;
         if (data?.token) {
           setStoredToken(data.token);
           setToken(data.token);
-          setTokenInput(data.token);
           setAuthError(null);
         } else {
-          setAuthError("Sign-in did not return a token. Please try again.");
+          setAuthError("Sign-in did not return a token. Try again.");
         }
       } catch (error) {
         if (cancelled) return;
-        setAuthError(
-          error instanceof Error ? error.message : "Sign-in failed. Please try again."
-        );
+        setAuthError(`Sign-in failed. ${formatApiError(error)}`);
       } finally {
         // Clean the code from the URL without reloading.
         const url = new URL(window.location.href);
@@ -86,22 +77,29 @@ export function App() {
     };
   }, []);
 
-  const saveToken = (event: FormEvent) => {
-    event.preventDefault();
-    const trimmed = tokenInput.trim();
-    if (!trimmed) {
-      clearStoredToken();
-      setToken(null);
+  const signIn = () => {
+    const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
+    if (!clientId) {
+      setAuthError(
+        "Google sign-in is not configured. Set VITE_GOOGLE_CLIENT_ID, then try again."
+      );
       return;
     }
-    setStoredToken(trimmed);
-    setToken(trimmed);
+    setAuthError(null);
+    const redirectUri = `${window.location.origin}/auth/callback`;
+    const scope = "openid email profile";
+    const url = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(
+      clientId
+    )}&redirect_uri=${encodeURIComponent(
+      redirectUri
+    )}&response_type=code&scope=${encodeURIComponent(scope)}`;
+    window.location.href = url;
   };
 
   const signOut = () => {
     clearStoredToken();
     setToken(null);
-    setTokenInput("");
+    setAuthError(null);
   };
 
   const who = signedInAs(token);
@@ -110,84 +108,49 @@ export function App() {
     <div className="min-h-screen bg-gray-50 text-gray-900">
       <header className="border-b border-gray-200 bg-white">
         <div className="mx-auto flex max-w-6xl flex-col gap-4 p-4">
-          <div className="flex flex-wrap items-baseline gap-3">
-            <h1 className="text-xl font-semibold">OmniRAG</h1>
-            <span className="text-xs text-muted-foreground">
-              API: <code className="rounded bg-gray-100 px-1">{API_BASE_URL}</code>
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {token && (
-              <span className="text-sm text-success-600">
-                Signed in as {who ?? "dev token"}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-baseline gap-3">
+              <h1 className="text-xl font-semibold">OmniRAG</h1>
+              <span className="text-xs text-muted-foreground">
+                API:{" "}
+                <code className="rounded bg-gray-100 px-1">{API_BASE_URL}</code>
               </span>
-            )}
-            {!token && (
-            <button
-              type="button"
-              onClick={() => {
-                const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
-                if (!clientId) {
-                  alert("Google client ID not configured. Set VITE_GOOGLE_CLIENT_ID.");
-                  return;
-                }
-                const redirectUri = `${window.location.origin}/auth/callback`;
-                const scope = "openid email profile";
-                const url = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(
-                  clientId
-                )}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=${encodeURIComponent(
-                  scope
-                )}`;
-                window.location.href = url;
-              }}
-              className="rounded bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700"
-            >
-              Sign in with Google
-            </button>
-            )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              {token ? (
+                <>
+                  <span className="text-sm text-success-600">
+                    Signed in as {who ?? "your Google account"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={signOut}
+                    className="rounded border border-gray-300 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-primary-500"
+                  >
+                    Sign out
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={signIn}
+                  className="rounded bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-primary-500"
+                >
+                  Sign in with Google
+                </button>
+              )}
+            </div>
           </div>
 
           {authError && (
-            <p className="rounded border-l-4 border-error-600 bg-error-50 p-3 text-sm text-error-600">
+            <p
+              role="alert"
+              className="rounded border-l-4 border-error-600 bg-error-50 p-3 text-sm text-error-600"
+            >
               {authError}
             </p>
           )}
-
-          <form onSubmit={saveToken} className="flex flex-wrap items-end gap-2">
-            <label className="flex-1 min-w-[260px]">
-              <span className="mb-1 block text-xs text-muted-foreground">
-                Dev token (from scripts/dev_token.py)
-              </span>
-              <input
-                type="password"
-                value={tokenInput}
-                onChange={(event) => setTokenInput(event.target.value)}
-                placeholder="Paste the JWT here"
-                autoComplete="off"
-                spellCheck={false}
-                className="w-full rounded border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
-              />
-            </label>
-            <button
-              type="submit"
-              className="rounded bg-primary-600 px-4 py-2 text-sm text-white hover:bg-primary-700"
-            >
-              Save token
-            </button>
-            <button
-              type="button"
-              onClick={signOut}
-              className="rounded border border-gray-300 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50"
-            >
-              Sign out
-            </button>
-            <span
-              className={`pb-2 text-xs ${token ? "text-success-600" : "text-error-600"}`}
-            >
-              {token ? "Token saved" : "No token"}
-            </span>
-          </form>
 
           <nav className="flex gap-1" aria-label="Tabs">
             {TABS.map((item) => (
@@ -196,7 +159,7 @@ export function App() {
                 type="button"
                 onClick={() => setTab(item.id)}
                 aria-current={tab === item.id ? "page" : undefined}
-                className={`rounded-t px-4 py-2 text-sm ${
+                className={`rounded-t px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 ${
                   tab === item.id
                     ? "border-b-2 border-primary-600 font-medium text-primary-700"
                     : "text-muted-foreground hover:text-gray-900"
@@ -210,16 +173,21 @@ export function App() {
       </header>
 
       <main className="mx-auto max-w-6xl p-4">
-        {!token && (
-          <p className="mb-4 rounded border-l-4 border-warning-600 bg-warning-50 p-3 text-sm text-warning-600">
-            Paste a dev token above. Protected endpoints answer 401 UNAUTHORIZED
-            without it.
-          </p>
+        {!token ? (
+          <section className="card p-6 text-sm">
+            <h2 className="text-base font-medium">Sign in to continue</h2>
+            <p className="mt-1 text-muted-foreground">
+              Sign in with Google to ask questions, browse the graph and
+              approve documents.
+            </p>
+          </section>
+        ) : (
+          <>
+            {tab === "query" && <QueryInterface token={token} />}
+            {tab === "graph" && <KnowledgeGraph token={token} />}
+            {tab === "dashboard" && <Dashboard token={token} />}
+          </>
         )}
-
-        {tab === "query" && <QueryInterface token={token} />}
-        {tab === "graph" && <KnowledgeGraph token={token} />}
-        {tab === "dashboard" && <Dashboard token={token} />}
       </main>
     </div>
   );

@@ -19,6 +19,7 @@ from pydantic import BaseModel
 
 from app.auth.dependencies import require_auth
 from app.auth.jwt_service import AccessTokenClaims
+from app.auth.repository import find_user_name_by_google_sub
 from app.database.mongo_repository import list_generated_documents
 from app.database.mongodb import get_generated_documents_collection
 from app.shared.constants import KTD_APPROVALS_REQUIRED
@@ -58,10 +59,14 @@ def _document_out(doc: dict[str, Any]) -> GeneratedDocument:
     """
 
     verified_at = doc.get("verified_at")
+    subject_entity_id = doc.get("subject_entity_id")
     return GeneratedDocument(
         id=str(doc.get("_id", "")),
         doc_type=str(doc.get("doc_type", "")),
         trust_tier=str(doc.get("trust_tier", "")),
+        subject_entity_id=(
+            None if subject_entity_id is None else str(subject_entity_id)
+        ),
         approvals_received=int(doc.get("approvals_received", 0)),
         verified_at=None if verified_at is None else str(verified_at),
     )
@@ -113,6 +118,27 @@ def _reject_duplicate(doc: dict[str, Any], user_id: str) -> None:
             raise AlreadyApprovedError("User has already approved this document")
 
 
+async def _claim_candidates(claims: Any) -> set[str]:
+    """Identities that may match a contributor, including the stored user name."""
+
+    candidates = {
+        str(value)
+        for value in (
+            getattr(claims, "user_id", ""),
+            getattr(claims, "email", ""),
+            getattr(claims, "name", ""),
+        )
+        if value
+    }
+    if not getattr(claims, "name", ""):
+        user_name = await find_user_name_by_google_sub(
+            str(getattr(claims, "user_id", ""))
+        )
+        if user_name:
+            candidates.add(user_name)
+    return candidates
+
+
 async def _enforce_top3(doc: dict[str, Any], claims: Any) -> None:
     """Reject an approver who is not in the document's top-3 contributors."""
 
@@ -124,15 +150,7 @@ async def _enforce_top3(doc: dict[str, Any], claims: Any) -> None:
     driver = _get_neo4j_driver()
     if driver is None:
         return
-    candidates = {
-        str(value)
-        for value in (
-            getattr(claims, "user_id", ""),
-            getattr(claims, "email", ""),
-            getattr(claims, "name", ""),
-        )
-        if value
-    }
+    candidates = await _claim_candidates(claims)
     async with driver.session() as session:
         result = await session.run(
             "MATCH (e:Entity {canonical_name: $name})-"
