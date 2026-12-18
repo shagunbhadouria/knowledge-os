@@ -68,6 +68,11 @@ def build_citations(fused: list[dict[str, Any]]) -> list[dict[str, Any]]:
 _EVIDENCE_PREFIXES = ("source:", "decision:")
 _WORD = re.compile(r"[a-z0-9]{4,}")
 _MIN_SHARED_WORDS = 2
+# A record is cited only when it covers a good share of what the answer says,
+# and at least half as much as the best-matching record. Everyday words such
+# as "because" or "decided" then cannot pull in an unrelated record.
+_MIN_COVERAGE = 0.3
+_RELATIVE_COVERAGE = 0.5
 
 
 def _words(text: str) -> set[str]:
@@ -79,19 +84,24 @@ def _evidence_citations(
 ) -> list[dict[str, Any]]:
     """Cite only the records that back the answer.
 
-    Concept names are labels, not evidence, and a retrieved record the answer
-    never mentions is not a citation. When nothing qualifies the full list is
-    kept so a concept-only answer still shows where it came from.
+    Concept names are labels, not evidence. When nothing qualifies the full
+    list is kept so a concept-only answer still shows where it came from.
     """
 
     answer_words = _words(answer)
-    backing = [
-        c
-        for c in citations
-        if c["source_id"].startswith(_EVIDENCE_PREFIXES)
-        and len(_words(c["excerpt"]) & answer_words) >= _MIN_SHARED_WORDS
-    ]
-    return backing or citations
+    if not answer_words:
+        return citations
+    scored: list[tuple[float, dict[str, Any]]] = []
+    for citation in citations:
+        if not citation["source_id"].startswith(_EVIDENCE_PREFIXES):
+            continue
+        shared = len(_words(citation["excerpt"]) & answer_words)
+        if shared >= _MIN_SHARED_WORDS:
+            scored.append((shared / len(answer_words), citation))
+    if not scored:
+        return citations
+    cutoff = max(_MIN_COVERAGE, _RELATIVE_COVERAGE * max(c for c, _ in scored))
+    return [citation for coverage, citation in scored if coverage >= cutoff]
 
 
 def _extractive_answer(fused: list[dict[str, Any]]) -> str:
