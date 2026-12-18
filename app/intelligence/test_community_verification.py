@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -60,6 +60,26 @@ async def test_top_three_contributor_may_approve() -> None:
         )
 
 
+async def test_claim_without_name_uses_stored_user_name() -> None:
+    rows = [
+        {"entity": "Priya Sharma", "score": 0.9},
+        {"entity": "Arjun Mehta", "score": 0.7},
+        {"entity": "Sam Wilson", "score": 0.5},
+    ]
+    doc = {"subject_entity_id": "MongoDB"}
+    claims = SimpleNamespace(user_id="google-sub-1", email="priya@example.com")
+
+    with (
+        patch("app.database.neo4j.get_driver", return_value=_Driver(rows)),
+        patch.object(
+            community_verification,
+            "find_user_name_by_google_sub",
+            new=AsyncMock(return_value="Priya Sharma"),
+        ),
+    ):
+        await community_verification._enforce_top3(doc, claims)
+
+
 async def test_other_user_is_rejected() -> None:
     rows = [
         {"entity": "Priya Sharma", "score": 0.9},
@@ -77,3 +97,24 @@ async def test_other_user_is_rejected() -> None:
         )
 
     assert exc.value.message == "Only the top-3 contributors may approve this document."
+
+
+def test_document_out_includes_subject_person() -> None:
+    out = community_verification._document_out(
+        {
+            "_id": "doc-1",
+            "doc_type": "knowledge_transfer",
+            "trust_tier": "ai_draft",
+            "subject_entity_id": "Priya Sharma",
+            "approvals_received": 0,
+        }
+    )
+
+    assert out.subject_entity_id == "Priya Sharma"
+    assert out.approvals_received == 0
+
+
+def test_document_out_allows_missing_subject_person() -> None:
+    out = community_verification._document_out({"_id": "doc-2"})
+
+    assert out.subject_entity_id is None
