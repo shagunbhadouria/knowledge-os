@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "demo_reset.py"
@@ -33,6 +36,34 @@ def test_refuses_when_node_env_is_not_development() -> None:
     assert "embeddings" in output
     assert "raw_events" in output
     assert "generated_documents" in output
+
+
+def _make(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["make", *args],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
+def test_make_target_refuses_without_yes_arg() -> None:
+    result = _make(["demo-reset"])
+    output = result.stdout + result.stderr
+    assert result.returncode != 0
+    assert "Refusing" in output
+    assert "docker compose" not in output
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
+def test_make_target_passes_yes_when_asked() -> None:
+    result = _make(["-n", "demo-reset", "ARGS=--yes"])
+    output = result.stdout + result.stderr
+    assert result.returncode == 0
+    assert "scripts/demo_reset.py --yes" in output
+    assert "NODE_ENV=development" in output
 
 
 def test_refuses_without_yes_flag() -> None:

@@ -1,6 +1,8 @@
 ## 2026-12-19 — fix(demo): reset command, sign-in redirect, evidence names and difference docs
 
-Built: `make demo-reset` runs `scripts/demo_reset.py --yes`. The script
+Built: `make demo-reset ARGS=--yes` runs `scripts/demo_reset.py --yes` with
+`NODE_ENV=development`. The target refuses when `ARGS=--yes` is missing and
+never adds the flag itself. The script
 refuses unless `NODE_ENV=development` and `--yes` is given, prints the exact
 Neo4j node/relationship counts, MongoDB collection counts and Redis stream
 lengths first, then deletes only OmniRAG graph nodes, `embeddings`,
@@ -15,10 +17,12 @@ reserves 300px of empty space. `docs/OmniRAG-Blueprint-v2.md` now records the
 current differences: NVIDIA instead of Groq, the Python-side vector fallback,
 no APOC, and tool choice that is not LLM-driven.
 
-Decision: the Make target passes `--yes` for convenience in development; the
-underlying script still refuses without the flag and refuses any non-development
-`NODE_ENV`. `make demo-reset` was not run here because it deletes data; only
-the two refusal paths were tested.
+Decision: the caller gives the flag (`ARGS=--yes`), so a bare `make demo-reset`
+cannot delete data. The script also refuses any non-development `NODE_ENV`.
+`make demo-reset ARGS=--yes` was not run here because it deletes data; only the
+refusal paths were tested. The body of `docs/OmniRAG-Blueprint-v2.md` now
+describes the current system too: NVIDIA instead of Groq, the Python-side
+vector fallback, no APOC, and tool choice by routing instead of the model.
 
 Checked: `ruff check`, `ruff format --check`, `mypy app`, and unit tests
 including `tests/test_demo_reset.py` and `app/ingestion/test_slack_users.py`
