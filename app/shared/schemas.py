@@ -251,6 +251,19 @@ class DocumentApprovalResponse(BaseModel):
     verified: bool
 
 
+class DocumentApproval(BaseModel):
+    user_id: str
+    approver_name: str
+    approved_at: str
+
+
+class DocumentDetailResponse(BaseModel):
+    document: GeneratedDocument
+    content: str
+    approvals_required: int
+    approvals: list[DocumentApproval]
+
+
 class WorkspaceStatusResponse(BaseModel):
     entity_count: int
     decision_count: int

@@ -14,7 +14,7 @@ import {
   ApiRequestError,
   formatApiError,
 } from "../../apiClient";
-import { formatShortDate, humanize } from "../../format";
+import { formatDateTime, formatShortDate, humanize } from "../../format";
 import { common, dot, documents as docTokens, team } from "../../tokens";
 
 export interface WorkspaceStatus {
@@ -61,6 +61,19 @@ export interface DocumentApprovalResponse {
   document: GeneratedDocument;
   approvals_received: number;
   verified: boolean;
+}
+
+export interface DocumentApprovalDetail {
+  user_id: string;
+  approver_name: string;
+  approved_at: string;
+}
+
+export interface DocumentDetailResponse {
+  document: GeneratedDocument;
+  content: string;
+  approvals_required: number;
+  approvals: DocumentApprovalDetail[];
 }
 
 export interface Expert {
@@ -463,6 +476,8 @@ export function Documents({ token, onOpenAsk }: DocumentsProps) {
   const [documents, setDocuments] = useState<GeneratedDocument[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<DocumentDetailResponse | null>(null);
+  const [isDetailLoading, setIsDetailLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const requestRef = useRef(0);
@@ -519,14 +534,49 @@ export function Documents({ token, onOpenAsk }: DocumentsProps) {
             document.id === id ? data.document : document
           )
         );
+        setDetail((previous) =>
+          previous && previous.document.id === id
+            ? { ...previous, document: data.document }
+            : previous
+        );
         setNotice(
           data.verified
             ? `Approved. ${data.approvals_received} of ${APPROVALS_REQUIRED} approvals received. The document is now community verified.`
             : `Approved. ${data.approvals_received} of ${APPROVALS_REQUIRED} approvals received.`
         );
+        if (detail?.document.id === id) {
+          apiGet<DocumentDetailResponse>(
+            `documents/${encodeURIComponent(id)}`,
+            { token }
+          )
+            .then((fresh) => setDetail(fresh))
+            .catch((err) =>
+              setError(
+                `Could not refresh the document. ${formatApiError(err)}`
+              )
+            );
+        }
       })
       .catch((err) => setError(formatApprovalError(err)))
       .finally(() => setApprovingId(null));
+  };
+
+  const openDocument = (id: string) => {
+    if (!token) {
+      setError("Sign in first. Reading a document needs an account.");
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    setIsDetailLoading(true);
+    apiGet<DocumentDetailResponse>(`documents/${encodeURIComponent(id)}`, {
+      token,
+    })
+      .then((data) => setDetail(data))
+      .catch((err) =>
+        setError(`Could not load the document. ${formatApiError(err)}`)
+      )
+      .finally(() => setIsDetailLoading(false));
   };
 
   return (
@@ -560,7 +610,81 @@ export function Documents({ token, onOpenAsk }: DocumentsProps) {
         </p>
       )}
 
-      {isLoading && documents.length === 0 ? (
+      {isDetailLoading ? (
+        <div className={docTokens.placeholder}>Loading document...</div>
+      ) : detail ? (
+        <article className={docTokens.detail}>
+          <div className={docTokens.detailHeader}>
+            <div>
+              <h2 className={docTokens.detailTitle}>
+                {humanize(detail.document.doc_type || "document")}
+                {detail.document.subject_entity_id
+                  ? ` for ${detail.document.subject_entity_id}`
+                  : ""}
+              </h2>
+              <p className={docTokens.detailMeta}>
+                {trustTierLabel(detail.document.trust_tier)} ·{" "}
+                {detail.document.approvals_received} of{" "}
+                {detail.approvals_required} approvals
+                {detail.document.verified_at
+                  ? ` · verified ${formatShortDate(detail.document.verified_at)}`
+                  : ""}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setDetail(null);
+                setError(null);
+                setNotice(null);
+              }}
+              className={docTokens.readButton}
+            >
+              Back to list
+            </button>
+          </div>
+
+          <p className={docTokens.detailSubheading}>Document text</p>
+          <div className={docTokens.detailContent}>
+            {detail.content || "This document has no text."}
+          </div>
+
+          <p className={docTokens.detailSubheading}>Approvals</p>
+          {detail.approvals.length > 0 ? (
+            <ul className={docTokens.approvalList}>
+              {detail.approvals.map((approval) => (
+                <li key={`${approval.user_id}-${approval.approved_at}`}>
+                  {approval.approver_name}{" "}
+                  <span className={docTokens.approvalMeta}>
+                    · approved {formatDateTime(approval.approved_at)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className={docTokens.approvalMeta}>No approvals yet.</p>
+          )}
+
+          <div className={docTokens.detailActions}>
+            {detail.document.verified_at ||
+            detail.document.approvals_received >=
+              detail.approvals_required ? (
+              <span className={docTokens.approvedText}>Approved</span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => approve(detail.document.id)}
+                disabled={approvingId === detail.document.id}
+                className={docTokens.approveButton}
+              >
+                {approvingId === detail.document.id
+                  ? "Approving..."
+                  : "Approve"}
+              </button>
+            )}
+          </div>
+        </article>
+      ) : isLoading && documents.length === 0 ? (
         <div className={docTokens.placeholder}>Loading documents...</div>
       ) : documents.length === 0 ? (
         <div className={docTokens.placeholder}>
@@ -591,9 +715,6 @@ export function Documents({ token, onOpenAsk }: DocumentsProps) {
           </div>
 
           {documents.map((document) => {
-            const approved =
-              Boolean(document.verified_at) ||
-              document.approvals_received >= APPROVALS_REQUIRED;
             const person =
               document.subject_entity_id?.trim() ||
               "Person not provided by the server";
@@ -637,20 +758,13 @@ export function Documents({ token, onOpenAsk }: DocumentsProps) {
                 </div>
 
                 <div className={docTokens.actionCell}>
-                  {approved ? (
-                    <span className={docTokens.approvedText}>Approved</span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => approve(document.id)}
-                      disabled={approvingId === document.id}
-                      className={docTokens.approveButton}
-                    >
-                      {approvingId === document.id
-                        ? "Approving..."
-                        : "Approve"}
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => openDocument(document.id)}
+                    className={docTokens.readButton}
+                  >
+                    Read
+                  </button>
                 </div>
               </article>
             );

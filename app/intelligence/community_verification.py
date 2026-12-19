@@ -6,6 +6,7 @@ Each user can only approve once per document (ALREADY_APPROVED on repeat).
 
 API endpoints:
   GET    /documents?type=knowledge_transfer&status=ai_draft
+  GET    /documents/{document_id}
   POST   /documents/{document_id}/approve
 """
 
@@ -27,7 +28,9 @@ from app.shared.errors import NotFoundError, OmniRAGError, ValidationError
 from app.shared.limiter import limiter
 from app.shared.logger import get_logger
 from app.shared.schemas import (
+    DocumentApproval,
     DocumentApprovalResponse,
+    DocumentDetailResponse,
     DocumentsResponse,
     Envelope,
     GeneratedDocument,
@@ -98,6 +101,41 @@ async def list_documents(
     return Envelope.ok(data, request_id=request.state.request_id)
 
 
+async def _approval_out(approval: dict[str, Any]) -> DocumentApproval:
+    """One approval row with the stored person name when one exists."""
+
+    user_id = str(approval.get("user_id", ""))
+    name = await find_user_name_by_google_sub(user_id)
+    return DocumentApproval(
+        user_id=user_id,
+        approver_name=name or user_id,
+        approved_at=str(approval.get("approved_at", "")),
+    )
+
+
+@router.get("/documents/{document_id}", response_model=Envelope[DocumentDetailResponse])
+@limiter.limit("60/minute")
+async def get_document(
+    request: Request, response: Response, claims: _Claims, document_id: str
+) -> Envelope[DocumentDetailResponse]:
+    """Full document text and approvals, so reviewers can read before approving."""
+
+    collection = get_generated_documents_collection()
+    doc = await collection.find_one({"_id": _parse_document_id(document_id)})
+    if doc is None:
+        raise NotFoundError("Document not found")
+    approvals = [
+        await _approval_out(item) for item in doc.get("verification_requests") or []
+    ]
+    data = DocumentDetailResponse(
+        document=_document_out(doc),
+        content=str(doc.get("content", "")),
+        approvals_required=int(doc.get("approvals_required", KTD_APPROVALS_REQUIRED)),
+        approvals=approvals,
+    )
+    return Envelope.ok(data, request_id=request.state.request_id)
+
+
 def _parse_document_id(document_id: str) -> Any:
     """Parse an ObjectId or raise the standard ValidationError."""
 
@@ -153,11 +191,12 @@ async def _enforce_top3(doc: dict[str, Any], claims: Any) -> None:
     candidates = await _claim_candidates(claims)
     async with driver.session() as session:
         result = await session.run(
-            "MATCH (e:Entity {canonical_name: $name})-"
-            "[r:EXPERTISE_IN]->(c:Concept) "
+            "MATCH (subject:Entity {canonical_name: $name})-"
+            "[:EXPERTISE_IN]->(c:Concept) "
+            "MATCH (e:Entity)-[r:EXPERTISE_IN]->(c) "
             "RETURN e.canonical_name AS entity, "
-            "r.contribution_score AS score "
-            "ORDER BY r.contribution_score DESC LIMIT 3",
+            "sum(r.contribution_score) AS score "
+            "ORDER BY score DESC LIMIT 3",
             name=subject_entity_id,
         )
         top3_rows = await result.data()
