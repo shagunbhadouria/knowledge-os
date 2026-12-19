@@ -12,10 +12,9 @@ the script generates a temporary RSA key pair for demo purposes.
 from __future__ import annotations
 
 import os
-import sys
 import re
-import base64
-from datetime import datetime, timedelta, UTC
+import sys
+from datetime import UTC, datetime, timedelta
 
 # Add project root to path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -23,7 +22,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 try:
     import jwt  # PyJWT
 except ImportError:
-    print("ERROR: PyJWT not installed. Run: .venv\\Scripts\\python.exe -m pip install PyJWT")
+    print(
+        "ERROR: PyJWT not installed. "
+        "Run: .venv\\Scripts\\python.exe -m pip install PyJWT"
+    )
     sys.exit(1)
 
 
@@ -33,8 +35,8 @@ def generate_rsa_key_pem() -> tuple[str, str]:
     Returns:
         tuple of (private_key_pem, public_key_pem)
     """
-    from cryptography.hazmat.primitives.asymmetric import rsa
     from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
 
     private_key = rsa.generate_private_key(
         public_exponent=65537,
@@ -47,10 +49,14 @@ def generate_rsa_key_pem() -> tuple[str, str]:
         encryption_algorithm=serialization.NoEncryption(),
     ).decode("utf-8")
 
-    public_key_pem = private_key.public_key().public_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PublicFormat.SubjectPublicKeyInfo,
-    ).decode("utf-8")
+    public_key_pem = (
+        private_key.public_key()
+        .public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        .decode("utf-8")
+    )
 
     return private_key_pem, public_key_pem
 
@@ -66,13 +72,14 @@ def load_private_key() -> str:
     Returns:
         Private key string in PEM format
     """
-    env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env_path = os.path.join(root, ".env")
 
     if not os.path.exists(env_path):
         print("ERROR: .env file not found", file=sys.stderr)
         sys.exit(1)
 
-    with open(env_path, "r", encoding="utf-8") as f:
+    with open(env_path, encoding="utf-8") as f:
         content = f.read()
 
     # Extract JWT_PRIVATE_KEY value
@@ -94,8 +101,9 @@ def load_private_key() -> str:
                 if line.startswith("JWT_PRIVATE_KEY="):
                     value = line.split("=", 1)[1].strip()
                     # Remove surrounding quotes if present
-                    if (value.startswith('"') and value.endswith('"')) or \
-                       (value.startswith("'") and value.endswith("'")):
+                    if (value.startswith('"') and value.endswith('"')) or (
+                        value.startswith("'") and value.endswith("'")
+                    ):
                         value = value[1:-1]
                     private_key = value
                     break
@@ -104,8 +112,6 @@ def load_private_key() -> str:
     if private_key and "replace-me" in private_key:
         print("INFO: Placeholder JWT_PRIVATE_KEY detected, generating temporary key")
         private_key_pem, _ = generate_rsa_key_pem()
-        # Write the generated key back to .env for future use
-        import tempfile
         # Just return the generated key; user can copy it
         return private_key_pem
 

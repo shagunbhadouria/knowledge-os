@@ -84,6 +84,10 @@ _TEST_ENV: dict[str, str] = {
     ),
     "GITHUB_WEBHOOK_SECRET": "test-github-secret",
     "SLACK_SIGNING_SECRET": "test-slack-secret",
+    # Optional Slack identity mapping: empty in unit tests so no test
+    # calls the real Slack API from a developer's .env file.
+    "SLACK_BOT_TOKEN": "",
+    "SLACK_USER_MAP": "",
     "GRAPH_EXPANSION_HOPS": "2",
     "KTD_INACTIVITY_DAYS": "14",
     "FRONTEND_URL": "http://localhost:3000",

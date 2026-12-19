@@ -18,6 +18,7 @@ from app.auth.repository import ensure_indexes as ensure_user_indexes
 from app.auth.routes import router as auth_router
 from app.database import mongodb, neo4j, redis
 from app.entity_resolution import stage2_semantic
+from app.entity_resolution.routes import router as entity_resolution_router
 from app.graph.routes import router as graph_router
 from app.ingestion.lifecycle import start_ingestion, stop_ingestion
 from app.ingestion.privacy_classifier import log_privacy_model_status
@@ -131,6 +132,7 @@ def create_app() -> FastAPI:
     app.include_router(ingestion_router)
     app.include_router(query_router)
     app.include_router(graph_router)
+    app.include_router(entity_resolution_router)
     app.include_router(generated_documents_router)
     app.include_router(intelligence_router)
 

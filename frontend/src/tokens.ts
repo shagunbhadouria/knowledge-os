@@ -323,6 +323,33 @@ export const team = {
     "inline-flex min-h-[40px] items-center justify-center rounded-[2px] border border-[#D2DCD9] bg-[#FFFFFF] px-3 py-2 font-['IBM_Plex_Sans'] text-[12px] leading-[16px] font-medium text-[#162327] transition-colors motion-reduce:transition-none hover:border-[#162327] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C665D]",
 } as const;
 
+export const review = {
+  page: team.page,
+  header: team.header,
+  title: team.title,
+  intro:
+    "mt-2 max-w-[68ch] font-['IBM_Plex_Sans'] text-[14px] leading-[20px] text-[#58696F]",
+  refreshButton: team.refreshButton,
+  error: team.error,
+  notice: common.notice,
+  section: team.section,
+  sectionHeader: team.sectionHeader,
+  sectionTitle: team.sectionTitle,
+  sectionCount: team.sectionCount,
+  list: team.peopleList,
+  row: "flex flex-col gap-3 py-4 sm:flex-row sm:items-start sm:justify-between",
+  rowText: "min-w-0",
+  pairName:
+    "font-['IBM_Plex_Sans'] text-[14px] leading-[20px] font-semibold text-[#162327]",
+  pairMeta:
+    "mt-1 font-['IBM_Plex_Sans'] text-[12px] leading-[16px] tabular-nums text-[#58696F]",
+  actions: "flex shrink-0 flex-wrap items-center gap-2",
+  mergeButton: common.buttonPrimary,
+  rejectButton: common.buttonSecondary,
+  undoButton: common.buttonSecondary,
+  placeholder: team.placeholder,
+} as const;
+
 export const documents = {
   page: "mx-auto w-full max-w-[1200px] px-4 py-6 sm:px-6 sm:py-8 lg:px-8",
   header: "flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between",
