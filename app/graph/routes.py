@@ -152,10 +152,11 @@ async def experts_for_concept(
     """
 
     from app.intelligence.expert_router import (
-        find_experts as _find_experts,
+        clamp_contribution_score,
+        gap_risk_for_experts,
     )
     from app.intelligence.expert_router import (
-        gap_risk_for_experts,
+        find_experts as _find_experts,
     )
 
     rows = await _find_experts(concept)
@@ -169,7 +170,9 @@ async def experts_for_concept(
         Expert(
             entity_id=str(row["entity_name"]),
             name=str(row["entity_name"]),
-            contribution_score=float(row["contribution_score"]),
+            contribution_score=clamp_contribution_score(
+                float(row["contribution_score"])
+            ),
         )
         for row in rows
     ]

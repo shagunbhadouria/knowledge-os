@@ -168,6 +168,9 @@ EXPERTISE_WEIGHT_SOLUTION = 0.8
 EXPERTISE_WEIGHT_CONTEXT = 0.4
 EXPERTISE_WEIGHT_QUESTION = 0.2
 EXPERTISE_WEIGHT_NOISE = 0.0
+# Contribution scores use one 0-100 scale. Each event adds its message-type
+# weight (1.0 decision, 0.8 solution, 0.4 context, 0.2 question, 0 noise)
+# and the total stops at this maximum.
 EXPERTISE_SCORE_MAX = 100.0
 
 # --- Graph writer content limits (Blueprint 2.3: source.content_preview is

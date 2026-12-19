@@ -300,6 +300,8 @@ export const team = {
     "font-['IBM_Plex_Sans'] text-[20px] leading-[28px] font-medium text-[#162327]",
   sectionCount:
     "font-['IBM_Plex_Sans'] text-[12px] leading-[16px] tabular-nums text-[#58696F]",
+  sectionNote:
+    "mt-3 max-w-[68ch] font-['IBM_Plex_Sans'] text-[12px] leading-[16px] text-[#58696F]",
   peopleList: "mt-4 divide-y divide-[#D2DCD9] border-b border-[#D2DCD9]",
   personRow: "py-4",
   personName:
