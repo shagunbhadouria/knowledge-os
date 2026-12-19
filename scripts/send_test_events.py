@@ -376,7 +376,7 @@ def _command_privacy(args: argparse.Namespace) -> dict[str, Any]:
         external_id=external_id,
     )
     text_check = _cypher(
-        "MATCH (n) UNWIND keys(n) AS k "
+        "MATCH (n) UNWIND keys(n) AS k WITH n, k "
         "WHERE toString(n[k]) CONTAINS 'medical diagnosis' "
         "RETURN count(DISTINCT n) AS matches"
     )

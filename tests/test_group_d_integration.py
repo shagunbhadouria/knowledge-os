@@ -321,7 +321,7 @@ async def test_d3_sensitive_hr_message_never_reaches_graph_or_nvidia(
     async with driver.session() as session:
         record = await (
             await session.run(
-                "MATCH (n) UNWIND keys(n) AS k "
+                "MATCH (n) UNWIND keys(n) AS k WITH n, k "
                 "WHERE any(s IN ['medical', 'salary', 'termination'] "
                 "WHERE toString(n[k]) CONTAINS s) RETURN count(DISTINCT n) AS c"
             )
