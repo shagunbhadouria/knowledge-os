@@ -189,7 +189,7 @@ async def test_d1_contradiction_links_both_sources_and_lowers_confidence() -> No
         records = await (
             await session.run(
                 "MATCH (x:Contradiction)-[r:CONTRADICTS]->(c:Concept) "
-                "MATCH (c)<-[:MENTIONED_IN]-(s:Source) "
+                "MATCH (c)-[:MENTIONED_IN]->(s:Source) "
                 "RETURN x.type AS type, x.description AS description, "
                 "collect(DISTINCT c.name) AS concepts, "
                 "collect(DISTINCT s.external_id) AS sources"
@@ -321,8 +321,9 @@ async def test_d3_sensitive_hr_message_never_reaches_graph_or_nvidia(
     async with driver.session() as session:
         record = await (
             await session.run(
-                "MATCH (n) WHERE any(s IN ['medical', 'salary', 'termination'] "
-                "WHERE toString(n) CONTAINS s) RETURN count(n) AS c"
+                "MATCH (n) UNWIND keys(n) AS k "
+                "WHERE any(s IN ['medical', 'salary', 'termination'] "
+                "WHERE toString(n[k]) CONTAINS s) RETURN count(DISTINCT n) AS c"
             )
         ).single()
         total = await (await session.run("MATCH (n) RETURN count(n) AS c")).single()

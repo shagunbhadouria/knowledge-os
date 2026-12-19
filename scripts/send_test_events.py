@@ -306,7 +306,7 @@ def _command_contradiction(args: argparse.Namespace) -> dict[str, Any]:
     after = _query(base, token, "Which database do we use for payments?")
     cypher = _cypher(
         "MATCH (x:Contradiction)-[:CONTRADICTS]->(c:Concept) "
-        "MATCH (c)<-[:MENTIONED_IN]-(s:Source) "
+        "MATCH (c)-[:MENTIONED_IN]->(s:Source) "
         "RETURN x.type AS type, x.description AS description, "
         "collect(DISTINCT c.name) AS concepts, "
         "collect(DISTINCT s.external_id) AS sources"
@@ -376,8 +376,9 @@ def _command_privacy(args: argparse.Namespace) -> dict[str, Any]:
         external_id=external_id,
     )
     text_check = _cypher(
-        "MATCH (n) WHERE any(k IN keys(n) WHERE toString(n[k]) "
-        "CONTAINS 'medical diagnosis') RETURN count(n) AS matches"
+        "MATCH (n) UNWIND keys(n) AS k "
+        "WHERE toString(n[k]) CONTAINS 'medical diagnosis' "
+        "RETURN count(DISTINCT n) AS matches"
     )
     return {
         "webhook": response,
