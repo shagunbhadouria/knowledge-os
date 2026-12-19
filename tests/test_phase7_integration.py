@@ -437,13 +437,13 @@ def test_expertise_in_edges_written():
 
     # (entity, concept, contribution_score) for each seeded edge
     expected = [
-        ("Priya Sharma", "PostgreSQL", 0.9),
-        ("Priya Sharma", "MongoDB", 0.7),
-        ("Priya Sharma", "Google OAuth", 0.6),
-        ("Arjun Mehta", "JWT auth", 0.8),
-        ("Arjun Mehta", "deployment pipeline", 0.7),
-        ("Sam Wilson", "JWT auth", 0.5),
-        ("Divya Rao", "Google OAuth", 0.4),
+        ("Priya Sharma", "PostgreSQL", 90.0),
+        ("Priya Sharma", "MongoDB", 70.0),
+        ("Priya Sharma", "Google OAuth", 60.0),
+        ("Arjun Mehta", "JWT auth", 80.0),
+        ("Arjun Mehta", "deployment pipeline", 70.0),
+        ("Sam Wilson", "JWT auth", 50.0),
+        ("Divya Rao", "Google OAuth", 40.0),
     ]
     actual = [(e[0], e[1], e[2]) for e in _EXPERTISE_IN_EDGES]
     assert actual == expected

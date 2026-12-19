@@ -137,14 +137,15 @@ SET r.contribution_score = $contribution_score,
 # EXPERTISE_IN edges: Entity -> Concept contributions.
 # Idempotent MERGE, parameterised Cypher. Uses ONLY concepts that exist
 # in the seed: PostgreSQL, MongoDB, Google OAuth, JWT auth, deployment pipeline.
+# Scores use the same 0-100 scale as live writes (EXPERTISE_SCORE_MAX).
 _EXPERTISE_IN_EDGES = [
-    ("Priya Sharma", "PostgreSQL", 0.9, 3, _T3),
-    ("Priya Sharma", "MongoDB", 0.7, 2, _T2),
-    ("Priya Sharma", "Google OAuth", 0.6, 1, _T1),
-    ("Arjun Mehta", "JWT auth", 0.8, 4, _T1),
-    ("Arjun Mehta", "deployment pipeline", 0.7, 3, _T2),
-    ("Sam Wilson", "JWT auth", 0.5, 2, _T2),
-    ("Divya Rao", "Google OAuth", 0.4, 1, _T1),
+    ("Priya Sharma", "PostgreSQL", 90.0, 3, _T3),
+    ("Priya Sharma", "MongoDB", 70.0, 2, _T2),
+    ("Priya Sharma", "Google OAuth", 60.0, 1, _T1),
+    ("Arjun Mehta", "JWT auth", 80.0, 4, _T1),
+    ("Arjun Mehta", "deployment pipeline", 70.0, 3, _T2),
+    ("Sam Wilson", "JWT auth", 50.0, 2, _T2),
+    ("Divya Rao", "Google OAuth", 40.0, 1, _T1),
 ]
 
 
