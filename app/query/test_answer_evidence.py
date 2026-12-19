@@ -75,6 +75,33 @@ def test_everyday_shared_words_do_not_cite_an_unrelated_record() -> None:
     assert result["confidence_breakdown"]["source_count"] == 1
 
 
+def test_contradiction_penalty_lowers_confidence_and_source_count() -> None:
+    source = _node("source:slack:payments", "we use PostgreSQL for payments")
+    concept = {
+        "id": "concept:payments",
+        "text": "payments",
+        "properties": {"contradiction_count": 1},
+    }
+    result = build_answer(
+        fused=[concept, source],
+        query_type="FACTUAL",
+        agents_used=[],
+        llm_answer="we use PostgreSQL for payments",
+    )
+
+    assert result["confidence_breakdown"]["source_count"] == 1
+    assert result["confidence_breakdown"]["contradiction_penalty"] == 0.15
+    assert result["confidence"] == 0.45
+    agreed = build_answer(
+        fused=[source],
+        query_type="FACTUAL",
+        agents_used=[],
+        llm_answer="we use PostgreSQL for payments",
+    )
+    assert agreed["confidence"] == 0.6
+    assert result["confidence"] < agreed["confidence"]
+
+
 def test_two_records_that_both_back_the_answer_are_both_cited() -> None:
     result = build_answer(
         fused=[

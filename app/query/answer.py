@@ -130,6 +130,19 @@ def _guarded_answer(
     return str(guard["filtered_answer"]).strip(), guard
 
 
+def _contradiction_count(fused: list[dict[str, Any]]) -> int:
+    """Highest active contradiction count on any retrieved node."""
+
+    counts: list[int] = []
+    for item in fused:
+        props = item.get("properties")
+        bag = props if isinstance(props, dict) else item
+        value = bag.get("contradiction_count")
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            counts.append(int(value))
+    return max(counts, default=0)
+
+
 def _confidence_block(
     fused: list[dict[str, Any]], citations: list[dict[str, Any]], answer: str
 ) -> tuple[float, dict[str, float | int]]:
@@ -140,9 +153,21 @@ def _confidence_block(
     decisions = {i for i in ids if i.startswith("decision:")}
     source_count = max(1, len(sources or decisions))
     recency_days = _recency_days(fused)
-    breakdown = build_breakdown(source_count=source_count, recency_days=recency_days)
+    contradiction_count = _contradiction_count(fused)
+    # Conflicting sources do not corroborate each other: a contradiction
+    # removes one supporting source before the penalty is applied.
+    supporting_sources = max(1, source_count - contradiction_count)
+    breakdown = build_breakdown(
+        source_count=supporting_sources,
+        contradiction_count=contradiction_count,
+        recency_days=recency_days,
+    )
     confidence = (
-        score_confidence(source_count=source_count, recency_days=recency_days)
+        score_confidence(
+            source_count=supporting_sources,
+            contradiction_count=contradiction_count,
+            recency_days=recency_days,
+        )
         if answer
         else 0.0
     )

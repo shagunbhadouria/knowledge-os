@@ -84,6 +84,11 @@ class TestExtractClaims:
             == "Priya Sharma"
         )
 
+    def test_choice_topic_is_extracted(self) -> None:
+        claims = extract_claims("we use PostgreSQL for payments")
+        assert claims.choice == "PostgreSQL"
+        assert claims.topic == "payments"
+
     def test_no_claim(self) -> None:
         claims = extract_claims("The deploy took eleven minutes today.")
         assert claims == Claims()

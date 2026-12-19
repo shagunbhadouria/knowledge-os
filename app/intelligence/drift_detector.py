@@ -13,6 +13,26 @@ from app.shared.logger import get_logger
 
 logger = get_logger(__name__)
 
+_TEXT_KEYS = (
+    "statement",
+    "text",
+    "name",
+    "canonical_name",
+    "content_preview",
+    "uid",
+    "external_id",
+)
+
+
+def _node_label(node: dict[str, Any]) -> str:
+    """Human-readable text for a changed node."""
+
+    for key in _TEXT_KEYS:
+        value = node.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return "unknown"
+
 
 async def detect_drift(
     concept: str,
@@ -38,16 +58,18 @@ async def detect_drift(
 
     # Build structured diff summary
     change_summaries: list[str] = []
+    readable_changes: list[dict[str, Any]] = []
     for node in changes:
-        node_name = node.get("name", node.get("canonical_name", "unknown"))
         change_type = "closed" if node in older_valid else "newly_appearing"
-        change_summaries.append(f"{change_type}: {node_name}")
+        label = _node_label(node)
+        change_summaries.append(f"{change_type}: {label}")
+        readable_changes.append({**node, "change": change_type, "label": label})
 
     summary = "; ".join(change_summaries) if change_summaries else "no changes"
 
     return {
         "drift_detected": drift_detected,
         "summary": summary,
-        "changes": changes,
+        "changes": readable_changes,
         "older_valid": older_valid,
     }
