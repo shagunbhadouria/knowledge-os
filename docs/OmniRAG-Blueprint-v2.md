@@ -9,9 +9,24 @@ Engineering Master Blueprint
 | Document Type | Engineering Master Blueprint — DOC-02 of 04                                              |
 | Project       | OmniRAG v1.0                                                                             |
 | Domain        | Knowledge Management / Organizational Memory / RAG Systems                               |
-| Tech Domain   | Python + FastAPI + Neo4j + MongoDB + Redis + LangGraph + Groq                            |
+| Tech Domain   | Python + FastAPI + Neo4j + MongoDB + Redis + LangGraph + NVIDIA                            |
 | Status        | Blueprint Freeze — Fill before Phase 1 begins                                            |
 | Pairs With    | Vibe Coding Rules (DOC-01) · Engineering Journal (DOC-03) · Technical Deep Dive (DOC-04) |
+
+
+
+> **Implementation record — where the project now differs from this blueprint**
+>
+> The build changed four locked choices. This table is the authoritative
+> list. If the older text in this document conflicts with a row here, the
+> row wins.
+>
+> | Area | Blueprint | Current project | Reason and evidence |
+> |------|-----------|-----------------|---------------------|
+> | LLM provider | Groq LLaMA 3.1 (8B and 70B) | NVIDIA NIM over its OpenAI-compatible chat-completions API, so NVIDIA instead of Groq. Model ids are env-only (`NVIDIA_MODEL_FAST`, `NVIDIA_MODEL_SMART`) | The provider changed on 2026-12-06. `app/shared/llm_client.py` is the only provider client. Rule-based fallbacks still run when `NVIDIA_API_KEY` is empty. |
+> | Vector search | MongoDB Atlas Vector Search (`$vectorSearch`) | Atlas index when available; Python-side vector fallback otherwise. The fallback loads stored 384-d embeddings and ranks them with cosine similarity in process | Local `mongo:7` has no Atlas Search/mongot. The fallback keeps hybrid retrieval working locally and in CI (DEBT-008). See `app/retrieval/vector.py`. |
+> | Graph procedures | Neo4j 4.4 with APOC | No APOC. All graph work uses plain Cypher, FULLTEXT indexes and constraints | No APOC procedure is called anywhere in `app/`. The pinned Neo4j 4.4 setup needs no plugin install. See `app/database/schema.py` and `app/graph/`. |
+> | Agent tool choice | The LLM decides which of six tools to call and in what order | Tool choice is not LLM-driven. LangGraph uses deterministic routing by query type, then calls the tools | Deferred in the Phase 2/Group 2 work. The coordinator keeps a fixed five-node path; tool calls are explicit functions, not model-selected tool calls. See `app/agents/coordinator.py` and `app/agents/tools.py`. |
 
 > *This document defines WHAT you are building and HOW before a single
 > line of code is written. Every decision here is a locked contract.
@@ -1265,8 +1280,8 @@ examples of the same person with different names.
 - GitHub Actions CI skeleton — runs on every push: lint, type check,
   pytest (even with no tests)
 
-- docker-compose.yml with all 5 services: mongodb, neo4j (4.4 with
-  APOC), redis, omnirag-api, ollama
+- docker-compose.yml with all 5 services: mongodb, neo4j (4.4,
+  no APOC), redis, omnirag-api, ollama
 
 - Multi-stage Dockerfile: dev stage (uvicorn --reload), prod stage
   (uvicorn + gunicorn workers)

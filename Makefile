@@ -1,4 +1,4 @@
-.PHONY: dev test test-integration lint seed migrate build pull-models
+.PHONY: dev test test-integration lint seed migrate build pull-models demo-reset
 
 dev:
 	docker compose up --build
@@ -27,3 +27,6 @@ build:
 
 pull-models:
 	docker compose exec ollama ollama pull llama3
+
+demo-reset:
+	docker compose run --rm omnirag-api python scripts/demo_reset.py --yes

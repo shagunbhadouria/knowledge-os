@@ -247,6 +247,10 @@ ZERO_EVIDENCE_MESSAGE = (
     "current knowledge graph"
 )
 
+# Optional Slack user-id to display-name lookup (A2).
+SLACK_USERS_INFO_URL = "https://slack.com/api/users.info"
+SLACK_USERS_TIMEOUT_SECONDS = 5.0
+
 # Maximum characters of a retrieved node's text used as a citation excerpt.
 CITATION_EXCERPT_MAX_CHARS = 200
 

@@ -163,7 +163,7 @@ function trustTierLabel(value: string): string {
 function formatApprovalError(error: unknown): string {
   if (error instanceof ApiRequestError) {
     if (error.code === "ALREADY_APPROVED") {
-      return `Could not approve this document. ${error.message} (${error.code})`;
+      return error.message;
     }
     if (
       error.code === "UNAUTHORIZED" ||
@@ -172,12 +172,12 @@ function formatApprovalError(error: unknown): string {
       error.status === 403
     ) {
       if (/top-3 contributors/i.test(error.message)) {
-        return `Could not approve this document. ${error.message} Ask a top contributor to approve it.`;
+        return `${error.message} Ask a top contributor to approve it.`;
       }
-      return `Could not approve this document. ${error.message} Ask a workspace admin for access.`;
+      return `${error.message} Ask a workspace admin for access.`;
     }
   }
-  return `Could not approve this document. ${formatApiError(error)}`;
+  return formatApiError(error);
 }
 
 export function TeamHealth({ token, onOpenAsk }: TeamHealthProps) {

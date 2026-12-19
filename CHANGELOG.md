@@ -1,3 +1,29 @@
+## 2026-12-19 — fix(demo): reset command, sign-in redirect, evidence names and difference docs
+
+Built: `make demo-reset` runs `scripts/demo_reset.py --yes`. The script
+refuses unless `NODE_ENV=development` and `--yes` is given, prints the exact
+Neo4j node/relationship counts, MongoDB collection counts and Redis stream
+lengths first, then deletes only OmniRAG graph nodes, `embeddings`,
+`raw_events`, `generated_documents` and the two OmniRAG streams, and reseeds
+with `run_seed()`. It keeps users, auth data, schema and indexes. A successful
+Google sign-in now replaces `/auth/callback?iss=...` with `/`. Error hints are
+added only once, upload failures no longer repeat "failed", and the approval
+error no longer repeats "approve this document". Slack user ids are mapped to
+display names at ingestion (`SLACK_BOT_TOKEN` or `SLACK_USER_MAP`), and the
+evidence panel never shows a raw Slack id. The short-answer panel no longer
+reserves 300px of empty space. `docs/OmniRAG-Blueprint-v2.md` now records the
+current differences: NVIDIA instead of Groq, the Python-side vector fallback,
+no APOC, and tool choice that is not LLM-driven.
+
+Decision: the Make target passes `--yes` for convenience in development; the
+underlying script still refuses without the flag and refuses any non-development
+`NODE_ENV`. `make demo-reset` was not run here because it deletes data; only
+the two refusal paths were tested.
+
+Checked: `ruff check`, `ruff format --check`, `mypy app`, and unit tests
+including `tests/test_demo_reset.py` and `app/ingestion/test_slack_users.py`
+pass. Frontend `npx tsc --noEmit` and `npm run build` pass.
+
 ## 2026-12-14 — fix(v2-6): external LLM opt-in, concept fallback, production allowlist, contradiction identity
 
 Built: `ALLOW_EXTERNAL_LLM_WITHOUT_OLLAMA` (default false). When true and Ollama is down, an event the keyword privacy check did not mark sensitive or HR still uses the NVIDIA path; sensitive and HR events are excluded as before. The rule-based concept fallback no longer treats length as a signal: it keeps identifier-shaped tokens and a curated technology vocabulary, and drops ordinary words and inflected verbs. In production an empty email/domain allowlist now refuses sign-in instead of allowing everyone. `contradiction_key` is now `(type, sources)`; concept names are not part of a conflict's identity, so a replay with a different concept set cannot create a second Contradiction.

@@ -161,7 +161,7 @@ export const ask = {
     "mt-8 grid gap-6 md:grid-cols-[minmax(0,1fr)_280px] lg:grid-cols-[minmax(0,1fr)_360px] lg:gap-8",
   answerColumn: "min-w-0",
   answerPanel:
-    "min-h-[300px] border-y border-[#D2DCD9] bg-[#FFFFFF] px-5 py-5 sm:px-6 sm:py-6",
+    "min-h-[96px] border-y border-[#D2DCD9] bg-[#FFFFFF] px-5 py-5 sm:px-6 sm:py-6",
   panelLabel:
     "font-['IBM_Plex_Sans'] text-[12px] leading-[16px] font-medium text-[#58696F]",
   answerText:
