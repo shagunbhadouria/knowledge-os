@@ -52,7 +52,7 @@ def _is_branch_like(token: str) -> bool:
     return _BRANCH_RE.match(token) is not None
 
 
-def _is_junk_concept(name: str) -> bool:
+def is_junk_concept(name: str) -> bool:
     """True when a candidate is a file name, branch, format or generic phrase."""
 
     stripped = name.strip()
@@ -163,7 +163,7 @@ def _extract_concepts_rule_based(content: str) -> list[str]:
         if lowered not in TECHNOLOGY_TERMS:
             if lowered in COMMON_WORDS or _is_inflected_verb(lowered):
                 continue
-            if _is_junk_concept(token) or not _is_identifier_shaped(token):
+            if is_junk_concept(token) or not _is_identifier_shaped(token):
                 continue
         if token not in result:
             result.append(token)
@@ -189,6 +189,6 @@ async def extract_concepts(event: UnifiedEvent, *, skip_llm: bool = False) -> li
         topics = _extract_concepts_rule_based(event.content)
     unique_topics: list[str] = []
     for topic in topics:
-        if topic and topic not in unique_topics and not _is_junk_concept(topic):
+        if topic and topic not in unique_topics and not is_junk_concept(topic):
             unique_topics.append(topic)
     return unique_topics
