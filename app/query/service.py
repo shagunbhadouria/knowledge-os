@@ -1,18 +1,3 @@
-"""Query service layer: one answer payload for both query endpoints.
-
-`/query` and `/query/stream` both call `process_query`, so the same retrieval
-cannot yield two different answers (it used to: the stream had its own answer
-text and a hardcoded confidence breakdown).
-
-Two retrieval paths, one payload:
-- FACTUAL/simple queries -> hybrid retrieval (BM25 + vector -> RRF).
-- CAUSAL/TEMPORAL/EXPERTISE/COMPLEX queries -> the agent pipeline, which runs
-  the same retrieval before its specialists.
-
-Rule R-101: named constants come from app.shared.constants.
-Rule R-54: parameterised queries only.
-"""
-
 from __future__ import annotations
 
 from datetime import datetime
@@ -23,27 +8,21 @@ from app.agents.coordinator import (
     build_agent_graph,
     run_agent_pipeline,
 )
+from app.config import get_settings
 from app.query.answer import build_answer
 from app.query.cache import (
-    get_cached_query,
+    check_query_cache,
     invalidate_query_cache,  # noqa: F401
-    set_cached_query,
+    store_query_cache,
 )
 from app.query.pubsub import _publish_agent_status
 from app.retrieval import query_type_name, retrieve_and_fuse
+from app.retrieval.classifier import is_system_meta_question
 from app.retrieval.hallucination_guard import guard_answer
-from app.retrieval.results import item_id, item_text
-
-# ---------------------------------------------------------------------------
-# Redis query cache (Blueprint 2.7)
-# key = sha256(normalized_question + filters_json + cache_version)
-# TTL in constants: QUERY_CACHE_TTL_SECONDS
-# ---------------------------------------------------------------------------
-from app.shared.constants import (
-    CACHE_VERSION,
-)
+from app.shared.constants import CACHE_VERSION
 from app.shared.llm_client import LLMUnavailableError
 from app.shared.logger import get_logger
+from app.websearch.fallback import apply_web_fallback
 
 logger = get_logger(__name__)
 
@@ -58,38 +37,6 @@ def get_agent_graph() -> Any:
     if _agent_graph is None:
         _agent_graph = build_agent_graph()
     return _agent_graph
-
-
-# ---------------------------------------------------------------------------
-# Query cache helpers
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# Agent pipeline path (Phase 8)
-# ---------------------------------------------------------------------------
-
-
-def _node_properties(node: dict[str, Any]) -> dict[str, Any]:
-    """A retrieved node's property bag (nested or flat)."""
-
-    props = node.get("properties")
-    return props if isinstance(props, dict) else node
-
-
-def _node_text(node: dict[str, Any]) -> str:
-    """Human-readable text of a retrieved node, or ""."""
-
-    return item_text(node)
-
-
-def _node_id(node: dict[str, Any]) -> str:
-    """Id of a retrieved node, or "" when it has none."""
-
-    try:
-        return item_id(node)
-    except ValueError:
-        return ""
 
 
 def _agents_used(state: dict[str, Any]) -> list[str]:
@@ -108,26 +55,42 @@ def _agents_used(state: dict[str, Any]) -> list[str]:
 
 
 async def _llm_answer(question: str, fused: list[dict[str, Any]]) -> str | None:
-    """Ask the configured LLM for an answer, or None when none is available."""
-
-    from app.config import get_settings
+    """Ask the LLM for an answer with numbered evidence markers."""
 
     settings = get_settings()
     if not settings.nvidia_api_key:
         logger.info("query.llm_skipped", reason="no_api_key")
         return None
 
+    # Label each evidence item with id, node type and source name.
+    labeled_parts: list[str] = []
+    for index, item in enumerate(fused, start=1):
+        node_type = item.get("node_type", "Concept")
+        source_name = ""
+        props = item.get("properties")
+        if isinstance(props, dict):
+            source_name = props.get("source", "") or ""
+        labeled_parts.append(f"[{index}] type={node_type} source={source_name}")
+    context = "\n".join(labeled_parts)
+
+    new_prompt = (
+        "You answer using ONLY the numbered evidence items below. Write a complete "
+        "answer (2-4 short paragraphs or a short list when evidence supports it). "
+        "After every factual sentence add its evidence ids like [E2]. "
+        "If evidence only partly answers, say what is covered and what is missing. "
+        "Never add facts outside the evidence.\n\n"
+        + context
+        + "\n\nQuestion: "
+        + question
+        + "\n"
+    )
+
     from app.shared.llm_client import chat_completion
 
-    context = "\n".join(text for node in fused if (text := _node_text(node)))
-    prompt = (
-        "Context:\n" + context + "\n\nQuestion: " + question + "\n"
-        "Answer only from the context above."
-    )
     try:
         result = await chat_completion(
-            model=settings.nvidia_model_fast,
-            messages=[{"role": "user", "content": prompt}],
+            model=settings.nvidia_model_smart,
+            messages=[{"role": "user", "content": new_prompt}],
             max_tokens=512,
         )
     except LLMUnavailableError as exc:
@@ -191,11 +154,6 @@ async def process_query_agent_pipeline(
     return result
 
 
-# ---------------------------------------------------------------------------
-# Hybrid retrieval path (Phase 7)
-# ---------------------------------------------------------------------------
-
-
 async def process_query_hybrid(
     question: str,
     *,
@@ -233,9 +191,49 @@ async def process_query_hybrid(
     }
 
 
-# ---------------------------------------------------------------------------
-# Main query entry point
-# ---------------------------------------------------------------------------
+async def _meta_answer(question: str) -> dict[str, Any]:
+    """Answer a system-meta question from stat queries, not retrieval."""
+
+    from app.graph import repository
+
+    counts = await repository.get_node_counts_by_label()
+    entity_count = counts.get("Entity", 0)
+    decision_count = counts.get("Decision", 0)
+    source_count = counts.get("Source", 0)
+    concept_count = counts.get("Concept", 0)
+    gap_count = await repository.get_unanswered_question_count()
+
+    q = question.strip().lower()
+    if "verified documents" in q:
+        answer = (
+            f"The knowledge graph contains {source_count} sources, "
+            f"{decision_count} decisions, {concept_count} concepts, "
+            f"and {entity_count} entities. {gap_count} questions remain unanswered."
+        )
+    elif "how many sources" in q or "how many documents" in q:
+        answer = f"There are {source_count} sources in the knowledge graph."
+    else:
+        answer = (
+            f"Knowledge graph stats: {entity_count} entities, "
+            f"{decision_count} decisions, {source_count} sources, "
+            f"{concept_count} concepts, {gap_count} unanswered questions."
+        )
+
+    return {
+        "answer": answer,
+        "citations": [],
+        "confidence": 1.0,
+        "confidence_breakdown": {},
+        "query_type": "META",
+        "agents_used": ["meta-stats"],
+        "fused_results": [],
+        "retrieved_context": [],
+        "guard": {
+            "claims_checked": 0,
+            "claims_rejected": 0,
+            "support_ratio": 1.0,
+        },
+    }
 
 
 async def process_query(
@@ -247,6 +245,9 @@ async def process_query(
 ) -> dict[str, Any]:
     """Route one question and return a payload both endpoints can serve."""
 
+    if is_system_meta_question(question):
+        return await _meta_answer(question)
+
     from app.retrieval.classifier import classify_query_type
 
     query_type = query_type_name(classify_query_type(question))
@@ -255,17 +256,12 @@ async def process_query(
         agent_path_query_types = {"CAUSAL", "TEMPORAL", "EXPERTISE", "COMPLEX"}
         use_agent_pipeline = query_type in agent_path_query_types
 
-    # Check query cache first (Phase 10)
-    try:
-        from app.database.redis import get_client as _get_redis_client
-
-        _redis_client = _get_redis_client()
-        cached = await get_cached_query(_redis_client, question, filters)
-        if cached is not None:
-            logger.info("query.cache_hit", question=question[:50])
-            return cached
-    except Exception:
-        logger.warning("query.cache_check_failed", exc_info=True)
+    web_enabled = get_settings().web_fallback_enabled
+    cached = await check_query_cache(
+        question, filters, web_fallback_enabled=web_enabled
+    )
+    if cached is not None:
+        return cached
 
     if use_agent_pipeline:
         result = await process_query_agent_pipeline(
@@ -273,14 +269,12 @@ async def process_query(
         )
     else:
         result = await process_query_hybrid(question, filters=filters)
-
-    # Store in cache (Phase 10)
-    try:
-        from app.database.redis import get_client as _get_redis_client
-
-        _redis_client = _get_redis_client()
-        await set_cached_query(_redis_client, question, filters, CACHE_VERSION, result)
-    except Exception:
-        logger.warning("query.cache_store_failed", exc_info=True)
-
+    result = await apply_web_fallback(question, result)
+    await store_query_cache(
+        question,
+        filters,
+        CACHE_VERSION,
+        result,
+        web_fallback_enabled=web_enabled,
+    )
     return result

@@ -8,7 +8,7 @@ result carries the node ids it touched (Rule R-07: no silent stubs).
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Protocol
 
 from neo4j import AsyncDriver
 
@@ -20,52 +20,35 @@ ToolOutput = dict[str, Any]
 # Result carries the node ids it touched, for traceability.
 ToolResult = dict[str, Any]
 
-# 1. search_knowledge_graph
+# Typed Protocols for repository dependencies
 
 
-def search_knowledge_graph(
-    query: str,
-    *,
-    driver: AsyncDriver,
-    repository: Any,  # ConceptRepository or similar
-    top_k: int = 10,
-) -> ToolResult:
-    """Search the knowledge graph for concepts matching the query.
+class DecisionRepository(Protocol):
+    async def get_decision_by_id(self, decision_id: str) -> dict[str, Any] | None: ...
 
-    Uses Neo4j FULLTEXT CONTAINS predicate (BM25-style) or cypher-free
-    traversal. Returns matching node ids and their properties.
-    """
-    # Implementation delegates to the repository layer — no raw Cypher here.
-    try:
-        results = repository.search(query, top_k=top_k)
-        return {
-            "success": True,
-            "results": results,
-            "node_ids": [r.get("id") for r in results if r.get("id")],
-        }
-    except Exception as exc:  # noqa: BLE001
-        return {
-            "success": False,
-            "error": str(exc),
-            "node_ids": [],
-        }
+    async def get_causal_chain(self, decision_id: str) -> list[dict[str, Any]]: ...
 
 
-# 2. find_causal_chain
+class ExpertRepository(Protocol):
+    async def find_experts_for_concept(
+        self, concept_name: str
+    ) -> list[dict[str, Any]]: ...
 
 
-def find_causal_chain(
+# 1. find_causal_chain
+
+
+async def find_causal_chain(
     decision_id: str,
     *,
     driver: AsyncDriver,
-    repository: Any = None,
+    repository: DecisionRepository | None = None,
 ) -> ToolResult:
     """Find the causal chain stemming from a Decision node.
 
-    Returns the sequence of CAUSED edges and Concept nodes reachable
-    from the given Decision, enabling the CausalInferenceSpecialist
-    to traverse "why" paths. The decision is read through the injected
-    repository - app/agents issues no Cypher (R-48).
+    Traverses CAUSED and SUPERSEDES relationships from the Decision and
+    returns the actual Concept nodes reachable, enabling the
+    CausalInferenceSpecialist to trace "why" paths.
     """
     try:
         if repository is None:
@@ -74,7 +57,7 @@ def find_causal_chain(
                 "error": "repository is required to look up a decision",
                 "node_ids": [],
             }
-        decision = repository.get_decision_by_id(decision_id)
+        decision = await repository.get_decision_by_id(decision_id)
         if not decision:
             return {
                 "success": False,
@@ -82,12 +65,13 @@ def find_causal_chain(
                 "node_ids": [],
             }
 
-        # Traverse CAUSED relationships from the decision
-        caused_concepts: list[dict[str, Any]] = []
+        caused_concepts = await repository.get_causal_chain(decision_id)
         node_ids: list[str] = [decision_id]
+        for c in caused_concepts:
+            cid = c.get("id") or c.get("uid")
+            if cid is not None and str(cid) not in node_ids:
+                node_ids.append(str(cid))
 
-        # Simplified: in production this would be a recursive traversal
-        # of the graph via the repository layer.
         return {
             "success": True,
             "decision_statement": decision.get("statement", ""),
@@ -102,58 +86,13 @@ def find_causal_chain(
         }
 
 
-# 3. get_decision_history
+# 2. find_expert
 
 
-def get_decision_history(
-    *,
-    driver: AsyncDriver,
-    repository: Any,
-) -> ToolResult:
-    """Retrieve the history of recent Decisions in the knowledge graph.
-
-    Returns a list of decision statements with their dates and
-    associated concepts, ordered by decided_at descending.
-    """
-    try:
-        decisions = repository.get_recent(limit=20)
-        node_ids: list[str] = [d.get("id") for d in decisions if d.get("id")]
-
-        # Build decision entries (each entry is a small dict with id, statement, date)
-        decision_entries: list[dict[str, str]] = []
-        for d in decisions:
-            entry: dict[str, str] = {}
-            maybe_id = d.get("id")
-            if maybe_id is not None:
-                entry["id"] = str(maybe_id)
-            maybe_stmt = d.get("statement")
-            if maybe_stmt is not None:
-                entry["statement"] = str(maybe_stmt)
-            maybe_date = d.get("decided_at")
-            if maybe_date is not None:
-                entry["date"] = str(maybe_date)
-            decision_entries.append(entry)
-
-        return {
-            "success": True,
-            "decisions": decision_entries,
-            "node_ids": node_ids,
-        }
-    except Exception as exc:  # noqa: BLE001
-        return {
-            "success": False,
-            "error": str(exc),
-            "node_ids": [],
-        }
-
-
-# 3. find_expert
-
-
-def find_expert(
+async def find_expert(
     concept_name: str,
     *,
-    repository: Any = None,  # EntityRepository or similar
+    repository: ExpertRepository | None = None,
 ) -> ToolResult:
     """Find the expert / specialist for a given concept.
 
@@ -168,8 +107,8 @@ def find_expert(
                 "error": "repository is required to look up experts",
                 "node_ids": [],
             }
-        experts = repository.find_experts_for_concept(concept_name)
-        node_ids: list[str] = [e.get("id") for e in experts if e.get("id")]
+        experts = await repository.find_experts_for_concept(concept_name)
+        node_ids: list[str] = [str(e.get("id")) for e in experts if e.get("id")]
         return {
             "success": True,
             "experts": experts,
@@ -183,7 +122,7 @@ def find_expert(
         }
 
 
-# 5. detect_contradictions
+# 3. detect_contradictions
 
 
 async def detect_contradictions(
@@ -230,55 +169,12 @@ async def detect_contradictions(
         }
 
 
-# 6. get_temporal_state
-
-
-def get_temporal_state(
-    concept_name: str,
-    *,
-    driver: AsyncDriver,
-    repository: Any,  # ConceptRepository
-) -> ToolResult:
-    """Retrieve the temporal validity state for a concept.
-
-    Returns valid_from, valid_until, source_count, and contradiction_count
-    so the TemporalStateSpecialist can answer "when" questions with
-    score adjustment.
-    """
-    try:
-        concept = repository.get_by_name(concept_name)
-        if not concept:
-            return {
-                "success": False,
-                "error": f"Concept {concept_name} not found",
-                "node_ids": [],
-            }
-
-        return {
-            "success": True,
-            "valid_from": concept.get("valid_from"),
-            "valid_until": concept.get("valid_until"),
-            "source_count": concept.get("source_count", 0),
-            "contradiction_count": concept.get("contradiction_count", 0),
-            "node_ids": [concept.get("id", concept_name)],
-        }
-    except Exception as exc:  # noqa: BLE001
-        return {
-            "success": False,
-            "error": str(exc),
-            "node_ids": [],
-        }
-
-
 # Tool registry — maps tool name to callable for validation/dispatch.
 
 TOOL_REGISTRY: dict[str, Callable[..., Any]] = {
-    "search_knowledge_graph": search_knowledge_graph,
     "find_causal_chain": find_causal_chain,
-    "get_decision_history": get_decision_history,
     "find_expert": find_expert,
     "detect_contradictions": detect_contradictions,
-    "get_temporal_state": get_temporal_state,
 }
 
 

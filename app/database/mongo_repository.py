@@ -36,7 +36,11 @@ from app.database.mongodb import (
     get_generated_documents_collection,
     get_raw_events_collection,
 )
-from app.shared.constants import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL_NAME
+from app.shared.constants import (
+    EMBEDDING_DIMENSIONS,
+    EMBEDDING_MODEL_NAME,
+    EMBEDDING_MODEL_VERSION,
+)
 from app.shared.event_schema import ProcessingState
 
 ProcessingStatus = Literal["pending", "processed", "failed", "excluded_private"]
@@ -153,13 +157,15 @@ async def insert_embedding(
     content_text: str,
     embedding: list[float],
     embedding_model: str = EMBEDDING_MODEL_NAME,
+    embedding_model_version: str = EMBEDDING_MODEL_VERSION,
 ) -> str:
     """Insert an embeddings document (Blueprint 2.3 field set).
     embedding_model defaults to the one model locked for the entire
     project (Blueprint 8.2, Rule R-101) — a caller would have to pass
     a different value deliberately, which is the point: changing the
     embedding model is a migration, not something that should happen
-    by an un-noticed default drifting.
+    by an un-noticed default drifting. embedding_model_version records
+    the inference runtime/package version (DEP-2) separately.
 
     The vector length is checked here, at the one write choke point, so a
     caller that stores a scalar or a wrong-length vector fails loudly
@@ -180,6 +186,7 @@ async def insert_embedding(
             "content_text": content_text,
             "embedding": embedding,
             "embedding_model": embedding_model,
+            "embedding_model_version": embedding_model_version,
             "created_at": datetime.now(UTC),
         }
     )

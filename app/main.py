@@ -82,6 +82,9 @@ async def _close_services() -> None:
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Open DB singletons, start consumers, close all on shutdown."""
 
+    from app.websearch.provider import validate_web_search_config
+
+    validate_web_search_config()
     neo4j.get_driver()
     mongodb.get_client()
     redis.get_client()
@@ -115,16 +118,22 @@ def create_app() -> FastAPI:
     app = FastAPI(title="OmniRAG", version="1.0.0", lifespan=_lifespan)
     app.state.limiter = limiter
 
+    from app.config import get_settings
+
+    settings = get_settings()
+
     # Middleware order matters: outermost added last. CORS must wrap
     # everything; request context must be innermost so every log line
     # (including ones from the error handlers) has a correlation_id.
     # SlowAPIMiddleware must be present for @limiter.limit(...) route
     # decorators to actually enforce anything - the decorator alone
     # only registers the limit, this middleware is what checks it.
+    # Skipped entirely when RATE_LIMIT_ENABLED is false (Blueprint 5.1).
     install_cors(app)
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(RequestContextMiddleware)
-    app.add_middleware(SlowAPIMiddleware)
+    if settings.rate_limit_enabled:
+        app.add_middleware(SlowAPIMiddleware)
     install_error_handlers(app)
 
     app.include_router(health_router)

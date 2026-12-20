@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from app.database.seeds import run as seed_run
 from app.database.seeds.data import (
     CONCEPTS,
@@ -23,6 +25,23 @@ from app.database.seeds.data import (
     QUESTIONS,
     SOURCES,
 )
+from app.entity_resolution import stage2_semantic
+from app.shared.constants import EMBEDDING_DIMENSIONS
+
+
+class _FakeVector:
+    def tolist(self) -> list[float]:
+        return [0.0] * EMBEDDING_DIMENSIONS
+
+
+class _FakeModel:
+    def encode(self, text: str, normalize_embeddings: bool = True) -> _FakeVector:
+        return _FakeVector()
+
+
+@pytest.fixture(autouse=True)
+def _mock_embedder(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(stage2_semantic, "get_embedding_model", lambda: _FakeModel())
 
 
 class TestSeedData:

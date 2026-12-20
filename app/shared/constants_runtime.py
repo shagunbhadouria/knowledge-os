@@ -19,7 +19,11 @@ INGESTION_MAX_DELIVERY_ATTEMPTS = 3
 # duplicate deliveries push healthy events toward the dead-letter
 # stream. test_retry_idle_exceeds_worst_case_batch_time enforces this.
 INGESTION_RETRY_IDLE_MS = 300_000
-INGESTION_READ_BLOCK_MS = 2_000
+# XREADGROUP BLOCK returns immediately when a message arrives; only idle
+# polling shrinks. 30s cuts idle Redis commands to about 2/minute.
+INGESTION_READ_BLOCK_MS = 30_000
+# XAUTOCLAIM runs at most once per this interval, not on every poll.
+INGESTION_RECLAIM_INTERVAL_S = 60
 INGESTION_BATCH_SIZE = 10
 INGESTION_ERROR_BACKOFF_SECONDS = 2.0
 INGESTION_ERROR_MESSAGE_MAX_CHARS = 500
@@ -232,9 +236,7 @@ GAP_RISK_MEDIUM = "medium"
 GAP_RISK_HIGH = "high"
 
 # --- Knowledge Transfer Document (Phase 9) ---
-# Inactivity threshold after which an Entity is considered stale and a
-# KTD is triggered. Checked asynchronously in the app lifespan.
-KTD_INACTIVITY_DAYS = 30
+# Inactivity threshold comes from Settings.ktd_inactivity_days.
 # How often the lifespan background task (ktd_monitor_loop) rescans for
 # stale entities. Hourly: the trigger is measured in days, so a faster
 # scan finds nothing new and only costs a Neo4j round trip (R-38: the
@@ -252,6 +254,11 @@ ZERO_EVIDENCE_MESSAGE = (
 
 # Maximum characters of a retrieved node's text used as a citation excerpt.
 CITATION_EXCERPT_MAX_CHARS = 200
+
+# Fixed notice prepended by code to every web-search fallback answer (Step 7).
+WEB_FALLBACK_NOTICE = (
+    "I couldn't find this in your ingested documents, so I searched the web."
+)
 
 # --- Slack user mapping (optional, A2) ---
 SLACK_USERS_INFO_URL = "https://slack.com/api/users.info"

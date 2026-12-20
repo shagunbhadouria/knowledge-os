@@ -122,6 +122,18 @@ class Settings(BaseSettings):
     graph_expansion_hops: int = Field(alias="GRAPH_EXPANSION_HOPS")
     ktd_inactivity_days: int = Field(alias="KTD_INACTIVITY_DAYS")
 
+    # Web-search fallback (Step 7, Blueprint 2.4 / 2.5 A10)
+    web_fallback_enabled: bool = Field(default=False, alias="WEB_FALLBACK_ENABLED")
+    novada_api_key: str | None = Field(default=None, alias="NOVADA_API_KEY")
+    web_search_timeout_seconds: float = Field(
+        default=5.0, alias="WEB_SEARCH_TIMEOUT_SECONDS"
+    )
+    web_search_max_results: int = Field(default=5, alias="WEB_SEARCH_MAX_RESULTS")
+
+    # Rate limiting (Blueprint 5.1). Defaults to enabled; set false in dev
+    # so scripts and local testing are not throttled by the 30/min limit.
+    rate_limit_enabled: bool = Field(default=True, alias="RATE_LIMIT_ENABLED")
+
     # Runtime
     frontend_url: str = Field(alias="FRONTEND_URL")
     log_level: str = Field(alias="LOG_LEVEL")

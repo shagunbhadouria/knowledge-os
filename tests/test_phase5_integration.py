@@ -122,9 +122,14 @@ async def _pending() -> int:
 
 
 def _consumer(handler: Any = None) -> StreamConsumer:
+    kwargs: dict[str, Any] = {
+        "retry_idle_ms": 0,
+        "block_ms": 50,
+        "reclaim_interval_s": 0,
+    }
     if handler is None:
-        return StreamConsumer(retry_idle_ms=0, block_ms=50)
-    return StreamConsumer(handler=handler, retry_idle_ms=0, block_ms=50)
+        return StreamConsumer(**kwargs)
+    return StreamConsumer(handler=handler, **kwargs)
 
 
 async def test_github_push_reaches_raw_events_within_5_seconds_and_is_classified() -> (

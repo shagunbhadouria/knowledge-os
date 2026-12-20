@@ -193,6 +193,8 @@ def build_answer(
         "confidence_breakdown": breakdown,
         "query_type": query_type,
         "agents_used": agents_used,
+        "answer_mode": "graph",
+        "web_sources": [],
         "guard": {
             "claims_checked": len(guard["supported"]) + len(guard["rejected"]),
             "claims_rejected": len(guard["rejected"]),

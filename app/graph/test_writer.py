@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.entity_resolution import merge_repository
+from app.entity_resolution import merge_repository, stage2_semantic
 from app.graph import repository, write_repository
 from app.graph import writer as writer_module
 from app.graph.classifier import Classification, MessageType
@@ -25,6 +25,7 @@ from app.graph.writer import (
     is_reversal,
     write_event,
 )
+from app.shared.constants import EMBEDDING_DIMENSIONS
 from app.shared.event_schema import SourceType, UnifiedEvent
 
 _OCCURRED = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
@@ -50,6 +51,16 @@ def _event(
 
 def _classification(message_type: MessageType) -> Classification:
     return Classification(message_type, 0.8, "rule_based")
+
+
+class _FakeVector:
+    def tolist(self) -> list[float]:
+        return [0.0] * EMBEDDING_DIMENSIONS
+
+
+class _FakeModel:
+    def encode(self, text: str, normalize_embeddings: bool = True) -> _FakeVector:
+        return _FakeVector()
 
 
 class _Graph:
@@ -122,6 +133,9 @@ class _Graph:
             merge_repository,
             "find_alias_root",
             AsyncMock(side_effect=lambda name, **_: name),
+        )
+        monkeypatch.setattr(
+            stage2_semantic, "get_embedding_model", lambda: _FakeModel()
         )
 
     def called(self, name: str) -> list[dict[str, Any]]:

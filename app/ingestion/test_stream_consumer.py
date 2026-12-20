@@ -26,7 +26,13 @@ def _consumer(handler: Handler, name: str | None = None) -> StreamConsumer:
     """Reclaim immediately (no INGESTION_RETRY_IDLE_MS wait) and block
     only 10ms per read so tests stay fast."""
 
-    return StreamConsumer(name=name, handler=handler, retry_idle_ms=0, block_ms=10)
+    return StreamConsumer(
+        name=name,
+        handler=handler,
+        retry_idle_ms=0,
+        block_ms=10,
+        reclaim_interval_s=0,
+    )
 
 
 @pytest.fixture

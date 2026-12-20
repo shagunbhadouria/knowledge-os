@@ -32,7 +32,7 @@ complete, [DONE]. No hardcoded values, no placeholder data.
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import StreamingResponse
@@ -49,6 +49,30 @@ router = APIRouter(prefix="/api/v1", tags=["query"])
 _Claims = Annotated[AccessTokenClaims, Depends(require_auth)]
 
 
+def _query_response(result: dict[str, Any]) -> QueryResponse:
+    """Shape the shared pipeline payload into the locked response model."""
+    citations = [
+        Citation(
+            source_id=str(citation.get("source_id", "")),
+            url=citation.get("url"),
+            excerpt=citation.get("excerpt"),
+        )
+        for citation in result.get("citations", [])
+    ]
+    guard = result.get("guard") or {}
+    confidence_value = result.get("confidence")
+    return QueryResponse(
+        answer=str(result.get("answer", "")),
+        citations=citations,
+        confidence=(float(confidence_value) if confidence_value is not None else None),
+        query_type=str(result.get("query_type", "FACTUAL")),
+        agents_used=list(result.get("agents_used", [])),
+        support_ratio=float(guard.get("support_ratio", 1.0)),
+        answer_mode=str(result.get("answer_mode", "graph")),
+        web_sources=list(result.get("web_sources", [])),
+    )
+
+
 @router.post(
     "/query",
     response_model=Envelope[QueryResponse],
@@ -62,38 +86,11 @@ async def query(
 ) -> Envelope[QueryResponse]:
     """Ask a question, get a full answer with citations and confidence.
 
-    Phase 7 implementation:
-    - Classifies the query type deterministically.
-    - For simple queries: hybrid retrieval (BM25 + vector → RRF) +
-      temporal filter → answer with top citations.
-    - For complex queries: routes to the LangGraph agent pipeline (Phase 8).
-
     Rate limit: 30/min (Blueprint 2.4).
     """
-    # Blueprint 2.4: the body carries optional {date_from, date_to,
-    # source_type} filters. They used to be accepted and dropped here.
     filters = body.filters.model_dump(exclude_none=True) if body.filters else None
     result = await process_query(body.question, filters=filters)
-
-    # Both retrieval paths return the same payload (app/query/answer.py), so
-    # the JSON endpoint no longer builds its own answer or citations.
-    citations = [
-        Citation(
-            source_id=str(citation.get("source_id", "")),
-            url=citation.get("url"),
-            excerpt=citation.get("excerpt"),
-        )
-        for citation in result.get("citations", [])
-    ]
-    guard = result.get("guard") or {}
-    response_model = QueryResponse(
-        answer=str(result.get("answer", "")),
-        citations=citations,
-        confidence=float(result.get("confidence", 0.0)),
-        query_type=str(result.get("query_type", "FACTUAL")),
-        agents_used=list(result.get("agents_used", [])),
-        support_ratio=float(guard.get("support_ratio", 1.0)),
-    )
+    response_model = _query_response(result)
 
     is_state = getattr(request, "state", None)
     is_request_state = getattr(request.state, "request_id", None) if is_state else None

@@ -10,6 +10,10 @@
 # what this constant existing is meant to prevent.
 EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
 EMBEDDING_DIMENSIONS = 384
+# Runtime/format version of the locked weights (DEP-2, R-101). Stored on
+# every embeddings document so a corpus can be audited and migrated when
+# the inference runtime or package version changes.
+EMBEDDING_MODEL_VERSION = "all-MiniLM-L6-v2@fastembed-0.10.0"
 
 # --- Entity resolution thresholds (Blueprint 2.3 / 8.1) ---
 # Single source of truth for these four numbers (Phase 6 decision, logged
@@ -85,6 +89,12 @@ EMBEDDING_WARMUP_TEXT = "omnirag entity resolution warmup"
 RRF_K = 60
 RETRIEVAL_TOP_K_PER_SOURCE = 10
 GRAPH_EXPANSION_TOP_N_RESULTS = 5
+# Minimum relevance score floor (Step 2, v3-2). Items scoring below this
+# are dropped so irrelevant chunks (e.g. the paging PDF for "verified
+# documents") do not reach the LLM. Chosen from eval-baseline analysis:
+# answerable queries top vector similarity >= 0.6268, irrelevant queries
+# top similarity = 0.3056 and top bm25 = 0.4364; 0.5 separates both.
+RETRIEVAL_MIN_SCORE = 0.5
 
 # --- Confidence scoring (Blueprint 8.5) ---
 CONFIDENCE_SOURCE_BASE = 0.4
@@ -151,5 +161,21 @@ APPROX_TOKENS_PER_WORD = 1.3
 # --- Community verification (Blueprint 2.3) ---
 KTD_APPROVALS_REQUIRED = 2
 KTD_TOP_CONTRIBUTORS_NOTIFIED = 3
+
+# --- Web-search fallback (Step 7, Blueprint 2.4 / 2.5 A10) ---
+WEB_SEARCH_PROVIDER_HOST = "scraperapi.novada.com"
+WEB_SEARCH_PROVIDER_URL = f"https://{WEB_SEARCH_PROVIDER_HOST}/search"
+WEB_SEARCH_ENGINE = "google"
+# Outbound HTTPS allowlist (Blueprint 2.5 A10). The web fallback may
+# contact only its provider host. No page is fetched.
+OUTBOUND_HTTPS_ALLOWLIST = frozenset(
+    {
+        "integrate.api.nvidia.com",
+        "slack.com",
+        "github.com",
+        "accounts.google.com",
+        WEB_SEARCH_PROVIDER_HOST,
+    }
+)
 
 from app.shared.constants_runtime import *  # noqa: F403, E402

@@ -218,18 +218,20 @@ def test_vector_search_with_fallback_empty() -> None:
 
 def test_vector_search_with_fallback_results() -> None:
     import asyncio
+    from unittest.mock import AsyncMock, patch
 
     # Use 384-d vectors to match the model's embedding dimension
     import numpy as np
 
     dim = 384
-    a_vec = np.zeros(dim, dtype=np.float32)
-    a_vec[0] = 1.0
+    query_vec = np.zeros(dim, dtype=np.float32)
+    query_vec[0] = 1.0
+    a_vec = query_vec.copy()  # similarity 1.0
     b_vec = np.zeros(dim, dtype=np.float32)
-    b_vec[1] = 1.0
+    b_vec[0] = 0.9
+    b_vec[1] = 0.1  # high similarity to the query vector
     c_vec = np.zeros(dim, dtype=np.float32)
-    c_vec[0] = 0.9
-    c_vec[1] = 0.1
+    c_vec[1] = 1.0  # orthogonal -> filtered by the relevance floor
 
     vectors = [
         {"id": "A", "embedding": a_vec.tolist(), "text": "alpha"},
@@ -237,9 +239,13 @@ def test_vector_search_with_fallback_results() -> None:
         {"id": "C", "embedding": c_vec.tolist(), "text": "gamma"},
     ]
 
-    result = asyncio.run(
-        vector_search_with_fallback("alpha", stored_vectors=vectors, top_k=2)
-    )
+    with patch(
+        "app.retrieval.vector.async_embed_text",
+        new=AsyncMock(return_value=query_vec.tolist()),
+    ):
+        result = asyncio.run(
+            vector_search_with_fallback("alpha", stored_vectors=vectors, top_k=2)
+        )
     assert len(result) == 2
     # The most similar should be "alpha" (id A)
     assert result[0]["id"] == "A"

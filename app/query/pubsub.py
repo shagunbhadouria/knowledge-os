@@ -8,6 +8,7 @@ from typing import Any
 
 from app.shared.constants import AGENT_STATUS_CHANNEL
 from app.shared.logger import get_logger
+from app.shared.redis_metrics import record_redis_command
 
 logger = get_logger(__name__)
 
@@ -31,6 +32,7 @@ async def _publish_agent_status(result: dict[str, Any], question: str) -> None:
     try:
         from app.database.redis import get_client
 
+        record_redis_command("publish")
         await get_client().publish(AGENT_STATUS_CHANNEL, json.dumps(event))
     except Exception:
         logger.warning("agent_status.publish_skipped", exc_info=True)
