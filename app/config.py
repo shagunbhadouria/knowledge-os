@@ -122,6 +122,10 @@ class Settings(BaseSettings):
     graph_expansion_hops: int = Field(alias="GRAPH_EXPANSION_HOPS")
     ktd_inactivity_days: int = Field(alias="KTD_INACTIVITY_DAYS")
 
+    # Rate limiting (Blueprint 5.1). Defaults to enabled; set false in dev
+    # so scripts and local testing are not throttled by the 30/min limit.
+    rate_limit_enabled: bool = Field(default=True, alias="RATE_LIMIT_ENABLED")
+
     # Runtime
     frontend_url: str = Field(alias="FRONTEND_URL")
     log_level: str = Field(alias="LOG_LEVEL")

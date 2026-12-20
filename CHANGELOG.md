@@ -3129,3 +3129,10 @@ green across the full `pytest -m "not integration"` suite.
 - **built**: Added EXPERTISE_IN edge writing to run.py with 6 Entity→Concept contributions and unit test
 - **decision**: Followed Blueprint 6.2 pattern; MERGE-based idempotent writes in run_seed
 - **NOT RUN**: Seed script requires Neo4j container for full verification
+
+## 2026-12-20 — fix(v3-1): trustworthy eval harness (Step 1)
+
+- **built**: Added `scripts/eval_rag.py` calling `process_query()` directly; eval set in `tests/data/eval_queries.py` (ANSWERABLE/UNANSWERABLE); metrics P@3, abstention rate, guard strip rate, p95 latency; baseline saved to `docs/EVAL_BASELINE.md`.
+- **decision**: Rate limiting made config-driven via `RATE_LIMIT_ENABLED` (default true, false in dev) per Blueprint 5.1; limiter reads `get_settings().rate_limit_enabled`; `SlowAPIMiddleware` skipped when disabled.
+- **test**: `tests/test_eval_rag.py` (4 tests, fake retriever P@3 maths) — all pass.
+- **baseline**: P@3=0.1667, abstention=1.0, guard strip=0.4, p95=6012.18ms (corpus 41 nodes).

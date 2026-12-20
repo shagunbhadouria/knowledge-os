@@ -24,6 +24,10 @@ _TEST_ENV: dict[str, str] = {
     # real key on the developer's machine would otherwise make unit
     # tests call the live provider (a test that needed 26 s and failed
     # on the model's concept order is how this was found).
+    # Rate limiting stays enabled in tests so the rate-limit enforcement
+    # tests (auth, health) keep exercising the slowapi path; production
+    # toggles it via .env (default true, false in dev).
+    "RATE_LIMIT_ENABLED": "true",
     "NVIDIA_API_KEY": "",
     "NVIDIA_BASE_URL": "https://integrate.api.nvidia.com/v1",
     "NVIDIA_MODEL_FAST": "nvidia/nemotron-3.5-lightning-30b-a3b",

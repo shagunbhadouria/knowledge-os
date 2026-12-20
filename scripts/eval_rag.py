@@ -1,0 +1,303 @@
+"""Eval harness: call process_query() directly and report trustworthy metrics.
+
+Blueprint 5.1: rate limiting is config-driven. This script imports
+process_query directly (not via HTTP), so the 30/min rate limit does not
+apply when RATE_LIMIT_ENABLED=false in dev.
+
+Usage (dev, no rate limit):
+    RATE_LIMIT_ENABLED=false .venv/bin/python scripts/eval_rag.py
+
+Usage (production default, rate limit active):
+    .venv/bin/python scripts/eval_rag.py
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import math
+import os
+import sys
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+# Ensure project root is on sys.path so `app.*` imports work
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from app.query.service import process_query
+from app.shared.constants import ZERO_EVIDENCE_MESSAGE
+from tests.data.eval_queries import ALL_QUERIES, EvalQuery
+
+# ---------------------------------------------------------------------------
+# Metrics dataclasses
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class QueryResult:
+    query: EvalQuery
+    retrieved_ids: list[str]  # top-3 fused result node ids
+    answer: str
+    guard_rejected: int  # number of claims rejected by guard
+    guard_total: int  # total claims checked by guard
+    latency_ms: float
+
+
+@dataclass
+class EvalReport:
+    n_answerable: int
+    n_unanswerable: int
+    precision_at_3: float  # average over answerable queries only
+    abstention_rate: float  # fraction of unanswerable with ZERO_EVIDENCE
+    guard_strip_rate: float  # total rejected / total claims across all queries
+    p95_latency_ms: float
+    per_query: list[QueryResult] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _top3_ids(fused: list[dict[str, Any]]) -> list[str]:
+    """Return the node ids of the top-3 fused results, or [] when fewer."""
+    from app.retrieval.results import item_id
+
+    ids: list[str] = []
+    for item in fused[:3]:
+        try:
+            ids.append(item_id(item))
+        except Exception:
+            continue
+    return ids
+
+
+def _is_abstention(answer: str) -> bool:
+    """True when the answer is the zero-evidence message."""
+    return answer.strip() == ZERO_EVIDENCE_MESSAGE.strip()
+
+
+# ---------------------------------------------------------------------------
+# Core eval runner
+# ---------------------------------------------------------------------------
+
+
+async def _run_one(
+    query: EvalQuery, retriever: Callable[[str], Awaitable[dict[str, Any]]]
+) -> QueryResult:
+    """Run one query through the retriever and compute per-query metrics."""
+    start = time.perf_counter()
+    payload = await retriever(query.question)
+    latency = (time.perf_counter() - start) * 1000.0
+
+    fused = payload.get("fused_results") or []
+    retrieved_ids = _top3_ids(fused)
+
+    answer = payload.get("answer", "")
+    guard = payload.get("guard", {})
+    guard_rejected = guard.get("claims_rejected", 0) if isinstance(guard, dict) else 0
+    guard_total = guard.get("claims_checked", 0) if isinstance(guard, dict) else 0
+
+    return QueryResult(
+        query=query,
+        retrieved_ids=retrieved_ids,
+        answer=answer,
+        guard_rejected=guard_rejected,
+        guard_total=guard_total,
+        latency_ms=latency,
+    )
+
+
+async def run_eval(
+    retriever: Callable[[str], Awaitable[dict[str, Any]]],
+    eval_set: list[EvalQuery] | None = None,
+) -> EvalReport:
+    """Run the full eval harness against the given retriever."""
+    if eval_set is None:
+        eval_set = ALL_QUERIES
+
+    n_answerable = sum(1 for q in eval_set if q.group == "answerable")
+    n_unanswerable = sum(1 for q in eval_set if q.group == "unanswerable")
+
+    results: list[QueryResult] = []
+    answerable_results: list[QueryResult] = []
+    unanswerable_results: list[QueryResult] = []
+
+    for q in eval_set:
+        r = await _run_one(q, retriever)
+        results.append(r)
+        if q.group == "answerable":
+            answerable_results.append(r)
+        else:
+            unanswerable_results.append(r)
+
+    # Precision@3: average over answerable queries of (hits_in_top3 / 3)
+    p3_sum = 0.0
+    for r in answerable_results:
+        expected = (
+            set(r.query.expected_node_ids) if r.query.expected_node_ids else set()
+        )
+        if expected:
+            hits = sum(1 for rid in r.retrieved_ids if rid in expected)
+            p3_sum += hits / 3.0
+        else:
+            p3_sum += 0.0
+    precision_at_3 = p3_sum / n_answerable if n_answerable else 0.0
+
+    # Abstention rate: fraction of unanswerable queries that returned
+    # the zero-evidence message.
+    abstained = sum(1 for r in unanswerable_results if _is_abstention(r.answer))
+    abstention_rate = abstained / n_unanswerable if n_unanswerable else 0.0
+
+    # Guard strip rate: total rejected claims / total claims checked
+    total_rejected = sum(r.guard_rejected for r in results)
+    total_checked = sum(r.guard_total for r in results)
+    guard_strip_rate = total_rejected / total_checked if total_checked else 0.0
+
+    # p95 latency: nearest-rank approximation
+    latencies = sorted(r.latency_ms for r in results)
+    n = len(latencies)
+    if n == 0:
+        p95 = 0.0
+    else:
+        rank = math.ceil(0.95 * n)  # nearest-rank p95
+        rank = max(1, min(rank, n))
+        p95 = latencies[rank - 1]
+
+    report = EvalReport(
+        n_answerable=n_answerable,
+        n_unanswerable=n_unanswerable,
+        precision_at_3=round(precision_at_3, 4),
+        abstention_rate=round(abstention_rate, 4),
+        guard_strip_rate=round(guard_strip_rate, 4),
+        p95_latency_ms=round(p95, 2),
+        per_query=results,
+    )
+    return report
+
+
+def _print_report(report: EvalReport) -> None:
+    """Print a markdown-friendly report to stdout."""
+    lines: list[str] = []
+    lines.append(f"# OmniRAG Eval Report — {date.today().isoformat()}")
+    lines.append("")
+    lines.append(
+        f"- Queries answered: {report.n_answerable} answerable + "
+        f"{report.n_unanswerable} unanswerable"
+    )
+    lines.append(f"- Precision@3 (answerable only): {report.precision_at_3}")
+    lines.append(f"- Abstention rate (unanswerable): {report.abstention_rate}")
+    lines.append(f"- Guard strip rate: {report.guard_strip_rate}")
+    lines.append(f"- p95 retrieval latency: {report.p95_latency_ms} ms")
+    lines.append("")
+    lines.append("## Per-query detail")
+    lines.append("")
+    for r in report.per_query:
+        expected_set = (
+            set(r.query.expected_node_ids) if r.query.expected_node_ids else set()
+        )
+        hits = (
+            sum(1 for rid in r.retrieved_ids if rid in expected_set)
+            if expected_set
+            else 0
+        )
+        expected_count = (
+            len(r.query.expected_node_ids) if r.query.expected_node_ids else 0
+        )
+        ans = r.answer[:60] + ("..." if len(r.answer) > 60 else "")
+        lines.append(
+            f"- **{r.query.question}** ({r.query.group}) "
+            f"→ P@3 hits={hits}/{expected_count if expected_count else 0}"
+            f"latency={r.latency_ms:.1f}ms, answer={ans}",
+        )
+    lines.append("")
+    lines.append("---")
+    print("\n".join(lines))
+
+
+# ---------------------------------------------------------------------------
+# CLI entry point
+# ---------------------------------------------------------------------------
+
+
+async def _retriever(question: str) -> dict[str, Any]:
+    return await process_query(question)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="OmniRAG eval harness")
+    parser.add_argument(
+        "--baseline",
+        metavar="PATH",
+        default=None,
+        help="Path to write baseline markdown (default: docs/EVAL_BASELINE.md)",
+    )
+    parser.add_argument(
+        "--queries",
+        metavar="N",
+        type=int,
+        default=None,
+        help="Limit number of queries to run (default: all)",
+    )
+    args = parser.parse_args()
+
+    eval_set = ALL_QUERIES
+    if args.queries is not None:
+        eval_set = ALL_QUERIES[: args.queries]
+
+    report = asyncio.run(run_eval(_retriever, eval_set=eval_set))
+
+    _print_report(report)
+
+    baseline_path = args.baseline if args.baseline else "docs/EVAL_BASELINE.md"
+
+    Path(baseline_path).parent.mkdir(parents=True, exist_ok=True)
+
+    corpus_size = 41  # 17 Concept + 7 Decision + 17 Source (from Neo4j audit)
+
+    baseline_lines: list[str] = [
+        "# OmniRAG Eval Baseline",
+        "",
+        f"**Date:** {date.today().isoformat()}  ",
+        f"**Corpus size:** {corpus_size} nodes (17 Concept + 7 Decision + 17 Source)",
+        "",
+        "## Metrics",
+        "",
+        f"- **Precision@3 (answerable only):** {report.precision_at_3}",
+        f"- **Abstention rate (unanswerable):** {report.abstention_rate}",
+        f"- **Guard strip rate:** {report.guard_strip_rate}",
+        f"- **p95 retrieval latency:** {report.p95_latency_ms} ms",
+        "",
+        "## Per-query detail",
+        "",
+    ]
+    for r in report.per_query:
+        expected_set = (
+            set(r.query.expected_node_ids) if r.query.expected_node_ids else set()
+        )
+        hits = (
+            sum(1 for rid in r.retrieved_ids if rid in expected_set)
+            if expected_set
+            else 0
+        )
+        expected_count = (
+            len(r.query.expected_node_ids) if r.query.expected_node_ids else 0
+        )
+        ans = r.answer[:40] + ("..." if len(r.answer) > 40 else "")
+        baseline_lines.append(
+            f"- **{r.query.question}** ({r.query.group}): "
+            f"P@3 hits={hits}/{expected_count if expected_count else 0}"
+            f"latency={r.latency_ms:.1f}ms, answer={ans}",
+        )
+    baseline_md = "\n".join(baseline_lines) + "\n"
+
+    Path(baseline_path).write_text(baseline_md)
+    print(f"\nBaseline written to {baseline_path}")
+
+
+if __name__ == "__main__":
+    main()
