@@ -2,11 +2,11 @@ services:
   - type: web
     name: omnirag-api
     env: python
-    # Measured DEP-1 (2026-12-20): prod image startup peak 722 MiB
-    # (worker peak RSS 672.7 MB), ingest peak 713 MiB, 20-query peak
-    # 619 MiB, steady ~488-500 MiB. Free and Starter have 512 MB, so use
-    # `standard` (2 GB) or the service is killed for running out of memory.
-    plan: standard
+    # Measured DEP-2 (2026-12-20, fastembed ONNX): prod image peak 430 MiB
+    # (worker peak RSS 372.4 MB), ingest 395 MiB, queries 357 MiB, steady
+    # ~306 MiB. A hard 512 MB container run passed startup, ingest and
+    # queries without OOM, so Render free (512 MB) fits.
+    plan: free
     rootDir: .
     buildCommand: pip install -r requirements.txt
     startCommand: gunicorn app.server:app -k uvicorn.workers.UvicornWorker --bind 0.0.0.0:$PORT

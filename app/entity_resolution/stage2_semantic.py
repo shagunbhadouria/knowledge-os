@@ -1,29 +1,16 @@
-"""Stage 2 of entity resolution: sentence-transformers semantic similarity.
+"""Stage 2 of entity resolution: fastembed ONNX semantic similarity.
 
-Blueprint 2.2 / 8.1: `all-MiniLM-L6-v2`, 384 dimensions, L2-normalised,
-loaded once as an in-process singleton — zero API cost, zero network
-latency after load.
+DEP-2 replaced the CPU PyTorch / sentence-transformers runtime with
+fastembed's ONNX Runtime implementation of the same locked weights
+(`sentence-transformers/all-MiniLM-L6-v2`). The public embedder interface
+(embed_many, embed_text, cosine, semantic_similarity, warmup and the
+singleton's `.encode`) is unchanged for callers.
 
-That sentence hides the two operational problems this module actually
-exists to solve:
-
-1. **Import cost.** `import sentence_transformers` pulls in torch and
-   transformers: measured at ~130s cold on the development machine the
-   first time, seconds once the OS page cache is warm. Importing it at
-   module scope would therefore add that cost to *every* test run and to
-   every CLI invocation that transitively imports the resolver. The import
-   is deferred until the first call that genuinely needs the model.
-
-2. **First-call cost.** Blueprint Phase 6's exit criterion is "first
-   embedding call under 200ms". A bare `model.encode()` on the first call
-   initialises the tokenizer and the inference graph and is much slower
-   than that; `warmup()` runs one throwaway encode so the first *real*
-   call is already warm. app/main.py calls warmup() on startup.
-
-`EmbeddingUnavailableError` is the honest failure mode when the model
-cannot load (deps missing, model not downloadable). The resolver treats it
-as "stage 2 has no opinion this run" and logs it — it does not silently
-pretend a similarity of 0 was measured (Rule R-07: no silent stubs).
+`import fastembed` still pulls in ONNX Runtime, tokenizers and the model
+cache, so the import remains deferred until the first call that needs the
+model. `warmup()` runs one throwaway encode so the first real call is not
+slow. `EmbeddingUnavailableError` remains the honest failure mode when the
+model cannot load (Rule R-07: no silent stubs).
 """
 
 from __future__ import annotations
@@ -34,7 +21,11 @@ import time
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from app.shared.constants import EMBEDDING_MODEL_NAME, EMBEDDING_WARMUP_TEXT
+from app.shared.constants import (
+    EMBEDDING_MODEL_NAME,
+    EMBEDDING_MODEL_VERSION,
+    EMBEDDING_WARMUP_TEXT,
+)
 from app.shared.logger import get_logger
 
 logger = get_logger(__name__)
@@ -47,11 +38,33 @@ _model: Any | None = None
 
 
 class EmbeddingUnavailableError(RuntimeError):
-    """The sentence-transformers model cannot be loaded in this process."""
+    """The fastembed model cannot be loaded in this process."""
+
+
+class _FastEmbedEncoder:
+    """Keep the old `.encode(...)` shape over fastembed's `.embed(...)`.
+
+    FastEmbed returns L2-normalised numpy vectors for the MiniLM model. The
+    naive `.encode(str_or_list, normalize_embeddings=True)` adapter keeps
+    graph/writer.py and seeds/run.py on the existing embedder interface.
+    """
+
+    def __init__(self, model: Any) -> None:
+        self._model = model
+
+    def encode(
+        self, texts: str | Sequence[str], normalize_embeddings: bool = True
+    ) -> Any:
+        single = isinstance(texts, str)
+        values = [texts] if single else list(texts)
+        if not values:
+            return []
+        vectors = list(self._model.embed(values))
+        return vectors[0] if single else vectors
 
 
 def get_embedding_model() -> Any:
-    """Return the process-wide SentenceTransformer singleton.
+    """Return the process-wide fastembed TextEmbedding singleton.
 
     The model name comes from app.shared.constants.EMBEDDING_MODEL_NAME,
     never from a literal here (Rule R-101: changing it is a corpus
@@ -61,22 +74,29 @@ def get_embedding_model() -> Any:
     global _model
     if _model is None:
         try:
-            from sentence_transformers import SentenceTransformer
+            from fastembed import TextEmbedding
         except ImportError as exc:  # pragma: no cover - depends on install
             raise EmbeddingUnavailableError(
-                "sentence-transformers is not installed; install requirements.txt"
+                "fastembed is not installed; install requirements.txt"
             ) from exc
 
         try:
-            _model = SentenceTransformer(
-                f"sentence-transformers/{EMBEDDING_MODEL_NAME}", device="cpu"
+            _model = _FastEmbedEncoder(
+                TextEmbedding(
+                    model_name=f"sentence-transformers/{EMBEDDING_MODEL_NAME}"
+                )
             )
         except Exception as exc:  # noqa: BLE001 - any load failure is the same outcome
             raise EmbeddingUnavailableError(
                 f"could not load {EMBEDDING_MODEL_NAME}: {exc}"
             ) from exc
 
-        logger.info("embedding.model_loaded", model=EMBEDDING_MODEL_NAME)
+        logger.info(
+            "embedding.model_loaded",
+            model=EMBEDDING_MODEL_NAME,
+            runtime="fastembed",
+            version=EMBEDDING_MODEL_VERSION,
+        )
     return _model
 
 
@@ -85,16 +105,14 @@ def embed_many(texts: Sequence[str]) -> list[list[float]]:
 
     Batched because both callers are inherently batched: the adversarial
     test embeds its whole name set once, and an ingestion event embeds its
-    concept names together. `normalize_embeddings=True` is what makes the
-    cosine similarity in `cosine()` a plain dot product.
+    concept names together. FastEmbed returns unit-length vectors for this
+    model, so cosine similarity in `cosine()` is a plain dot product.
     """
 
     if not texts:
         return []
     model = get_embedding_model()
     vectors = model.encode(list(texts), normalize_embeddings=True)
-    # `float(x)` works for both numpy arrays and torch tensors, so this
-    # module never imports numpy or torch directly (no phantom dependency).
     return [[float(value) for value in vector] for vector in vectors]
 
 

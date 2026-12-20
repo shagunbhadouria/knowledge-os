@@ -10,6 +10,10 @@
 # what this constant existing is meant to prevent.
 EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
 EMBEDDING_DIMENSIONS = 384
+# Runtime/format version of the locked weights (DEP-2, R-101). Stored on
+# every embeddings document so a corpus can be audited and migrated when
+# the inference runtime or package version changes.
+EMBEDDING_MODEL_VERSION = "all-MiniLM-L6-v2@fastembed-0.10.0"
 
 # --- Entity resolution thresholds (Blueprint 2.3 / 8.1) ---
 # Single source of truth for these four numbers (Phase 6 decision, logged

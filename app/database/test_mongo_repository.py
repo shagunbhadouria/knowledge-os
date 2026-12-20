@@ -24,7 +24,11 @@ import pytest
 from bson import ObjectId
 
 from app.database import mongo_repository
-from app.shared.constants import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL_NAME
+from app.shared.constants import (
+    EMBEDDING_DIMENSIONS,
+    EMBEDDING_MODEL_NAME,
+    EMBEDDING_MODEL_VERSION,
+)
 
 
 class TestRawEvents:
@@ -146,6 +150,7 @@ class TestEmbeddings:
         assert collection.insert_one.await_args is not None
         written = collection.insert_one.await_args.args[0]
         assert written["embedding_model"] == EMBEDDING_MODEL_NAME
+        assert written["embedding_model_version"] == EMBEDDING_MODEL_VERSION
         assert written["node_type"] == "Concept"
         assert len(written["embedding"]) == EMBEDDING_DIMENSIONS
 

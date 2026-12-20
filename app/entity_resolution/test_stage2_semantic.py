@@ -1,4 +1,4 @@
-"""Tests for Stage 2 (sentence-transformers encapsulation).
+"""Tests for Stage 2 (fastembed encapsulation).
 
 Every test injects an embedder. Loading the real 90MB model inside a unit
 test would make the suite network-dependent and slow without testing
@@ -14,6 +14,7 @@ import pytest
 
 from app.entity_resolution.stage2_semantic import (
     Embedder,
+    _FastEmbedEncoder,
     cosine,
     embed_many,
     semantic_similarity,
@@ -75,3 +76,22 @@ class TestSemanticSimilarity:
 class TestEmbedMany:
     def test_empty_input_returns_empty_without_loading_model(self) -> None:
         assert embed_many([]) == []
+
+
+class TestFastEmbedEncoder:
+    class _FakeFastEmbed:
+        def embed(self, documents: list[str]) -> list[list[float]]:
+            return [[float(index), 1.0] for index, _ in enumerate(documents)]
+
+    def test_single_string_returns_one_vector(self) -> None:
+        encoder = _FastEmbedEncoder(self._FakeFastEmbed())
+        vector = encoder.encode("Priya", normalize_embeddings=True)
+        assert list(vector) == [0.0, 1.0]
+
+    def test_sequence_returns_one_vector_per_text(self) -> None:
+        encoder = _FastEmbedEncoder(self._FakeFastEmbed())
+        vectors = encoder.encode(["a", "b"], normalize_embeddings=True)
+        assert [list(vector) for vector in vectors] == [[0.0, 1.0], [1.0, 1.0]]
+
+    def test_empty_sequence_returns_empty(self) -> None:
+        assert _FastEmbedEncoder(self._FakeFastEmbed()).encode([]) == []
