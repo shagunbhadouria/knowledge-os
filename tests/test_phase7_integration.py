@@ -253,6 +253,9 @@ async def test_retrieve_and_fuse_returns_the_injected_results():
     with (
         patch("app.retrieval.bm25_search", new=AsyncMock(return_value=bm25)),
         patch("app.retrieval.vector_search", new=AsyncMock(return_value=vector)),
+        # Step 3 (v3-3): FACTUAL queries now expand from the graph, so stub
+        # expansion in this DB-less unit test (mirrors the causal case below).
+        patch("app.retrieval.expand_from_items", new=AsyncMock(return_value=[])),
     ):
         result = await retrieve_and_fuse("What is MongoDB?", now=datetime.now(UTC))
 

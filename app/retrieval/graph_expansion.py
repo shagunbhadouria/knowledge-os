@@ -1,15 +1,4 @@
-"""Neo4j graph expansion from top retrieval results.
-
-Rule R-54: parameterised Cypher only; the only interpolated value is a
-validated hop count, which is query structure rather than data. Node
-identity is uid (Neo4j 4.4 compat).
-
-Phase 7 contract: top N retrieval results (by RRF) -> 1-2 hop expansion.
-Expansion starts from the result's own node (Concept, Decision, Source or
-Question) and reaches any retrieval-relevant neighbour, so a Concept brings
-back the Decision that caused it. It used to start from Concept names only
-and return Concept neighbours only, which hid every Decision.
-"""
+"""Neo4j graph expansion from top retrieval results."""
 
 from __future__ import annotations
 
@@ -21,7 +10,6 @@ from app.database.neo4j import get_driver
 from app.retrieval.results import make_item
 from app.shared.node_ids import decision_uid_for_statement
 
-#: How to find the seed node of a retrieval result, by its id prefix.
 _SEED_SELECTORS: dict[str, str] = {
     "Concept": "seed.name = $value",
     "Decision": "seed.uid = $value",
@@ -29,15 +17,13 @@ _SEED_SELECTORS: dict[str, str] = {
     "Question": "seed.uid = $value",
 }
 
-#: Node labels worth returning. Entity is excluded: an author name is not
-#: answer evidence and would only add noise to the fused results.
 _NEIGHBOUR_LABELS = (
-    "neighbour:Concept OR neighbour:Decision OR neighbour:Source OR neighbour:Question"
+    "neighbour:Concept OR neighbour:Decision OR neighbour:Source "
+    "OR neighbour:Question OR neighbour:Entity"
 )
 
 _TEXT_KEYS: tuple[str, ...] = ("statement", "content_preview", "name", "text")
 
-#: id prefix per label, matching the ids BM25 returns.
 _ID_PREFIX = {
     "Concept": "concept",
     "Decision": "decision",
@@ -45,14 +31,13 @@ _ID_PREFIX = {
     "Question": "question",
 }
 
+_LABEL_PRIORITY = ("Concept", "Decision", "Source", "Question", "Entity")
+
 
 def _as_node(labels: list[str], properties: dict[str, Any]) -> dict[str, Any] | None:
-    """One typed retrieval item from a raw Neo4j neighbour, or None."""
-
     node_type = next((label for label in labels if label in _ID_PREFIX), None)
     if node_type is None:
         return None
-
     text = next(
         (
             properties[key]
@@ -63,7 +48,6 @@ def _as_node(labels: list[str], properties: dict[str, Any]) -> dict[str, Any] | 
     )
     if not text:
         return None
-
     if node_type == "Concept":
         identifier = properties.get("name")
     elif node_type == "Decision":
@@ -74,7 +58,6 @@ def _as_node(labels: list[str], properties: dict[str, Any]) -> dict[str, Any] | 
         identifier = properties.get("uid")
     if not isinstance(identifier, str) or not identifier:
         return None
-
     return make_item(
         node_id=f"{_ID_PREFIX[node_type]}:{identifier}",
         node_type=node_type,
@@ -85,34 +68,133 @@ def _as_node(labels: list[str], properties: dict[str, Any]) -> dict[str, Any] | 
     )
 
 
+def _primary_label(labels: list[str] | None) -> str | None:
+    if not labels:
+        return None
+    for label in _LABEL_PRIORITY:
+        if label in labels:
+            return label
+    return None
+
+
+def _node_name(properties: dict[str, Any]) -> str | None:
+    for key in ("canonical_name", "name", "statement", "content_preview", "text"):
+        value = properties.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _node_id(labels: list[str], properties: dict[str, Any]) -> str | None:
+    label = _primary_label(labels)
+    if label not in _ID_PREFIX:
+        return None
+    if label == "Concept":
+        identifier = properties.get("name")
+    elif label == "Decision":
+        identifier = properties.get("uid")
+        text = properties.get("statement")
+        if not isinstance(identifier, str) or not identifier:
+            if isinstance(text, str) and text.strip():
+                identifier = decision_uid_for_statement(text)
+    elif label == "Source":
+        identifier = properties.get("external_id")
+    else:
+        identifier = properties.get("uid")
+    if not isinstance(identifier, str) or not identifier:
+        return None
+    return f"{_ID_PREFIX[label]}:{identifier}"
+
+
+def _path_text(names: list[str], rels: list[Any]) -> str:
+    pieces = [names[0]]
+    for index, rel_type in enumerate(rels):
+        next_name = names[index + 1] if index + 1 < len(names) else "?"
+        connector = "which " if index > 0 else ""
+        pieces.append(f"{connector}{rel_type} {next_name}")
+    return " ".join(pieces)
+
+
+def _path_items(
+    nodes: list[Any],
+    rels: list[Any],
+    node_labels_list: list[list[str]],
+    seen: set[str],
+) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    names = [(_node_name(p) if isinstance(p, dict) else None) or "?" for p in nodes]
+    path_text = _path_text(names, rels)
+    path_node_ids = [
+        nid
+        for nid in (
+            _node_id(list(labels), dict(props)) if isinstance(props, dict) else None
+            for props, labels in zip(nodes, node_labels_list, strict=True)
+        )
+        if nid is not None
+    ]
+    composite_id = "rel:" + "->".join(names + [str(r) for r in rels])
+    if composite_id not in seen:
+        seen.add(composite_id)
+        items.append(
+            make_item(
+                node_id=composite_id,
+                node_type="Relationship",
+                text=path_text,
+                score=0.0,
+                origin="graph",
+                properties={
+                    "path_node_ids": path_node_ids,
+                    "path_text": path_text,
+                },
+            )
+        )
+    for index, (props, labels) in enumerate(zip(nodes, node_labels_list, strict=True)):
+        if index == 0:
+            continue  # Skip the seed node; it is the expansion origin.
+        if not isinstance(props, dict):
+            continue
+        item = _as_node(list(labels), dict(props))
+        if item is None or item["id"] in seen:
+            continue
+        seen.add(item["id"])
+        items.append(item)
+    return items
+
+
 async def _neighbours(
     node_type: str, value: str, *, driver: AsyncDriver, hops: int, limit: int
 ) -> list[dict[str, Any]]:
-    """Every retrieval-relevant node within `hops` of one seed node."""
-
     selector = _SEED_SELECTORS[node_type]
     cypher = (
         f"MATCH (seed) WHERE {selector} "
-        f"MATCH (seed)-[*1..{hops}]-(neighbour) "
+        f"MATCH p=(seed)-[*1..{hops}]-(neighbour) "
         f"WHERE neighbour <> seed AND ({_NEIGHBOUR_LABELS}) "
-        "RETURN DISTINCT neighbour AS node, labels(neighbour) AS labels "
+        "RETURN DISTINCT [n IN nodes(p) | labels(n)] AS node_labels, "
+        "p AS path "
         "LIMIT $limit"
     )
     async with driver.session() as session:
         result = await session.run(cypher, value=value, limit=limit)
         records = await result.data()
 
-    nodes: list[dict[str, Any]] = []
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
     for record in records:
-        node = _as_node(list(record["labels"]), dict(record["node"]))
-        if node is not None:
-            nodes.append(node)
-    return nodes
+        node_labels_list = record.get("node_labels") or []
+        path = record.get("path") or []
+        if not path or not node_labels_list:
+            continue
+        nodes = path[0::2]
+        rels = path[1::2]
+        if len(nodes) != len(rels) + 1 or len(node_labels_list) != len(nodes):
+            continue
+        items.extend(_path_items(nodes, rels, node_labels_list, seen))
+        if len(items) >= limit:
+            break
+    return items[:limit]
 
 
 def _split_id(node_id: str) -> tuple[str, str] | None:
-    """('Concept', 'MongoDB') from 'concept:MongoDB'; None when unknown."""
-
     prefix, _, value = node_id.partition(":")
     for node_type in _SEED_SELECTORS:
         if prefix == _ID_PREFIX[node_type] and value:
@@ -127,8 +209,6 @@ async def expand_from_items(
     hops: int = 2,
     max_results: int = 50,
 ) -> list[dict[str, Any]]:
-    """1-2 hop neighbours of the top results, in the shared item shape."""
-
     if hops not in (1, 2):
         raise ValueError(f"hops must be 1 or 2, got {hops}")
     if not items or max_results <= 0:
@@ -160,12 +240,6 @@ async def expand_graph(
     hops: int = 2,
     max_results: int = 50,
 ) -> list[dict[str, Any]]:
-    """Raw neighbours of the named Concepts: Concepts, Decisions, Sources.
-
-    Kept for callers that work with Concept names rather than retrieval
-    items; `expand_from_items` is the pipeline entry point.
-    """
-
     items = [
         make_item(
             node_id=f"concept:{name}",
@@ -189,8 +263,6 @@ async def expand_from_ids(
     hops: int = 1,
     max_results: int = 50,
 ) -> list[dict[str, Any]]:
-    """Same as `expand_from_items`, for callers that hold retrieval ids."""
-
     items = []
     for node_id in node_ids:
         seed = _split_id(node_id)
