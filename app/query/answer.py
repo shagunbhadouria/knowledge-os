@@ -196,6 +196,7 @@ def build_answer(
         "guard": {
             "claims_checked": len(guard["supported"]) + len(guard["rejected"]),
             "claims_rejected": len(guard["rejected"]),
+            "support_ratio": guard.get("support_ratio", 1.0),
         },
     }
 

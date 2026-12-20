@@ -317,6 +317,7 @@ export interface AgentStatusEvent {
 export interface HallucinationCheckEvent {
   claims_checked: number;
   claims_rejected: number;
+  support_ratio?: number;
 }
 
 export interface StreamCompleteEvent {
