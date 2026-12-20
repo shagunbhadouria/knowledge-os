@@ -387,6 +387,25 @@ export const documents = {
   actionCell: "flex items-center md:justify-start",
   approvedText:
     "font-['IBM_Plex_Sans'] text-[14px] leading-[20px] font-medium text-[#0C665D]",
+  readButton:
+    "inline-flex min-h-[36px] items-center justify-center rounded-[2px] border border-[#D2DCD9] bg-[#FFFFFF] px-3 py-1.5 font-['IBM_Plex_Sans'] text-[12px] leading-[16px] font-medium text-[#162327] transition-colors motion-reduce:transition-none hover:border-[#162327] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C665D]",
+  detail:
+    "mt-6 border-y border-[#D2DCD9] bg-[#FFFFFF] px-4 py-5 sm:px-6",
+  detailHeader:
+    "flex flex-col gap-3 border-b border-[#D2DCD9] pb-4 sm:flex-row sm:items-start sm:justify-between",
+  detailTitle:
+    "font-['Newsreader'] text-[22px] leading-[28px] text-[#162327]",
+  detailMeta:
+    "mt-1 font-['IBM_Plex_Sans'] text-[12px] leading-[16px] text-[#58696F]",
+  detailContent:
+    "mt-4 whitespace-pre-wrap font-['IBM_Plex_Sans'] text-[14px] leading-[22px] text-[#162327]",
+  detailSubheading:
+    "mt-6 font-['IBM_Plex_Sans'] text-[14px] leading-[20px] font-semibold text-[#162327]",
+  approvalList:
+    "mt-2 space-y-1 font-['IBM_Plex_Sans'] text-[14px] leading-[20px] text-[#162327]",
+  approvalMeta:
+    "font-['IBM_Plex_Sans'] text-[12px] leading-[16px] text-[#58696F]",
+  detailActions: "mt-6 flex flex-wrap items-center gap-3",
   approveButton:
     "inline-flex min-h-[36px] items-center justify-center rounded-[2px] border border-[#D2DCD9] bg-[#FFFFFF] px-3 py-1.5 font-['IBM_Plex_Sans'] text-[12px] leading-[16px] font-medium text-[#162327] transition-colors motion-reduce:transition-none hover:border-[#162327] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C665D]",
   placeholder:
