@@ -228,11 +228,10 @@ export function QueryInterface({ token }: QueryInterfaceProps) {
                   nodeCount: data.neo4j_nodes_created,
                   error:
                     data.status === "failed"
-                      ? data.error_message
-                        ? `Processing failed: ${data.error_message}`
-                        : "Processing failed. The server did not say why; check the API logs."
+                      ? data.error_message ||
+                        "The server did not say why; check the API logs."
                       : data.status === "excluded_private"
-                        ? "The server excluded this file because it contains private content."
+                        ? "This file contains private content and was not added to the workspace."
                         : null,
                 }
               : previous

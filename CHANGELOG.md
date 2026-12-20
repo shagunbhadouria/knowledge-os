@@ -10,15 +10,18 @@ lengths first, then deletes only OmniRAG graph nodes, `embeddings`,
 with `run_seed()`. It keeps users, auth data, schema and indexes. A successful
 Google sign-in now replaces `/auth/callback?iss=...` with `/`. The evidence
 panel never shows a raw Slack id: an unmapped id reads "Slack user (name not
-mapped)" until ingestion maps it. `docs/OmniRAG-Blueprint-v2.md` now records
+mapped)" until ingestion maps it. Error hints are added only once, upload and
+approval failures no longer repeat "failed" or "approve this document", and
+the short-answer panel no longer reserves 300px of empty space. `docs/OmniRAG-Blueprint-v2.md` now records
 the current differences: NVIDIA instead of Groq, the Python-side vector
 fallback, no APOC, and tool choice that is not LLM-driven.
 
 Decision: the caller gives the flag (`ARGS=--yes`), so a bare `make demo-reset`
 cannot delete data. The script also refuses any non-development `NODE_ENV`.
-This branch carries only the reset command, the sign-in redirect, the evidence
-names and the blueprint differences; the Slack name mapping stays on
-`fix/demo-1` and error-hint wording is not repeated here.
+This branch carries the reset command, the sign-in redirect, the evidence
+names, the blueprint differences and the wording and spacing fixes. Slack name
+mapping is not re-added here because master already has it from
+`fix/groups-a-b`.
 
 `make demo-reset ARGS=--yes` was not run here because it deletes data; only the
 refusal paths were tested.
