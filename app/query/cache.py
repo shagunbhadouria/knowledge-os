@@ -8,6 +8,7 @@ from typing import Any
 
 from app.shared.constants import CACHE_VERSION, QUERY_CACHE_TTL_SECONDS
 from app.shared.logger import get_logger
+from app.shared.redis_metrics import record_redis_command
 
 logger = get_logger(__name__)
 
@@ -46,6 +47,7 @@ async def get_cached_query(
     key = _cache_key(
         question, filters, version, web_fallback_enabled=web_fallback_enabled
     )
+    record_redis_command("get")
     raw = await redis_client.get(key)
     if raw is None:
         return None
@@ -70,9 +72,11 @@ async def set_cached_query(
     key = _cache_key(
         question, filters, version, web_fallback_enabled=web_fallback_enabled
     )
+    payload = json.dumps(result)
+    record_redis_command("set")
     await redis_client.set(
         key,
-        json.dumps(result),
+        payload,
         ex=QUERY_CACHE_TTL_SECONDS,
     )
 
@@ -130,8 +134,10 @@ async def invalidate_query_cache(redis_client: Any) -> None:
     """Invalidate all cached query results (Phase 10)."""
 
     try:
+        record_redis_command("scan")
         keys = [key async for key in redis_client.scan_iter(match="query:*")]
         if keys:
+            record_redis_command("delete")
             await redis_client.delete(*keys)
     except Exception:
         logger.warning("query.cache_invalidation_failed", exc_info=True)

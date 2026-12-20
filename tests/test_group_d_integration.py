@@ -133,7 +133,7 @@ def _github_headers(
 
 
 def _consumer() -> StreamConsumer:
-    return StreamConsumer(retry_idle_ms=0, block_ms=50)
+    return StreamConsumer(retry_idle_ms=0, block_ms=50, reclaim_interval_s=0)
 
 
 async def _auth_headers() -> dict[str, str]:

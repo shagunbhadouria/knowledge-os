@@ -36,12 +36,14 @@ from app.shared.constants import (
     INGESTION_ERROR_MESSAGE_MAX_CHARS,
     INGESTION_MAX_DELIVERY_ATTEMPTS,
     INGESTION_READ_BLOCK_MS,
+    INGESTION_RECLAIM_INTERVAL_S,
     INGESTION_RETRY_IDLE_MS,
     INGESTION_STREAM_NAME,
     INGESTION_STREAM_TRIM_MAX_AGE_SECONDS,
 )
 from app.shared.event_schema import ProcessingState
 from app.shared.logger import get_logger
+from app.shared.redis_metrics import record_redis_command
 
 logger = get_logger(__name__)
 
@@ -65,15 +67,23 @@ class StreamConsumer:
         handler: Handler = process_raw_event,
         retry_idle_ms: int = INGESTION_RETRY_IDLE_MS,
         block_ms: int = INGESTION_READ_BLOCK_MS,
+        reclaim_interval_s: float | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.name = name or make_consumer_name()
         self._handler = handler
         self._retry_idle_ms = retry_idle_ms
         self._block_ms = block_ms
+        if reclaim_interval_s is None:
+            reclaim_interval_s = float(INGESTION_RECLAIM_INTERVAL_S)
+        self._reclaim_interval_s = float(reclaim_interval_s)
+        self._clock = clock
+        self._last_reclaim = clock()
 
     async def _deliveries(self, message_id: str) -> int:
         """How many times Redis has delivered this message (>=1)."""
 
+        record_redis_command("xpending_range")
         rows = await redis_module.get_client().xpending_range(
             INGESTION_STREAM_NAME,
             INGESTION_CONSUMER_GROUP,
@@ -91,6 +101,7 @@ class StreamConsumer:
 
         client = redis_module.get_client()
         reason = reason[:INGESTION_ERROR_MESSAGE_MAX_CHARS]
+        record_redis_command("xadd")
         await client.xadd(
             INGESTION_DEAD_LETTER_STREAM_NAME,
             {
@@ -112,6 +123,7 @@ class StreamConsumer:
                 logger.error(
                     "ingest.dead_letter_raw_event_missing", external_id=external_id
                 )
+        record_redis_command("xack")
         await client.xack(INGESTION_STREAM_NAME, INGESTION_CONSUMER_GROUP, message_id)
         logger.error("ingest.dead_lettered", message_id=message_id, attempts=attempts)
 
@@ -150,6 +162,7 @@ class StreamConsumer:
             if attempts >= INGESTION_MAX_DELIVERY_ATTEMPTS:
                 await self._dead_letter(message_id, fields, repr(exc), attempts)
             return
+        record_redis_command("xack")
         await redis_module.get_client().xack(
             INGESTION_STREAM_NAME, INGESTION_CONSUMER_GROUP, message_id
         )
@@ -157,6 +170,7 @@ class StreamConsumer:
     async def _reclaim(self) -> list[Message]:
         """Messages idle past the retry threshold (failed or abandoned)."""
 
+        record_redis_command("xautoclaim")
         reply: Any = await redis_module.get_client().xautoclaim(
             INGESTION_STREAM_NAME,
             INGESTION_CONSUMER_GROUP,
@@ -168,6 +182,7 @@ class StreamConsumer:
         return [(mid, fields) for mid, fields in reply[1] if fields is not None]
 
     async def _read_new(self) -> list[Message]:
+        record_redis_command("xreadgroup")
         reply: Any = await redis_module.get_client().xreadgroup(
             INGESTION_CONSUMER_GROUP,
             self.name,
@@ -190,6 +205,7 @@ class StreamConsumer:
         client = redis_module.get_client()
         cutoff_ms = int((time.time() - INGESTION_STREAM_TRIM_MAX_AGE_SECONDS) * 1000)
         try:
+            record_redis_command("xtrim")
             await client.xtrim(
                 INGESTION_STREAM_NAME,
                 minid=f"{cutoff_ms}-0",
@@ -198,12 +214,25 @@ class StreamConsumer:
         except (RedisError, OSError) as exc:
             logger.warning("ingest.stream_trim_failed", error=str(exc))
 
-    async def run_once(self) -> int:
-        """One poll: reclaim stale messages, then read new ones. Returns
-        the number of messages handled (for tests and idle detection)."""
+    def _reclaim_due(self, now: float) -> bool:
+        """True when the reclaim/trim interval has elapsed."""
 
+        if self._reclaim_interval_s <= 0:
+            return True
+        return now - self._last_reclaim >= self._reclaim_interval_s
+
+    async def run_once(self) -> int:
+        """One poll: reclaim on interval, read new, trim on interval."""
+
+        now = self._clock()
+        due = self._reclaim_due(now)
+        if due:
+            self._last_reclaim = now
         try:
-            messages = await self._reclaim() + await self._read_new()
+            messages: list[Message] = []
+            if due:
+                messages.extend(await self._reclaim())
+            messages.extend(await self._read_new())
         except PyMongoError as exc:
             logger.error("ingest.mongo_error", error=str(exc), exc_info=True)
             return 0
@@ -212,11 +241,11 @@ class StreamConsumer:
                 await self._handle(message_id, fields)
             except PyMongoError as exc:
                 logger.error("ingest.mongo_error", error=str(exc), exc_info=True)
-        # Trim old entries from the stream (Phase 10)
-        try:
-            await self.trim_stream()
-        except PyMongoError as exc:
-            logger.error("ingest.mongo_error", error=str(exc), exc_info=True)
+        if due:
+            try:
+                await self.trim_stream()
+            except PyMongoError as exc:
+                logger.error("ingest.mongo_error", error=str(exc), exc_info=True)
         return len(messages)
 
     async def run(self, stop: asyncio.Event) -> None:

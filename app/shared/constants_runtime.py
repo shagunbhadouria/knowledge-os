@@ -19,7 +19,11 @@ INGESTION_MAX_DELIVERY_ATTEMPTS = 3
 # duplicate deliveries push healthy events toward the dead-letter
 # stream. test_retry_idle_exceeds_worst_case_batch_time enforces this.
 INGESTION_RETRY_IDLE_MS = 300_000
-INGESTION_READ_BLOCK_MS = 2_000
+# XREADGROUP BLOCK returns immediately when a message arrives; only idle
+# polling shrinks. 30s cuts idle Redis commands to about 2/minute.
+INGESTION_READ_BLOCK_MS = 30_000
+# XAUTOCLAIM runs at most once per this interval, not on every poll.
+INGESTION_RECLAIM_INTERVAL_S = 60
 INGESTION_BATCH_SIZE = 10
 INGESTION_ERROR_BACKOFF_SECONDS = 2.0
 INGESTION_ERROR_MESSAGE_MAX_CHARS = 500
