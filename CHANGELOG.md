@@ -21,7 +21,9 @@ cannot delete data. The script also refuses any non-development `NODE_ENV`.
 This branch carries the reset command, the sign-in redirect, the evidence
 names, the blueprint differences and the wording and spacing fixes. Slack name
 mapping is not re-added here because master already has it from
-`fix/groups-a-b`.
+`fix/groups-a-b`; `docker-compose.yml` now passes `SLACK_BOT_TOKEN` and
+`SLACK_USER_MAP` to the API container so the mapping can be switched on in
+Docker too.
 
 `make demo-reset ARGS=--yes` was not run here because it deletes data; only the
 refusal paths were tested.
