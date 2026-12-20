@@ -85,6 +85,12 @@ EMBEDDING_WARMUP_TEXT = "omnirag entity resolution warmup"
 RRF_K = 60
 RETRIEVAL_TOP_K_PER_SOURCE = 10
 GRAPH_EXPANSION_TOP_N_RESULTS = 5
+# Minimum relevance score floor (Step 2, v3-2). Items scoring below this
+# are dropped so irrelevant chunks (e.g. the paging PDF for "verified
+# documents") do not reach the LLM. Chosen from eval-baseline analysis:
+# answerable queries top vector similarity >= 0.6268, irrelevant queries
+# top similarity = 0.3056 and top bm25 = 0.4364; 0.5 separates both.
+RETRIEVAL_MIN_SCORE = 0.5
 
 # --- Confidence scoring (Blueprint 8.5) ---
 CONFIDENCE_SOURCE_BASE = 0.4

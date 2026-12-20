@@ -1,18 +1,3 @@
-"""Query service layer: one answer payload for both query endpoints.
-
-`/query` and `/query/stream` both call `process_query`, so the same retrieval
-cannot yield two different answers (it used to: the stream had its own answer
-text and a hardcoded confidence breakdown).
-
-Two retrieval paths, one payload:
-- FACTUAL/simple queries -> hybrid retrieval (BM25 + vector -> RRF).
-- CAUSAL/TEMPORAL/EXPERTISE/COMPLEX queries -> the agent pipeline, which runs
-  the same retrieval before its specialists.
-
-Rule R-101: named constants come from app.shared.constants.
-Rule R-54: parameterised queries only.
-"""
-
 from __future__ import annotations
 
 from datetime import datetime
@@ -31,17 +16,10 @@ from app.query.cache import (
 )
 from app.query.pubsub import _publish_agent_status
 from app.retrieval import query_type_name, retrieve_and_fuse
+from app.retrieval.classifier import is_system_meta_question
 from app.retrieval.hallucination_guard import guard_answer
 from app.retrieval.results import item_id, item_text
-
-# ---------------------------------------------------------------------------
-# Redis query cache (Blueprint 2.7)
-# key = sha256(normalized_question + filters_json + cache_version)
-# TTL in constants: QUERY_CACHE_TTL_SECONDS
-# ---------------------------------------------------------------------------
-from app.shared.constants import (
-    CACHE_VERSION,
-)
+from app.shared.constants import CACHE_VERSION
 from app.shared.llm_client import LLMUnavailableError
 from app.shared.logger import get_logger
 
@@ -58,16 +36,6 @@ def get_agent_graph() -> Any:
     if _agent_graph is None:
         _agent_graph = build_agent_graph()
     return _agent_graph
-
-
-# ---------------------------------------------------------------------------
-# Query cache helpers
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# Agent pipeline path (Phase 8)
-# ---------------------------------------------------------------------------
 
 
 def _node_properties(node: dict[str, Any]) -> dict[str, Any]:
@@ -191,11 +159,6 @@ async def process_query_agent_pipeline(
     return result
 
 
-# ---------------------------------------------------------------------------
-# Hybrid retrieval path (Phase 7)
-# ---------------------------------------------------------------------------
-
-
 async def process_query_hybrid(
     question: str,
     *,
@@ -233,9 +196,49 @@ async def process_query_hybrid(
     }
 
 
-# ---------------------------------------------------------------------------
-# Main query entry point
-# ---------------------------------------------------------------------------
+async def _meta_answer(question: str) -> dict[str, Any]:
+    """Answer a system-meta question from stat queries, not retrieval."""
+
+    from app.graph import repository
+
+    counts = await repository.get_node_counts_by_label()
+    entity_count = counts.get("Entity", 0)
+    decision_count = counts.get("Decision", 0)
+    source_count = counts.get("Source", 0)
+    concept_count = counts.get("Concept", 0)
+    gap_count = await repository.get_unanswered_question_count()
+
+    q = question.strip().lower()
+    if "verified documents" in q:
+        answer = (
+            f"The knowledge graph contains {source_count} sources, "
+            f"{decision_count} decisions, {concept_count} concepts, "
+            f"and {entity_count} entities. {gap_count} questions remain unanswered."
+        )
+    elif "how many sources" in q or "how many documents" in q:
+        answer = f"There are {source_count} sources in the knowledge graph."
+    else:
+        answer = (
+            f"Knowledge graph stats: {entity_count} entities, "
+            f"{decision_count} decisions, {source_count} sources, "
+            f"{concept_count} concepts, {gap_count} unanswered questions."
+        )
+
+    return {
+        "answer": answer,
+        "citations": [],
+        "confidence": 1.0,
+        "confidence_breakdown": {},
+        "query_type": "META",
+        "agents_used": ["meta-stats"],
+        "fused_results": [],
+        "retrieved_context": [],
+        "guard": {
+            "claims_checked": 0,
+            "claims_rejected": 0,
+            "support_ratio": 1.0,
+        },
+    }
 
 
 async def process_query(
@@ -246,6 +249,9 @@ async def process_query(
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Route one question and return a payload both endpoints can serve."""
+
+    if is_system_meta_question(question):
+        return await _meta_answer(question)
 
     from app.retrieval.classifier import classify_query_type
 

@@ -16,7 +16,7 @@ from typing import Any
 from app.database.mongodb import get_embeddings_collection
 from app.entity_resolution.stage2_semantic import async_embed_text, cosine
 from app.retrieval.results import make_item
-from app.shared.constants import EMBEDDING_DIMENSIONS
+from app.shared.constants import EMBEDDING_DIMENSIONS, RETRIEVAL_MIN_SCORE
 
 # ---------------------------------------------------------------------------
 # Cosine helper kept for existing callers and tests
@@ -83,7 +83,7 @@ async def vector_search(
         if not _usable_embedding(vector, node_id, text):
             continue
         similarity = cosine(query_vector, list(vector))  # type: ignore[arg-type]
-        if similarity <= 0.0:
+        if similarity <= 0.0 or similarity < RETRIEVAL_MIN_SCORE:
             continue
         scored.append(
             (
@@ -131,7 +131,7 @@ async def vector_search_with_fallback(
         node_id = entry.get("id") or entry.get("neo4j_node_id")
         text = entry.get("text", "")
         similarity = cosine(query_vector, list(embedding))
-        if similarity <= 0.0:
+        if similarity <= 0.0 or similarity < RETRIEVAL_MIN_SCORE:
             continue
         scored.append(
             (

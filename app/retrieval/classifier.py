@@ -1,15 +1,3 @@
-"""Rule-based query-type classifier for Phase 7 retrieval.
-
-Rule R-54: pure deterministic rules, no LLM calls, no external API.
-Classifies a user query into one of several Blueprint 2.4 / 8.1 types
-that determine how the retrieval pipeline proceeds (e.g. simple-query
-bypass, agent routing, expert routing).
-
-Phase 7 contract: input string -> query_type label.
-LLM criteria are NOT VERIFIABLE (constraint) -- this module uses only
-lower-case phrase matching and token sets.
-"""
-
 from __future__ import annotations
 
 import re
@@ -170,6 +158,31 @@ def classify_query_type(question: str) -> QueryType:
     return "FACTUAL"
 
 
+_SYSTEM_META_PHRASES = frozenset(
+    {
+        "how many sources",
+        "how many documents",
+        "how many decisions",
+        "how many concepts",
+        "how many entities",
+        "workspace status",
+        "node counts",
+        "graph stats",
+    }
+)
+
+
+def is_system_meta_question(question: str) -> bool:
+    """True when the question is about the knowledge graph itself.
+
+    Such questions are answered from stat queries (existing endpoints),
+    not from retrieval, so irrelevant chunks never reach the LLM.
+    """
+
+    q = question.strip().lower()
+    return any(phrase in q for phrase in _SYSTEM_META_PHRASES)
+
+
 def is_simple_query(question: str) -> bool:
     """Return True if the query is a simple lookup that can bypass
     the full LangGraph agent pipeline.
@@ -189,10 +202,6 @@ def is_simple_query(question: str) -> bool:
         return True
     return False
 
-
-# ---------------------------------------------------------------------------
-# 10 unit-test queries per query type (Blueprint 8.1 coverage)
-# ---------------------------------------------------------------------------
 
 # --- FACTUAL: 10 queries ---
 _FACTUAL_TEST_QUERIES = (

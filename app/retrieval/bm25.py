@@ -22,7 +22,7 @@ from neo4j import AsyncDriver
 
 from app.database.neo4j import get_driver
 from app.retrieval.results import make_item
-from app.shared.constants import RETRIEVAL_TOP_K_PER_SOURCE
+from app.shared.constants import RETRIEVAL_MIN_SCORE, RETRIEVAL_TOP_K_PER_SOURCE
 from app.shared.node_ids import decision_uid_for_statement
 
 
@@ -107,6 +107,7 @@ async def bm25_search(
                     )
                 )
 
+    items = [item for item in items if item["score"] >= RETRIEVAL_MIN_SCORE]
     items.sort(key=lambda item: item["score"], reverse=True)
     return items[:top_k]
 
