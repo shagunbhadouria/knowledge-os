@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.agents.tools import find_expert
+from app.agents.tools import ExpertRepository, find_expert
 
 # ---------------------------------------------------------------------------
 # Helper: traverse the graph for temporal/expertise queries
@@ -116,14 +116,16 @@ async def _experts_from_neo4j(concept_name: str, driver: Any) -> list[dict[str, 
 async def _traverse_expertise(
     query: str,
     driver: Any = None,
-    repository: Any = None,
+    repository: ExpertRepository | None = None,
 ) -> dict[str, Any]:
     """Find experts for the concept named in an expertise question."""
 
     results: list[dict[str, Any]] = []
     concept_name = _expert_concept(query)
     if concept_name:
-        expert_result = find_expert(concept_name=concept_name, repository=repository)
+        expert_result = await find_expert(
+            concept_name=concept_name, repository=repository
+        )
         if expert_result.get("success", False):
             results = expert_result.get("experts", [])
         if not results and driver is None:

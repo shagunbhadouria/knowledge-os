@@ -1,53 +1,4 @@
-"""Neo4j graph read queries.
-
-Rule R-48 layer 3: this module issues Cypher and returns typed domain
-objects (app/graph/models.py) or plain primitives - it contains no
-business logic and calls no other repository. Every query is
-parameterised for *values* (Rule R-54) - no f-string or `+`
-concatenation of user-controlled values into Cypher anywhere in this
-file. Two identifiers are interpolated directly (Cypher has no way to
-parameterise a label or property name - only values):
-  - `label` (NodeLabel) is constrained to a closed Literal type, and
-    FastAPI/Pydantic rejects any query param that isn't one of the six
-    fixed strings before a route handler ever runs - see
-    app/graph/label_registry.py for NodeLabel and _COUNTABLE_LABELS.
-  - `key_property` in get_node_by_label_and_key is validated against
-    _VALID_KEY_PROPERTIES_BY_LABEL (derived from each label's Pydantic
-    model fields, app/graph/models.py) before it reaches Cypher -
-    this was NOT true in an earlier version of this file, where
-    key_property came straight from GET /graph/node/{id}'s free-text
-    ?key_property= query param with no allowlist check. That was a
-    real Cypher-property-injection hole (fixed; see the validation at
-    the top of get_node_by_label_and_key).
-
-Scope (Phase 3, per this module's own routes.py docstring: "real
-Neo4j queries land in Phase 3 (repository layer)"): the reads needed
-to serve GET /workspace/status, GET /graph/nodes, and
-GET /graph/node/{id} - the three endpoints routes.py already commits
-to as "Implemented in Phase 3". GET /graph/history is explicitly
-Phase 6 (needs the temporal graph *writer* to exist first to have
-history to query) and GET /graph/drift is explicitly Phase 9 - neither
-is built here, to avoid building ahead of what routes.py itself
-promises for this phase. Relationship traversal (Blueprint 3.1's
-folder-structure table: "Neo4j queries for graph reading - node
-lookup, relationship traversal, temporal queries") is also not built
-here yet: NodeDetailResponse.relationships is returned empty by the
-route, because there is no relationship data to traverse until
-app/graph/writer.py (Phase 6) actually creates MENTIONED_IN/CAUSED/
-etc. relationships. get_decision_history below is the one exception -
-it joins across the DECIDED relationship because Blueprint Phase 3's
-seed script already creates that specific relationship.
-
-Note (Rule R-16): the node-label registry, the Cypher-safe property
-allowlist, and the two record-shape helpers this module used to define
-inline now live in app/graph/label_registry.py — this file had grown
-to 330 lines, over R-16's 300-line limit, almost entirely from that
-metadata plus its justification comments. They are re-imported below
-under their original names so every existing caller
-(app/graph/routes.py, app/graph/test_repository.py) that reaches them
-as `repository.NodeLabel`, `repository._COUNTABLE_LABELS`, etc. keeps
-working unchanged.
-"""
+"""Neo4j graph read queries."""
 
 from __future__ import annotations
 
@@ -218,6 +169,46 @@ async def get_source_by_external_id(
     if properties is None:
         return None
     return SourceNode.model_validate(_coerce_neo4j_datetimes(properties))
+
+
+async def get_decision_by_id(
+    decision_id: str, *, driver: AsyncDriver | None = None
+) -> dict[str, Any] | None:
+    driver = driver or get_driver()
+    async with driver.session() as session:
+        result = await session.run(
+            "MATCH (d:Decision {uid: $uid}) RETURN properties(d) AS props",
+            uid=decision_id,
+        )
+        record = await result.single()
+    if record is None:
+        return None
+    return _coerce_neo4j_datetimes(dict(record["props"]))
+
+
+async def get_causal_chain(
+    decision_id: str, *, driver: AsyncDriver | None = None
+) -> list[dict[str, Any]]:
+    driver = driver or get_driver()
+    async with driver.session() as session:
+        result = await session.run(
+            "MATCH (d:Decision {uid: $uid})-[:CAUSED|SUPERSEDES]->(c:Concept) "
+            "RETURN properties(c) AS props",
+            uid=decision_id,
+        )
+        rows = await result.data()
+    concepts: list[dict[str, Any]] = []
+    for row in rows:
+        props = row.get("props") or {}
+        concepts.append(_coerce_neo4j_datetimes(dict(props)))
+    return concepts
+
+
+async def find_experts_for_concept(
+    concept_name: str, *, driver: AsyncDriver | None = None
+) -> list[dict[str, Any]]:
+    rows = await list_experts_for_concept(concept_name, driver=driver)
+    return rows if rows is not None else []
 
 
 async def get_decision_history(

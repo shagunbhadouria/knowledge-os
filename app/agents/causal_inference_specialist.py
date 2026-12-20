@@ -68,14 +68,18 @@ async def lookup_decision_by_keywords(query: str, driver: Any = None) -> str | N
     return None
 
 
-async def _find_causal_chain(decision_id: str, driver: Any = None) -> dict[str, Any]:
+async def _find_causal_chain(
+    decision_id: str, driver: Any = None, repository: Any = None
+) -> dict[str, Any]:
     """Find the causal chain stemming from a Decision node.
 
     Returns the CAUSED edges and Concept nodes reachable from the Decision,
     enabling the agent to trace "why" paths through the knowledge graph.
     """
     try:
-        chain = find_causal_chain(decision_id=decision_id, driver=driver)
+        chain = await find_causal_chain(
+            decision_id=decision_id, driver=driver, repository=repository
+        )
         if chain.get("success", False):
             return {
                 "success": True,
@@ -128,8 +132,12 @@ async def run(state: dict[str, Any], /) -> dict[str, Any]:
     else:
         decision_id = None
 
+    repository = state.get("repository")
+
     if decision_id:
-        chain_result = await _find_causal_chain(decision_id, state.get("driver"))
+        chain_result = await _find_causal_chain(
+            decision_id, state.get("driver"), repository
+        )
         output = {
             "specialist": "CausalInferenceSpecialist",
             "mode": "causal_traversal",
