@@ -50,6 +50,10 @@ export class ApiRequestError extends Error {
   }
 }
 
+function addHint(detail: string, hint: string, alreadySaid: RegExp): string {
+  return alreadySaid.test(detail) ? detail : `${detail} ${hint}`;
+}
+
 /** Turn any thrown value into a message that says what failed and what to do. */
 export function formatApiError(error: unknown): string {
   if (error instanceof ApiRequestError) {
@@ -58,16 +62,28 @@ export function formatApiError(error: unknown): string {
         ? `${error.message} (${error.code})`
         : error.message;
     if (error.status === 401) {
-      return `${detail} Sign in again, then retry.`;
+      return addHint(detail, "Sign in again, then retry.", /sign in again/i);
     }
     if (error.status === 403) {
-      return `${detail} Ask a workspace admin for access, then retry.`;
+      return addHint(
+        detail,
+        "Ask a workspace admin for access, then retry.",
+        /workspace admin/i
+      );
     }
     if (error.code === "NETWORK_ERROR" || error.status === 0) {
-      return `${detail} Check that the API server is running, then try again.`;
+      return addHint(
+        detail,
+        "Check that the API server is running, then try again.",
+        /api server is running/i
+      );
     }
     if (error.status >= 500) {
-      return `${detail} Try again. If it still fails, check the API logs.`;
+      return addHint(
+        detail,
+        "Try again. If it still fails, check the API logs.",
+        /try again|api logs/i
+      );
     }
     return detail;
   }
@@ -84,12 +100,20 @@ export function formatStreamError(message: string, code?: string): string {
     code === "TOKEN_EXPIRED" ||
     /401|unauthorized/i.test(message)
   ) {
-    return `${detail} Sign in again, then try again.`;
+    return addHint(detail, "Sign in again, then try again.", /sign in again/i);
   }
   if (code === "NETWORK_ERROR" || /Cannot reach/i.test(message)) {
-    return `${detail} Check that the API server is running, then try again.`;
+    return addHint(
+      detail,
+      "Check that the API server is running, then try again.",
+      /api server is running/i
+    );
   }
-  return `${detail} Try again. If it still fails, check the API logs.`;
+  return addHint(
+    detail,
+    "Try again. If it still fails, check the API logs.",
+    /try (the question )?again|api logs/i
+  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -204,7 +228,7 @@ async function request<T>(
   } catch (error) {
     throw new ApiRequestError(
       "NETWORK_ERROR",
-      `Cannot reach ${API_BASE_URL}. Is the API server running? (${(error as Error).message})`,
+      `Cannot reach ${API_BASE_URL}. (${(error as Error).message})`,
       0
     );
   }
