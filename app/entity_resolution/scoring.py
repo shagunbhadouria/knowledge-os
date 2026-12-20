@@ -65,7 +65,10 @@ def merge_allowed(
     if is_handle(name) and is_handle(candidate):
         return graph >= 1.0
     if is_handle(name) or is_handle(candidate):
-        return graph >= 1.0 or alias >= ENTITY_ALIAS_EVIDENCE_MERGE_THRESHOLD
+        # Require both graph and name evidence. Graph alone is not enough:
+        # two people sharing a first name could otherwise both merge into
+        # the same handle, bridging distinct identities.
+        return graph >= 1.0 and alias >= ENTITY_ALIAS_EVIDENCE_MERGE_THRESHOLD
     return graph > 0.0
 
 

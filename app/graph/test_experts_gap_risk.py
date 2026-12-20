@@ -21,8 +21,8 @@ def test_two_experts_is_medium() -> None:
     assert gap_risk_for_experts(experts) == GAP_RISK_MEDIUM
 
 
-def test_single_expert_is_medium() -> None:
-    assert gap_risk_for_experts([_expert("priya", 0.9)]) == GAP_RISK_MEDIUM
+def test_single_expert_is_high() -> None:
+    assert gap_risk_for_experts([_expert("priya", 0.9)]) == GAP_RISK_HIGH
 
 
 def test_no_experts_is_high() -> None:
