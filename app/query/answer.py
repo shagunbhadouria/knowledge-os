@@ -101,7 +101,8 @@ def _evidence_citations(
     if not scored:
         return citations
     cutoff = max(_MIN_COVERAGE, _RELATIVE_COVERAGE * max(c for c, _ in scored))
-    return [citation for coverage, citation in scored if coverage >= cutoff]
+    selected = [citation for coverage, citation in scored if coverage >= cutoff]
+    return selected or citations
 
 
 def _extractive_answer(fused: list[dict[str, Any]]) -> str:

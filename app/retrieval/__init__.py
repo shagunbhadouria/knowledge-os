@@ -70,6 +70,9 @@ async def _expanded_neighbours(fused: list[dict[str, Any]]) -> list[dict[str, An
     # Map of id -> existing item in fused, so expansion can enrich
     # properties (e.g. contradiction_count) of already-present nodes.
     existing_by_id = {item_id(item): item for item in fused}
+    # Share the 10-item budget across all top seeds. The old loop let the
+    # first seed use the whole budget, so a later seed such as JWT auth
+    # never reached Arjun.
     for item in await expand_from_items(fused[:5], hops=2, max_results=10):
         if item["id"] in seen:
             # Merge expansion properties (contradiction_count etc.)

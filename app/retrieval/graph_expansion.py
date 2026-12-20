@@ -170,7 +170,10 @@ async def _neighbours(
         f"MATCH p=(seed)-[*1..{hops}]-(neighbour) "
         f"WHERE neighbour <> seed AND ({_NEIGHBOUR_LABELS}) "
         "RETURN DISTINCT [n IN nodes(p) | labels(n)] AS node_labels, "
-        "p AS path "
+        "p AS path, "
+        "[n IN nodes(p) | coalesce(n.name, n.statement, n.canonical_name, "
+        "n.content_preview, n.text, '')] AS path_names "
+        "ORDER BY length(path), path_names "
         "LIMIT $limit"
     )
     async with driver.session() as session:
@@ -215,21 +218,31 @@ async def expand_from_items(
         return []
 
     driver = driver or get_driver()
+    seeds = [
+        seed
+        for item in items[:5]
+        if (seed := _split_id(str(item.get("id", "")))) is not None
+    ]
+    buckets = [
+        await _neighbours(seed[0], seed[1], driver=driver, hops=hops, limit=max_results)
+        for seed in seeds
+    ]
     seen: set[str] = set()
     expanded: list[dict[str, Any]] = []
-    for item in items[:5]:
-        seed = _split_id(str(item.get("id", "")))
-        if seed is None:
-            continue
-        for node in await _neighbours(
-            seed[0], seed[1], driver=driver, hops=hops, limit=max_results
-        ):
+    cursor = 0
+    max_len = max((len(bucket) for bucket in buckets), default=0)
+    while len(expanded) < max_results and cursor < max_len:
+        for bucket in buckets:
+            if cursor >= len(bucket):
+                continue
+            node = bucket[cursor]
             if node["id"] in seen:
                 continue
             seen.add(node["id"])
             expanded.append(node)
             if len(expanded) >= max_results:
-                return expanded
+                break
+        cursor += 1
     return expanded
 
 
