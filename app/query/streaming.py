@@ -73,6 +73,7 @@ def _complete_events(result: dict[str, Any], answer: str) -> list[str]:
                 "confidence": result.get("confidence", 0.0),
                 "confidence_breakdown": result.get("confidence_breakdown", {}),
                 "agents_used": list(result.get("agents_used", [])),
+                "stripped_count": result.get("answer_stripped_count", 0),
             },
         ),
         sse("done", {}),
@@ -84,6 +85,7 @@ async def stream_query(
 ) -> AsyncGenerator[str, None]:
     """Stream the answer for one question as Blueprint 2.4 SSE events."""
 
+    from app.query.evidence_markers import parse_evidence_markers
     from app.query.service import process_query
     from app.shared.logger import get_logger
 
@@ -95,11 +97,21 @@ async def stream_query(
         yield sse("error", {"code": "QUERY_FAILED", "message": str(exc)})
         return
 
-    answer = str(result.get("answer") or "")
+    # After generation, parse evidence markers and strip unsupported sentences.
+    raw_answer = str(result.get("answer") or "")
+    validated, stripped = parse_evidence_markers(
+        raw_answer, result.get("fused_results") or []
+    )
+    result["answer_stripped_count"] = stripped
+    from app.shared.logger import get_logger
+
+    logger = get_logger(__name__)
+    logger.info("stream_query_stripped", stripped_count=stripped)
+
     events = [
         *_context_events(result),
-        *_token_events(answer),
-        *_complete_events(result, answer),
+        *_token_events(raw_answer),
+        *_complete_events(result, validated),
     ]
     for event in events:
         yield event

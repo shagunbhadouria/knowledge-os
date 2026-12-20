@@ -18,7 +18,6 @@ from app.query.pubsub import _publish_agent_status
 from app.retrieval import query_type_name, retrieve_and_fuse
 from app.retrieval.classifier import is_system_meta_question
 from app.retrieval.hallucination_guard import guard_answer
-from app.retrieval.results import item_id, item_text
 from app.shared.constants import CACHE_VERSION
 from app.shared.llm_client import LLMUnavailableError
 from app.shared.logger import get_logger
@@ -38,28 +37,6 @@ def get_agent_graph() -> Any:
     return _agent_graph
 
 
-def _node_properties(node: dict[str, Any]) -> dict[str, Any]:
-    """A retrieved node's property bag (nested or flat)."""
-
-    props = node.get("properties")
-    return props if isinstance(props, dict) else node
-
-
-def _node_text(node: dict[str, Any]) -> str:
-    """Human-readable text of a retrieved node, or ""."""
-
-    return item_text(node)
-
-
-def _node_id(node: dict[str, Any]) -> str:
-    """Id of a retrieved node, or "" when it has none."""
-
-    try:
-        return item_id(node)
-    except ValueError:
-        return ""
-
-
 def _agents_used(state: dict[str, Any]) -> list[str]:
     """The coordinator and every specialist that actually ran."""
 
@@ -76,7 +53,7 @@ def _agents_used(state: dict[str, Any]) -> list[str]:
 
 
 async def _llm_answer(question: str, fused: list[dict[str, Any]]) -> str | None:
-    """Ask the configured LLM for an answer, or None when none is available."""
+    """Ask the LLM for an answer with numbered evidence markers."""
 
     from app.config import get_settings
 
@@ -85,17 +62,35 @@ async def _llm_answer(question: str, fused: list[dict[str, Any]]) -> str | None:
         logger.info("query.llm_skipped", reason="no_api_key")
         return None
 
+    # Label each evidence item with id, node type and source name.
+    labeled_parts: list[str] = []
+    for index, item in enumerate(fused, start=1):
+        node_type = item.get("node_type", "Concept")
+        source_name = ""
+        props = item.get("properties")
+        if isinstance(props, dict):
+            source_name = props.get("source", "") or ""
+        labeled_parts.append(f"[{index}] type={node_type} source={source_name}")
+    context = "\n".join(labeled_parts)
+
+    new_prompt = (
+        "You answer using ONLY the numbered evidence items below. Write a complete "
+        "answer (2-4 short paragraphs or a short list when evidence supports it). "
+        "After every factual sentence add its evidence ids like [E2]. "
+        "If evidence only partly answers, say what is covered and what is missing. "
+        "Never add facts outside the evidence.\n\n"
+        + context
+        + "\n\nQuestion: "
+        + question
+        + "\n"
+    )
+
     from app.shared.llm_client import chat_completion
 
-    context = "\n".join(text for node in fused if (text := _node_text(node)))
-    prompt = (
-        "Context:\n" + context + "\n\nQuestion: " + question + "\n"
-        "Answer only from the context above."
-    )
     try:
         result = await chat_completion(
-            model=settings.nvidia_model_fast,
-            messages=[{"role": "user", "content": prompt}],
+            model=settings.nvidia_model_smart,
+            messages=[{"role": "user", "content": new_prompt}],
             max_tokens=512,
         )
     except LLMUnavailableError as exc:

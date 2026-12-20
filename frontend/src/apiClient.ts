@@ -326,6 +326,7 @@ export interface StreamCompleteEvent {
   confidence: number;
   confidence_breakdown: string[] | Record<string, unknown>;
   agents_used: string[];
+  stripped_count?: number;
 }
 
 export interface StreamHandlers {

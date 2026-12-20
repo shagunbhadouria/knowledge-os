@@ -75,6 +75,7 @@ function evidenceMeta(item: EvidenceItem, loading: boolean): string {
 export function QueryInterface({ token }: QueryInterfaceProps) {
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
+  const [strippedCount, setStrippedCount] = useState<number | null>(null);
   const [isStreaming, setIsStreaming] = useState(false);
   const [completed, setCompleted] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -186,6 +187,7 @@ export function QueryInterface({ token }: QueryInterfaceProps) {
     stop();
     evidenceGenerationRef.current += 1;
     setAnswer("");
+    setStrippedCount(null);
     setConfidence(null);
     setBreakdown(null);
     setEvidence([]);
@@ -203,6 +205,9 @@ export function QueryInterface({ token }: QueryInterfaceProps) {
         setBreakdown(event.confidence_breakdown);
         setCompleted(true);
         setIsStreaming(false);
+        if (event.stripped_count !== undefined) {
+          setStrippedCount(event.stripped_count);
+        }
         void enrichEvidence(event.citations ?? [], token);
       },
       onError: (message, code) => {
@@ -469,6 +474,12 @@ export function QueryInterface({ token }: QueryInterfaceProps) {
                       <li key={line}>{line}</li>
                     ))}
                   </ul>
+                )}
+                {strippedCount !== null && strippedCount > 0 && (
+                  <p className={ask.confidenceSentence}>
+                    {strippedCount} unsupported sentence
+                    {strippedCount === 1 ? "" : "s"} removed.
+                  </p>
                 )}
               </>
             ) : (
