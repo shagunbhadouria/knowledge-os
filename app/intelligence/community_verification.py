@@ -105,7 +105,7 @@ async def _approval_out(approval: dict[str, Any]) -> DocumentApproval:
     """One approval row with the stored person name when one exists."""
 
     user_id = str(approval.get("user_id", ""))
-    name = await find_user_name_by_google_sub(user_id)
+    name = approval.get("approver_name") or await find_user_name_by_google_sub(user_id)
     return DocumentApproval(
         user_id=user_id,
         approver_name=name or user_id,
@@ -148,11 +148,19 @@ def _parse_document_id(document_id: str) -> Any:
         raise ValidationError("Invalid document ID format") from exc
 
 
-def _reject_duplicate(doc: dict[str, Any], user_id: str) -> None:
+async def _reject_duplicate(doc: dict[str, Any], claims: Any) -> None:
     from app.shared.errors import AlreadyApprovedError
 
+    candidates = await _claim_candidates(claims)
+    current_user_id = str(getattr(claims, "user_id", ""))
     for approval in doc.get("verification_requests") or []:
-        if approval.get("user_id") == user_id:
+        existing_user_id = str(approval.get("user_id", ""))
+        if existing_user_id == current_user_id:
+            raise AlreadyApprovedError("User has already approved this document")
+        # Match by display name too, so the same person with a different
+        # account cannot approve twice.
+        existing_name = approval.get("approver_name")
+        if existing_name and existing_name in candidates:
             raise AlreadyApprovedError("User has already approved this document")
 
 
@@ -211,12 +219,16 @@ async def _enforce_top3(doc: dict[str, Any], claims: Any) -> None:
         )
 
 
-async def _apply_approval(collection: Any, obj_id: Any, user_id: str) -> dict[str, Any]:
+async def _apply_approval(
+    collection: Any, obj_id: Any, user_id: str, approver_name: str | None = None
+) -> dict[str, Any]:
     """Atomically add one approval; raise if it was already present."""
 
     from app.shared.errors import AlreadyApprovedError
 
     new_approval = {"user_id": user_id, "approved_at": datetime.now(UTC).isoformat()}
+    if approver_name:
+        new_approval["approver_name"] = approver_name
     updated_doc = await collection.find_one_and_update(
         {"_id": obj_id, "verification_requests.user_id": {"$ne": user_id}},
         {
@@ -271,9 +283,10 @@ async def approve_document(
     if doc is None:
         raise NotFoundError("Document not found")
     user_id = claims.user_id
-    _reject_duplicate(doc, user_id)
+    await _reject_duplicate(doc, claims)
     await _enforce_top3(doc, claims)
-    updated_doc = await _apply_approval(collection, obj_id, user_id)
+    approver_name = getattr(claims, "name", None)
+    updated_doc = await _apply_approval(collection, obj_id, user_id, approver_name)
     updated_doc = await _promote_if_ready(collection, obj_id, updated_doc)
 
     data = DocumentApprovalResponse(

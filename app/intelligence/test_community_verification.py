@@ -260,6 +260,30 @@ async def test_same_person_twice_raises_already_approved() -> None:
     assert len(doc["verification_requests"]) == 1
 
 
+async def test_same_display_name_different_user_id_raises_already_approved() -> None:
+    """Approvals are matched by display name, not only by user id."""
+
+    doc = _document(
+        [
+            {
+                "user_id": "other-account",
+                "approved_at": "2026-01-01T00:00:00Z",
+                "approver_name": "Priya Sharma",
+            }
+        ]
+    )
+    collection = _FakeCollection(doc)
+    claims = _user("priya-sharma-local", "Priya Sharma", "priya@omnirag.local")
+    doc_id = str(doc["_id"])
+
+    with pytest.raises(AlreadyApprovedError) as exc:
+        await _approve(collection, claims, doc_id)
+
+    assert exc.value.code == "ALREADY_APPROVED"
+    assert exc.value.message == "User has already approved this document"
+    assert doc["approvals_received"] == 1
+
+
 async def test_non_top_three_user_is_refused_with_existing_message() -> None:
     doc = _document()
     collection = _FakeCollection(doc)

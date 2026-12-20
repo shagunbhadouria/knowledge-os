@@ -70,7 +70,10 @@ class TestMergeAllowed:
 
     def test_handle_needs_saturated_graph(self) -> None:
         assert merge_allowed("ps2024", "Priya Sharma", 6 / 7) is False
-        assert merge_allowed("ps2024", "Priya Sharma", 1.0) is True
+        # Graph alone is not enough: a handle must also have name evidence,
+        # otherwise two people sharing a first name could merge into it.
+        assert merge_allowed("ps2024", "Priya Sharma", 1.0) is False
+        assert merge_allowed("ps2024", "Priya Sharma", 1.0, alias=1.0) is True
 
     def test_named_pair_needs_any_graph_evidence(self) -> None:
         assert merge_allowed("Jon Smith", "John Smith", 0.0) is False

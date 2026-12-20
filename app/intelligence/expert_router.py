@@ -29,7 +29,8 @@ def gap_risk_for_experts(experts: list[Expert]) -> str:
     """Gap risk for a concept's expert list.
 
     - no expert at all: high, nobody can answer the question
-    - fewer than 3 experts: medium, a single point of failure
+    - one expert: high, a single point of failure
+    - two experts: medium, shared risk
     - 3+ experts but the top contributor has under half the weight: high,
       knowledge is spread thin
     - otherwise: low
@@ -38,7 +39,9 @@ def gap_risk_for_experts(experts: list[Expert]) -> str:
         return GAP_RISK_HIGH
     total_score = sum(e.contribution_score for e in experts)
     top_share = experts[0].contribution_score / total_score if total_score > 0 else 1.0
-    if len(experts) < 3:
+    if len(experts) == 1:
+        return GAP_RISK_HIGH
+    if len(experts) == 2:
         return GAP_RISK_MEDIUM
     if top_share < 0.5:
         return GAP_RISK_HIGH
