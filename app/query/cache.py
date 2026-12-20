@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import date, datetime, time
 from typing import Any
+
+from neo4j.time import Date as Neo4jDate
+from neo4j.time import DateTime as Neo4jDateTime
+from neo4j.time import Duration as Neo4jDuration
+from neo4j.time import Time as Neo4jTime
 
 from app.shared.constants import CACHE_VERSION, QUERY_CACHE_TTL_SECONDS
 from app.shared.logger import get_logger
@@ -17,6 +23,22 @@ def _normalize_question(question: str) -> str:
     """Lowercase, strip and collapse whitespace, for the cache key."""
 
     return " ".join(question.strip().lower().split())
+
+
+def _json_ready(value: Any) -> Any:
+    """Convert temporal values and containers into JSON-ready values."""
+
+    if isinstance(value, Neo4jDateTime | Neo4jDate | Neo4jTime):
+        return value.to_native().isoformat()
+    if isinstance(value, Neo4jDuration):
+        return str(value)
+    if isinstance(value, datetime | date | time):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {key: _json_ready(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_json_ready(item) for item in value]
+    return value
 
 
 def _cache_key(
@@ -72,7 +94,7 @@ async def set_cached_query(
     key = _cache_key(
         question, filters, version, web_fallback_enabled=web_fallback_enabled
     )
-    payload = json.dumps(result)
+    payload = json.dumps(_json_ready(result))
     record_redis_command("set")
     await redis_client.set(
         key,
