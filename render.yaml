@@ -9,8 +9,12 @@ services:
     plan: free
     rootDir: .
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn app.server:app -k uvicorn.workers.UvicornWorker --bind 0.0.0.0:$PORT
+    # One worker keeps one copy of the FastEmbed model in memory. Timeout
+    # is raised above gunicorn's 30 s default because a cold start downloads
+    # the model and measured ~35 s on a fresh cache.
+    startCommand: gunicorn app.server:app -k uvicorn.workers.UvicornWorker --workers 1 --timeout 120 --bind 0.0.0.0:$PORT
     healthCheckPath: /api/v1/health
+    # Render provides PORT at runtime (the start command binds $PORT).
     envVars:
       - key: MONGODB_URI
         sync: false
@@ -30,8 +34,14 @@ services:
         value: nvidia/nemotron-3.5-lightning-30b-a3b
       - key: NVIDIA_MODEL_SMART
         value: nvidia/nemotron-3-ultra-550b-a55b
+      # Ollama is not deployed in production. Set this to a reachable
+      # placeholder; with ALLOW_EXTERNAL_LLM_WITHOUT_OLLAMA=false, ingestion
+      # skips external NVIDIA calls when Ollama is unavailable.
       - key: OLLAMA_BASE_URL
         sync: false
+      # Safe production default (DEP-3 Decision Register): keep false. With
+      # Ollama absent, false skips external NVIDIA calls during ingestion;
+      # true would send keyword-unflagged text to NVIDIA without local vetting.
       - key: ALLOW_EXTERNAL_LLM_WITHOUT_OLLAMA
         value: "false"
       - key: WEB_FALLBACK_ENABLED
@@ -70,6 +80,10 @@ services:
         sync: false
       - key: SLACK_SIGNING_SECRET
         sync: false
+      - key: SLACK_BOT_TOKEN
+        sync: false
+      - key: SLACK_USER_MAP
+        sync: false
       - key: GRAPH_EXPANSION_HOPS
         value: "2"
       - key: KTD_INACTIVITY_DAYS
@@ -80,3 +94,5 @@ services:
         value: INFO
       - key: NODE_ENV
         value: production
+      - key: RATE_LIMIT_ENABLED
+        value: "true"

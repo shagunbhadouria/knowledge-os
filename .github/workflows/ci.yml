@@ -66,6 +66,104 @@ jobs:
       - name: Build
         run: npm run build
 
+  neo4j-schema:
+    name: Neo4j ${{ matrix.neo4j-version }} schema
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        neo4j-version: ["4.4", "5"]
+
+    services:
+      neo4j:
+        image: neo4j:${{ matrix.neo4j-version }}
+        env:
+          NEO4J_AUTH: neo4j/test-password
+        ports:
+          - 7687:7687
+          - 7474:7474
+        options: >-
+          --health-cmd "cypher-shell -u neo4j -p test-password 'RETURN 1' || exit 1"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      NEO4J_URI: bolt://localhost:7687
+      NEO4J_USERNAME: neo4j
+      NEO4J_PASSWORD: test-password
+      NVIDIA_BASE_URL: https://integrate.api.nvidia.com/v1
+      NVIDIA_MODEL_FAST: nvidia/nemotron-3.5-lightning-30b-a3b
+      NVIDIA_MODEL_SMART: nvidia/nemotron-3-ultra-550b-a55b
+      OLLAMA_BASE_URL: http://localhost:11434
+      GOOGLE_CLIENT_ID: test.apps.googleusercontent.com
+      GOOGLE_CLIENT_SECRET: test-secret
+      GOOGLE_REDIRECT_URI: http://localhost:3001/api/v1/auth/google/callback
+      JWT_PRIVATE_KEY: test-key
+      JWT_PUBLIC_KEY: test-key
+      GITHUB_WEBHOOK_SECRET: test-webhook-secret
+      SLACK_SIGNING_SECRET: test-slack-secret
+      GRAPH_EXPANSION_HOPS: "2"
+      KTD_INACTIVITY_DAYS: "14"
+      FRONTEND_URL: http://localhost:3000
+      LOG_LEVEL: INFO
+      PORT: "3001"
+      NODE_ENV: test
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Apply schema and verify FULLTEXT indexes
+        run: |
+          python - <<'PY'
+          import asyncio
+
+          from app.database.neo4j import close_driver, get_driver
+          from app.database.schema import apply_schema, list_indexes
+
+          async def main() -> None:
+              await apply_schema()
+              await apply_schema()  # idempotency check
+              driver = get_driver()
+              async with driver.session() as session:
+                  record = await (
+                      await session.run(
+                          "CALL dbms.components() YIELD versions "
+                          "RETURN versions[0] AS version"
+                      )
+                  ).single()
+                  print(f"neo4j_version={record['version']}")
+                  for index_name in ("conceptSearch", "decisionSearch", "sourceSearch"):
+                      await session.run(
+                          f"CALL db.index.fulltext.queryNodes('{index_name}', 'schema-check') "
+                          "YIELD node RETURN count(node)"
+                      )
+              indexes = await list_indexes()
+              fulltext = {
+                  str(index["name"]): str(index.get("state"))
+                  for index in indexes
+                  if index.get("type") == "FULLTEXT"
+              }
+              required = {"conceptSearch", "decisionSearch", "sourceSearch"}
+              missing = required - set(fulltext)
+              assert not missing, f"missing FULLTEXT indexes: {sorted(missing)}"
+              assert all(state == "ONLINE" for state in fulltext.values()), fulltext
+              print(f"fulltext_indexes={fulltext}")
+              await close_driver()
+
+          asyncio.run(main())
+          PY
+
   integration-tests:
     needs: quality-gate
     runs-on: ubuntu-latest
