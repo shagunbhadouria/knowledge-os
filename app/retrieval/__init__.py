@@ -85,6 +85,24 @@ def _filter_values(
     return date_from, date_to, source_type, applied
 
 
+async def _log_knowledge_gap(question: str) -> None:
+    """Record an unanswered question as a Question node."""
+
+    try:
+        from datetime import UTC, datetime
+
+        from app.graph.write_repository import create_question
+
+        await create_question(
+            text=question,
+            asked_by="system",
+            asked_at=datetime.now(UTC),
+            source_external_id="retrieval-gap",
+        )
+    except Exception:
+        logger.warning("retrieval.knowledge_gap_log_failed", exc_info=True)
+
+
 async def retrieve_and_fuse(
     question: str,
     *,
@@ -122,6 +140,11 @@ async def retrieve_and_fuse(
         )
     if type_name in _EXPANDED_TYPES and fused:
         fused = [*fused, *await _expanded_neighbours(fused)]
+
+    # Knowledge gap logging: when nothing clears the relevance floor, record
+    # the question as a Question node so unanswered questions are tracked.
+    if not fused:
+        await _log_knowledge_gap(question)
 
     return {
         "query_type": type_name,
