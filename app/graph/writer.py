@@ -205,6 +205,10 @@ async def _write_core(
     concept_names = await extract_concepts(event, skip_llm=skip_llm)
     weight = _EXPERTISE_WEIGHTS[classification.message_type]
     claims = extract_claims(event.content)
+    if claims.topic and all(
+        claims.topic.lower() != name.lower() for name in concept_names
+    ):
+        concept_names.append(claims.topic)
     await _upsert_source_and_entity(
         event, root, claims, now, driver, privacy_level=level
     )
