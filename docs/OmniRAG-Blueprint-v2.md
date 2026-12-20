@@ -109,6 +109,11 @@ Engineering Master Blueprint
 
 > 8.1 AI Component Inventory
 >
+> Tool selection in the LangGraph agent pipeline is deterministic —
+> routing picks the tool based on query type, not LLM choice. For
+> compliance and auditability, any tool-level decision that deviates
+> from the default must be logged in the Blueprint Decision Register.
+>
 > 8.2 RAG Architecture
 >
 > 8.3 Model Evaluation Strategy
@@ -270,8 +275,8 @@ is going, not just where it has been.
 - LangGraph coordinator with three specialist agents — Graph Traversal,
   Causal Inference, Synthesis
 
-- Six named tools for agent tool calling — routing picks the tool, not
-  a model-selected sequence
+- Six named tools for agent tool calling — tool selection is deterministic;
+  LLM-chosen tool calling is out of scope for v1 (log in Decision Register)
 
 - Semantic drift detection — compare concept node state at two
   timestamps, narrate what changed

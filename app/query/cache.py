@@ -62,7 +62,7 @@ async def invalidate_query_cache(redis_client: Any) -> None:
     """Invalidate all cached query results (Phase 10)."""
 
     try:
-        keys = await redis_client.keys("query:*")
+        keys = [key async for key in redis_client.scan_iter(match="query:*")]
         if keys:
             await redis_client.delete(*keys)
     except Exception:

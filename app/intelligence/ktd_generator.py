@@ -4,7 +4,7 @@ Blueprint 8.2 / Phase 9: auto-generate KTDs for entities that have been
 inactive too long. Triggers from the app lifespan as a background asyncio task.
 Uses a deterministic template (non-AI fallback) so it works with no LLM key.
 
-- Scans Entity nodes whose last_active_at > now - KTD_INACTIVITY_DAYS
+- Scans Entity nodes whose last_active_at < now - Settings.ktd_inactivity_days
 - Skips entities that already have a KTD in generated_documents
 - Calls the template function to produce the KTD content
 - Saves to Mongo generated_documents (trust_tier ai_draft, approvals_required 2)

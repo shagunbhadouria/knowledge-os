@@ -232,9 +232,7 @@ GAP_RISK_MEDIUM = "medium"
 GAP_RISK_HIGH = "high"
 
 # --- Knowledge Transfer Document (Phase 9) ---
-# Inactivity threshold after which an Entity is considered stale and a
-# KTD is triggered. Checked asynchronously in the app lifespan.
-KTD_INACTIVITY_DAYS = 30
+# Inactivity threshold comes from Settings.ktd_inactivity_days.
 # How often the lifespan background task (ktd_monitor_loop) rescans for
 # stale entities. Hourly: the trigger is measured in days, so a faster
 # scan finds nothing new and only costs a Neo4j round trip (R-38: the

@@ -75,6 +75,7 @@ from app.shared.schemas import (
     GapsResponse,
     GraphNode,
     GraphNodesResponse,
+    KtdTriggerResponse,
     QuestionOut,
     WorkspaceStatusResponse,
 )
@@ -184,33 +185,26 @@ async def experts_for_concept(
     return Envelope.ok(data, request_id=request.state.request_id)
 
 
-@router.post("/ktd/trigger", response_model=Envelope[GapsResponse])
+@router.post("/ktd/trigger", response_model=Envelope[KtdTriggerResponse])
 @limiter.limit(RATE_LIMIT_GRAPH_READ)
 async def trigger_ktd_manual(
     request: Request, response: Response, claims: _Claims
-) -> Envelope[GapsResponse]:
+) -> Envelope[KtdTriggerResponse]:
     """Manually trigger KTD generation for stale entities.
-    JWT-protected endpoint.
-    Returns the GapsResponse representing the trigger result.
+    JWT-protected endpoint. Returns the number of KTDs generated.
     """
 
     from app.database.neo4j import get_driver
     from app.intelligence.ktd_generator import trigger_ktd_manual as _trigger_ktd_manual
-    from app.shared.schemas import GapsResponse
+    from app.shared.errors import ServiceUnavailableError
 
     driver = get_driver()
 
     if driver is None:
-        from app.shared.errors import ServiceUnavailableError
-
         raise ServiceUnavailableError("Neo4j is not available for KTD generation")
 
-    await _trigger_ktd_manual(driver)
-
-    data = GapsResponse(
-        gaps=[],
-        unanswered_questions=[],
-    )
+    generated_count = await _trigger_ktd_manual(driver)
+    data = KtdTriggerResponse(generated_count=generated_count)
     return Envelope.ok(data, request_id=request.state.request_id)
 
 

@@ -229,6 +229,10 @@ class GapsResponse(BaseModel):
     unanswered_questions: list[QuestionOut]
 
 
+class KtdTriggerResponse(BaseModel):
+    generated_count: int
+
+
 class GeneratedDocument(BaseModel):
     id: str
     doc_type: str

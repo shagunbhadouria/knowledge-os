@@ -191,6 +191,23 @@ async def test_get_node_returns_404_when_repository_finds_nothing(
     assert response.json()["error"]["code"] == "NOT_FOUND"
 
 
+async def test_ktd_trigger_returns_generated_count(
+    _auth_headers: dict[str, str],
+) -> None:
+    with (
+        patch("app.database.neo4j.get_driver", return_value=object()),
+        patch(
+            "app.intelligence.ktd_generator.trigger_ktd_manual",
+            new=AsyncMock(return_value=2),
+        ),
+    ):
+        async with api_client() as client:
+            response = await client.post("/api/v1/ktd/trigger", headers=_auth_headers)
+
+    assert response.status_code == 200
+    assert response.json()["data"]["generated_count"] == 2
+
+
 async def test_get_node_returns_node_detail_when_found(
     _auth_headers: dict[str, str],
 ) -> None:
