@@ -57,6 +57,7 @@ class ReviewItem:
     created_at: datetime
     resolved_at: datetime | None = None
     resolution_note: str | None = None
+    merge_id: str | None = None
 
     @classmethod
     def from_document(cls, document: dict[str, Any]) -> ReviewItem:
@@ -77,6 +78,7 @@ class ReviewItem:
             created_at=document["created_at"],
             resolved_at=document.get("resolved_at"),
             resolution_note=document.get("resolution_note"),
+            merge_id=document.get("merge_id"),
         )
 
 
@@ -171,8 +173,21 @@ async def list_pending(*, limit: int = 50) -> list[ReviewItem]:
     return [ReviewItem.from_document(document) async for document in cursor]
 
 
+async def get_item(key: str) -> ReviewItem:
+    """Fetch one review item by pair_key, or raise NotFoundError."""
+
+    document = await get_entity_review_queue_collection().find_one({"pair_key": key})
+    if document is None:
+        raise NotFoundError(f"Review item {key!r} does not exist.")
+    return ReviewItem.from_document(document)
+
+
 async def resolve_item(
-    key: str, *, approve: bool, note: str | None = None
+    key: str,
+    *,
+    approve: bool,
+    note: str | None = None,
+    merge_id: str | None = None,
 ) -> ReviewItem:
     """Record a human verdict. Does NOT perform the merge.
 
@@ -194,6 +209,7 @@ async def resolve_item(
                 "status": status,
                 "resolved_at": datetime.now(UTC),
                 "resolution_note": note,
+                "merge_id": merge_id,
             }
         },
         return_document=ReturnDocument.AFTER,
@@ -203,3 +219,29 @@ async def resolve_item(
 
     logger.info("entity_resolution.review_resolved", pair_key=key, status=status)
     return ReviewItem.from_document(document)
+
+
+async def reopen_for_merge(merge_id: str) -> None:
+    """Return the review item for an undone merge to the pending queue."""
+
+    collection = get_entity_review_queue_collection()
+    document = await collection.find_one_and_update(
+        {"merge_id": merge_id},
+        {
+            "$set": {
+                "status": ENTITY_REVIEW_QUEUE_STATUS_PENDING,
+                "resolved_at": None,
+                "resolution_note": None,
+                "merge_id": None,
+            }
+        },
+        return_document=ReturnDocument.AFTER,
+    )
+    if document is None:
+        logger.info("entity_resolution.review_reopen_no_item", merge_id=merge_id)
+        return
+    logger.info(
+        "entity_resolution.review_reopened",
+        pair_key=str(document["pair_key"]),
+        merge_id=merge_id,
+    )

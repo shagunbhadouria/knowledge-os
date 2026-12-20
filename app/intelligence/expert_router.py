@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.shared.constants import (
+    EXPERTISE_SCORE_MAX,
     GAP_RISK_HIGH,
     GAP_RISK_LOW,
     GAP_RISK_MEDIUM,
@@ -16,6 +17,12 @@ from app.shared.logger import get_logger
 from app.shared.schemas import Expert
 
 logger = get_logger(__name__)
+
+
+def clamp_contribution_score(score: float) -> float:
+    """Keep a contribution score on the 0-100 scale."""
+
+    return min(max(score, 0.0), EXPERTISE_SCORE_MAX)
 
 
 def gap_risk_for_experts(experts: list[Expert]) -> str:

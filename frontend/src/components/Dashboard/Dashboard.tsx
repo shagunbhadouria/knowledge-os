@@ -109,6 +109,14 @@ interface PersonExpertise {
 }
 
 const APPROVALS_REQUIRED = 2;
+const SCORE_MAX = 100;
+
+/** Contribution scores are 0-100 points. Show the value clamped to that range. */
+function formatScore(score: number): string {
+  if (!Number.isFinite(score)) return `0 / ${SCORE_MAX}`;
+  const clamped = Math.min(SCORE_MAX, Math.max(0, Math.round(score)));
+  return `${clamped} / ${SCORE_MAX}`;
+}
 
 /** /gaps returns the same questions in both arrays; show each one once. */
 function mergeGaps(response: GapsResponse | null): GapItem[] {
@@ -378,6 +386,12 @@ export function TeamHealth({ token, onOpenAsk }: TeamHealthProps) {
             </span>
           </div>
 
+          <p className={team.sectionNote}>
+            Each score runs from 0 to 100. A decision adds 1.0 point. A
+            solution adds 0.8. Context adds 0.4. A question adds 0.2. Noise
+            adds 0. The score stops at 100.
+          </p>
+
           {people.length > 0 ? (
             <ul className={team.peopleList}>
               {people.map((person) => (
@@ -391,7 +405,7 @@ export function TeamHealth({ token, onOpenAsk }: TeamHealthProps) {
                       >
                         <span className={team.personConcept}>{item.concept}</span>
                         <span className={team.personScore}>
-                          {Math.round(item.score * 100)}% contribution
+                          {formatScore(item.score)}
                         </span>
                       </li>
                     ))}

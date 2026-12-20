@@ -36,6 +36,7 @@ from enum import StrEnum
 from neo4j import AsyncDriver
 
 from app.entity_resolution import repository
+from app.entity_resolution.alias_evidence import surface_alias_evidence
 from app.entity_resolution.stage1_lexical import (
     lexical_confidence,
     normalize_name,
@@ -76,6 +77,7 @@ class DecidingStage(StrEnum):
     STAGE1 = "stage1"
     STAGE2 = "stage2"
     STAGE3 = "stage3"
+    ALIAS = "alias"
     NONE = "none"
 
 
@@ -143,33 +145,35 @@ def _matches_any(
 
 async def _lexical_candidates(
     name: str, driver: AsyncDriver | None
-) -> list[tuple[str, float]]:
-    """Stage 1 candidate gate, sorted best first."""
+) -> list[tuple[str, float, float]]:
+    """Stage 1 candidate gate plus pure alias evidence, sorted best first."""
 
     candidates = await repository.list_entity_candidates(driver=driver)
-    scored: list[tuple[str, float]] = []
+    scored: list[tuple[str, float, float]] = []
     for canonical_name, aliases in candidates:
         best = _matches_any(name, canonical_name, aliases)
-        if best is None or best[1] < STAGE1_LEXICAL_THRESHOLD:
+        lexical = best[1] if best is not None else 0.0
+        alias = surface_alias_evidence(name, canonical_name, aliases)
+        if lexical < STAGE1_LEXICAL_THRESHOLD and alias == 0.0:
             continue
-        scored.append((canonical_name, best[1]))
-    scored.sort(key=lambda item: (-item[1], item[0]))
+        scored.append((canonical_name, lexical, alias))
+    scored.sort(key=lambda item: (-max(item[1], item[2]), item[0]))
     return scored
 
 
 async def _score_candidates(
     name: str,
-    scored: list[tuple[str, float]],
+    scored: list[tuple[str, float, float]],
     event_concepts: Sequence[str],
     embedder: Embedder | None,
     driver: AsyncDriver | None,
 ) -> tuple[list[CandidateScore], bool]:
-    """Run stages 2 and 3 for the top candidates."""
+    """Run stages 2 and 3 plus the alias step for the top candidates."""
 
     sem_available = True
     results: list[CandidateScore] = []
     top = scored[:ENTITY_RESOLUTION_MAX_SCORED_CANDIDATES]
-    for canonical_name, _ in top:
+    for canonical_name, _lexical, surface_alias in top:
         semantic: float | None = None
         if sem_available:
             try:
@@ -181,7 +185,12 @@ async def _score_candidates(
             canonical_name, driver=driver
         )
         graph = concept_overlap_score(event_concepts, entity_concepts)
-        results.append(score_pair(name, canonical_name, semantic=semantic, graph=graph))
+        alias = max(surface_alias, graph)
+        results.append(
+            score_pair(
+                name, canonical_name, semantic=semantic, graph=graph, alias=alias
+            )
+        )
     return results, sem_available
 
 

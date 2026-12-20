@@ -10,6 +10,7 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
+from app.config import get_settings
 from app.database.mongo_repository import (
     find_raw_event_by_id,
     find_raw_events_by_external_id_prefix,
@@ -21,6 +22,7 @@ from app.ingestion.normaliser import (
     normalise_slack_event,
 )
 from app.ingestion.service import ingest_events
+from app.ingestion.slack_users import resolve_slack_author
 from app.shared.errors import NotFoundError, ValidationError
 from app.shared.event_schema import ProcessingState
 from app.shared.schemas import (
@@ -69,6 +71,14 @@ async def handle_slack_callback(
 
     now = datetime.now(UTC)
     event = normalise_slack_event(payload, received_at=now)
+    if event is not None and event.author:
+        settings = get_settings()
+        mapped_author = await resolve_slack_author(
+            event.author,
+            token=settings.slack_bot_token,
+            user_map=settings.slack_user_map,
+        )
+        event = event.model_copy(update={"author": mapped_author})
     result = await ingest_events([event] if event else [], payload, received_at=now)
     if result is None:
         return IngestAcceptedResponse(

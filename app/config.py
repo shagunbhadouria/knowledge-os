@@ -106,6 +106,11 @@ class Settings(BaseSettings):
     github_webhook_secret: str = Field(alias="GITHUB_WEBHOOK_SECRET")
     slack_signing_secret: str = Field(alias="SLACK_SIGNING_SECRET")
 
+    # Slack identity mapping (optional): users.info token, or a JSON map of
+    # Slack user id -> display name. Neither set means raw ids are kept.
+    slack_bot_token: str | None = Field(default=None, alias="SLACK_BOT_TOKEN")
+    slack_user_map: str = Field(default="", alias="SLACK_USER_MAP")
+
     # Graph / intelligence tuning
     #
     # ENTITY_MERGE_THRESHOLD was a Settings field from Phase 2 that no code

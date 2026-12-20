@@ -133,17 +133,17 @@ class TestPureHelpers:
         event = _event(metadata={"concepts": ["auth", "JWT", "auth"]})
         assert await extract_concepts(event) == ["auth", "JWT"]
 
-    async def test_repo_fallback(self) -> None:
+    async def test_repo_metadata_is_not_a_concept(self) -> None:
         event = _event(metadata={"repo": "payments-service"}, content="   ")
-        assert await extract_concepts(event) == ["payments-service"]
+        assert await extract_concepts(event) == []
 
-    async def test_channel_fallback(self) -> None:
+    async def test_channel_metadata_is_not_a_concept(self) -> None:
         event = _event(metadata={"channel": "#auth-service"}, content="   ")
-        assert await extract_concepts(event) == ["#auth-service"]
+        assert await extract_concepts(event) == []
 
-    async def test_file_name_fallback(self) -> None:
+    async def test_file_name_is_not_a_concept(self) -> None:
         event = _event(metadata={"filename": "lecture_notes_os.pdf"}, content="   ")
-        assert await extract_concepts(event) == ["lecture_notes_os.pdf"]
+        assert await extract_concepts(event) == []
 
     @pytest.mark.parametrize(
         ("source_type", "metadata"),

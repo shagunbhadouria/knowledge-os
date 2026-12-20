@@ -15,16 +15,18 @@ import {
 import { KnowledgeGraph } from "./components/KnowledgeGraph/KnowledgeGraph";
 import { QueryInterface } from "./components/QueryInterface/QueryInterface";
 import { Documents, TeamHealth } from "./components/Dashboard/Dashboard";
+import { Review } from "./components/Review/Review";
 import { shell } from "./tokens";
 import { signedInAs } from "./tokenInfo";
 
-type Page = "ask" | "graph" | "team-health" | "documents";
+type Page = "ask" | "graph" | "team-health" | "documents" | "review";
 
 const PAGES: { id: Page; label: string; topbarLabel: string }[] = [
   { id: "ask", label: "Ask", topbarLabel: "Ask workspace" },
   { id: "graph", label: "Graph", topbarLabel: "Graph" },
   { id: "team-health", label: "Team health", topbarLabel: "Team health" },
   { id: "documents", label: "Documents", topbarLabel: "Documents" },
+  { id: "review", label: "Review", topbarLabel: "Entity review" },
 ];
 
 export function App() {
@@ -200,6 +202,7 @@ export function App() {
             {page === "documents" && (
               <Documents token={token} onOpenAsk={() => setPage("ask")} />
             )}
+            {page === "review" && <Review token={token} />}
           </main>
         </div>
       </div>

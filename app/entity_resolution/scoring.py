@@ -16,7 +16,9 @@ from app.entity_resolution.stage1_lexical import (
     token_compatible,
 )
 from app.shared.constants import (
+    ENTITY_ALIAS_EVIDENCE_MERGE_THRESHOLD,
     ENTITY_AUTO_MERGE_THRESHOLD,
+    ENTITY_RESOLUTION_ALIAS_BOOST_MAX,
     ENTITY_RESOLUTION_GRAPH_BOOST_MAX,
     ENTITY_REVIEW_QUEUE_LOWER_BOUND,
 )
@@ -32,7 +34,9 @@ def band_for(confidence: float) -> ResolutionDecision:
     return ResolutionDecision.NEW_ENTITY
 
 
-def merge_allowed(name: str, candidate: str, graph: float) -> bool:
+def merge_allowed(
+    name: str, candidate: str, graph: float, *, alias: float = 0.0
+) -> bool:
     """Whether a high-confidence pair may be merged WITHOUT a human.
 
     Confidence answers "how similar are these"; this answers "is that
@@ -58,13 +62,20 @@ def merge_allowed(name: str, candidate: str, graph: float) -> bool:
         return True
     if surname_conflict(name, candidate):
         return False
-    if is_handle(name) or is_handle(candidate):
+    if is_handle(name) and is_handle(candidate):
         return graph >= 1.0
+    if is_handle(name) or is_handle(candidate):
+        return graph >= 1.0 or alias >= ENTITY_ALIAS_EVIDENCE_MERGE_THRESHOLD
     return graph > 0.0
 
 
 def decide(
-    name: str, candidate: str, confidence: float, graph: float
+    name: str,
+    candidate: str,
+    confidence: float,
+    graph: float,
+    *,
+    alias: float = 0.0,
 ) -> ResolutionDecision:
     """Final decision: the confidence band, then the safety gate.
 
@@ -74,7 +85,9 @@ def decide(
     """
 
     band = band_for(confidence)
-    if band is ResolutionDecision.AUTO_MERGE and merge_allowed(name, candidate, graph):
+    if band is ResolutionDecision.AUTO_MERGE and merge_allowed(
+        name, candidate, graph, alias=alias
+    ):
         return ResolutionDecision.AUTO_MERGE
     return (
         band if band is not ResolutionDecision.AUTO_MERGE else ResolutionDecision.REVIEW
@@ -89,6 +102,7 @@ def _deciding_stage(
     graph: float,
     compatible: bool,
     decision: ResolutionDecision,
+    alias: float = 0.0,
 ) -> DecidingStage:
     """The earliest stage whose evidence was necessary for the decision.
 
@@ -103,21 +117,29 @@ def _deciding_stage(
         return DecidingStage.NONE
 
     def confidence_without(
-        *, drop_graph: bool = False, drop_semantic: bool = False
+        *,
+        drop_graph: bool = False,
+        drop_semantic: bool = False,
+        drop_alias: bool = False,
     ) -> float:
         base = _name_confidence(lexical, None if drop_semantic else semantic)
         boost = 0.0 if drop_graph else (ENTITY_RESOLUTION_GRAPH_BOOST_MAX * graph)
-        return min(1.0, base + (boost if compatible else 0.0))
+        alias_boost = 0.0 if drop_alias else (ENTITY_RESOLUTION_ALIAS_BOOST_MAX * alias)
+        return min(1.0, base + (boost if compatible else 0.0) + alias_boost)
 
-    without_graph = confidence_without(drop_graph=True)
-    if graph > 0.0 and (
-        decide(name, candidate, without_graph, 0.0) is not ResolutionDecision.AUTO_MERGE
-    ):
-        return DecidingStage.STAGE3
-    if semantic is not None and (
-        confidence_without(drop_semantic=True) < ENTITY_AUTO_MERGE_THRESHOLD
+    merged = ResolutionDecision.AUTO_MERGE
+    if graph > 0.0:
+        no_graph = confidence_without(drop_graph=True)
+        if decide(name, candidate, no_graph, 0.0, alias=alias) is not merged:
+            return DecidingStage.STAGE3
+    if semantic is not None and confidence_without(drop_semantic=True) < (
+        ENTITY_AUTO_MERGE_THRESHOLD
     ):
         return DecidingStage.STAGE2
+    if alias > 0.0:
+        no_alias = confidence_without(drop_alias=True)
+        if decide(name, candidate, no_alias, graph, alias=0.0) is not merged:
+            return DecidingStage.ALIAS
     return DecidingStage.STAGE1
 
 
@@ -127,6 +149,7 @@ def score_pair(
     *,
     semantic: float | None = None,
     graph: float = 0.0,
+    alias: float = 0.0,
 ) -> CandidateScore:
     """Score one pair through all three stages (stage 2/3 values supplied).
 
@@ -141,9 +164,10 @@ def score_pair(
     confidence = _name_confidence(lexical, semantic)
     if compatible:
         confidence += ENTITY_RESOLUTION_GRAPH_BOOST_MAX * graph
+    confidence += ENTITY_RESOLUTION_ALIAS_BOOST_MAX * alias
     confidence = min(1.0, max(0.0, confidence))
 
-    decision = decide(name, candidate, confidence, graph)
+    decision = decide(name, candidate, confidence, graph, alias=alias)
     return CandidateScore(
         canonical_name=candidate,
         lexical=lexical,
@@ -153,6 +177,6 @@ def score_pair(
         token_compatible=compatible,
         decision=decision,
         deciding_stage=_deciding_stage(
-            name, candidate, lexical, semantic, graph, compatible, decision
+            name, candidate, lexical, semantic, graph, compatible, decision, alias
         ),
     )

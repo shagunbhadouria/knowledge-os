@@ -35,6 +35,10 @@ ENTITY_REVIEW_QUEUE_LOWER_BOUND = 0.60
 ENTITY_RESOLUTION_LEXICAL_WEIGHT = 0.60
 ENTITY_RESOLUTION_SEMANTIC_WEIGHT = 0.40
 ENTITY_RESOLUTION_GRAPH_BOOST_MAX = 0.25
+# Alias evidence (shared given-name part, email domain+name part, or shared
+# concepts) adds a bounded boost and can satisfy the handle safety gate.
+ENTITY_RESOLUTION_ALIAS_BOOST_MAX = 0.10
+ENTITY_ALIAS_EVIDENCE_MERGE_THRESHOLD = 1.0
 # Only this many stage-1 candidates pay for a model call + a graph read per
 # resolution. Bounds the cost of one resolution as the entity table grows.
 ENTITY_RESOLUTION_MAX_SCORED_CANDIDATES = 5
@@ -108,6 +112,8 @@ RATE_LIMIT_WORKSPACE_STATUS = "60/minute"
 RATE_LIMIT_INGEST_WEBHOOK = "500/minute"
 RATE_LIMIT_INGEST_FILES = "20/minute"
 RATE_LIMIT_INGEST_STATUS = "100/minute"
+RATE_LIMIT_ENTITY_REVIEW = "60/minute"
+RATE_LIMIT_ENTITY_REVIEW_ACTION = "20/minute"
 RATE_LIMIT_QUERY = "30/minute"
 RATE_LIMIT_GRAPH_READ = "60/minute"
 RATE_LIMIT_GRAPH_NODE = "100/minute"
