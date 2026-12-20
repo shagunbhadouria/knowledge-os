@@ -320,13 +320,22 @@ export interface HallucinationCheckEvent {
   support_ratio?: number;
 }
 
+export interface WebSource {
+  title: string;
+  url: string;
+  domain: string;
+  retrieved_at: string;
+}
+
 export interface StreamCompleteEvent {
   answer: string;
   citations: Citation[] | string[];
-  confidence: number;
+  confidence: number | null;
   confidence_breakdown: string[] | Record<string, unknown>;
   agents_used: string[];
   stripped_count?: number;
+  answer_mode?: string;
+  web_sources?: WebSource[];
 }
 
 export interface StreamHandlers {
@@ -475,11 +484,20 @@ function dispatchFrame(frame: string, handlers: StreamHandlers): void {
         handlers.onComplete?.({
           answer: String(parsed.answer ?? ""),
           citations: (parsed.citations ?? []) as Citation[],
-          confidence: Number(parsed.confidence ?? 0),
+          confidence:
+            parsed.confidence === null || parsed.confidence === undefined
+              ? null
+              : Number(parsed.confidence),
           confidence_breakdown: (parsed.confidence_breakdown ?? []) as
             | string[]
             | Record<string, unknown>,
           agents_used: (parsed.agents_used ?? []) as string[],
+          stripped_count:
+            parsed.stripped_count === undefined
+              ? undefined
+              : Number(parsed.stripped_count),
+          answer_mode: String(parsed.answer_mode ?? "graph"),
+          web_sources: (parsed.web_sources ?? []) as WebSource[],
         });
         break;
       case "error":

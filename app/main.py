@@ -82,6 +82,9 @@ async def _close_services() -> None:
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Open DB singletons, start consumers, close all on shutdown."""
 
+    from app.websearch.provider import validate_web_search_config
+
+    validate_web_search_config()
     neo4j.get_driver()
     mongodb.get_client()
     redis.get_client()

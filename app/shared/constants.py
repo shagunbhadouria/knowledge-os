@@ -158,4 +158,20 @@ APPROX_TOKENS_PER_WORD = 1.3
 KTD_APPROVALS_REQUIRED = 2
 KTD_TOP_CONTRIBUTORS_NOTIFIED = 3
 
+# --- Web-search fallback (Step 7, Blueprint 2.4 / 2.5 A10) ---
+WEB_SEARCH_PROVIDER_HOST = "scraperapi.novada.com"
+WEB_SEARCH_PROVIDER_URL = f"https://{WEB_SEARCH_PROVIDER_HOST}/search"
+WEB_SEARCH_ENGINE = "google"
+# Outbound HTTPS allowlist (Blueprint 2.5 A10). The web fallback may
+# contact only its provider host. No page is fetched.
+OUTBOUND_HTTPS_ALLOWLIST = frozenset(
+    {
+        "integrate.api.nvidia.com",
+        "slack.com",
+        "github.com",
+        "accounts.google.com",
+        WEB_SEARCH_PROVIDER_HOST,
+    }
+)
+
 from app.shared.constants_runtime import *  # noqa: F403, E402

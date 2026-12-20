@@ -136,6 +136,10 @@ jobs:
       NVIDIA_MODEL_FAST: nvidia/nemotron-3.5-lightning-30b-a3b
       NVIDIA_MODEL_SMART: nvidia/nemotron-3-ultra-550b-a55b
       OLLAMA_BASE_URL: http://localhost:11434
+      WEB_FALLBACK_ENABLED: "false"
+      NOVADA_API_KEY: ""
+      WEB_SEARCH_TIMEOUT_SECONDS: "5"
+      WEB_SEARCH_MAX_RESULTS: "5"
       GOOGLE_CLIENT_ID: test.apps.googleusercontent.com
       GOOGLE_CLIENT_SECRET: test-secret
       GOOGLE_REDIRECT_URI: http://localhost:3001/api/v1/auth/google/callback

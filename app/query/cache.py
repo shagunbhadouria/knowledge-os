@@ -18,21 +18,35 @@ def _normalize_question(question: str) -> str:
     return " ".join(question.strip().lower().split())
 
 
-def _cache_key(question: str, filters: Any | None, version: int = 1) -> str:
-    """The Redis cache key for one question and filter set."""
+def _cache_key(
+    question: str,
+    filters: Any | None,
+    version: int = 1,
+    *,
+    web_fallback_enabled: bool = False,
+) -> str:
+    """The Redis cache key for one question, filter set and answer mode."""
 
     normalized = _normalize_question(question)
     filters_json = json.dumps(filters, sort_keys=True) if filters else ""
-    composite = f"{normalized}{filters_json}{CACHE_VERSION}"
+    composite = f"{normalized}{filters_json}{CACHE_VERSION}{int(web_fallback_enabled)}"
     return f"query:{hashlib.sha256(composite.encode()).hexdigest()}"
 
 
 async def get_cached_query(
-    redis_client: Any, question: str, filters: Any | None, version: int = 1
+    redis_client: Any,
+    question: str,
+    filters: Any | None,
+    version: int = 1,
+    *,
+    web_fallback_enabled: bool = False,
 ) -> dict[str, Any] | None:
     """Return a cached result dict, or None on a miss."""
 
-    raw = await redis_client.get(_cache_key(question, filters, version))
+    key = _cache_key(
+        question, filters, version, web_fallback_enabled=web_fallback_enabled
+    )
+    raw = await redis_client.get(key)
     if raw is None:
         return None
     try:
@@ -48,14 +62,68 @@ async def set_cached_query(
     filters: Any | None,
     version: int,
     result: dict[str, Any],
+    *,
+    web_fallback_enabled: bool = False,
 ) -> None:
     """Store a query result with the configured TTL."""
 
+    key = _cache_key(
+        question, filters, version, web_fallback_enabled=web_fallback_enabled
+    )
     await redis_client.set(
-        _cache_key(question, filters, version),
+        key,
         json.dumps(result),
         ex=QUERY_CACHE_TTL_SECONDS,
     )
+
+
+async def check_query_cache(
+    question: str,
+    filters: Any | None,
+    *,
+    web_fallback_enabled: bool = False,
+) -> dict[str, Any] | None:
+    """Read the cache, logging (not raising) Redis failures."""
+    try:
+        from app.database.redis import get_client
+
+        client = get_client()
+        cached = await get_cached_query(
+            client,
+            question,
+            filters,
+            web_fallback_enabled=web_fallback_enabled,
+        )
+        if cached is not None:
+            logger.info("query.cache_hit", question=question[:50])
+        return cached
+    except Exception:
+        logger.warning("query.cache_check_failed", exc_info=True)
+        return None
+
+
+async def store_query_cache(
+    question: str,
+    filters: Any | None,
+    version: int,
+    result: dict[str, Any],
+    *,
+    web_fallback_enabled: bool = False,
+) -> None:
+    """Write the cache, logging (not raising) Redis failures."""
+    try:
+        from app.database.redis import get_client
+
+        await set_cached_query(
+            get_client(),
+            question,
+            filters,
+            version,
+            result,
+            web_fallback_enabled=web_fallback_enabled,
+        )
+    except Exception:
+        logger.warning("query.cache_store_failed", exc_info=True)
 
 
 async def invalidate_query_cache(redis_client: Any) -> None:

@@ -251,6 +251,11 @@ ZERO_EVIDENCE_MESSAGE = (
 # Maximum characters of a retrieved node's text used as a citation excerpt.
 CITATION_EXCERPT_MAX_CHARS = 200
 
+# Fixed notice prepended by code to every web-search fallback answer (Step 7).
+WEB_FALLBACK_NOTICE = (
+    "I couldn't find this in your ingested documents, so I searched the web."
+)
+
 # --- Slack user mapping (optional, A2) ---
 SLACK_USERS_INFO_URL = "https://slack.com/api/users.info"
 SLACK_USERS_TIMEOUT_SECONDS = 5.0

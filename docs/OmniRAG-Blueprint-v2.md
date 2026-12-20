@@ -762,7 +762,7 @@ token by token)
 | POST       | /ingest/slack/webhook    | Slack signing secret | Slack Events API payload                                                     | 200: { challenge } or 202: { event_id }                                          | INVALID_SIGNATURE                  | 500/min        |
 | POST       | /ingest/files            | JWT                  | Multipart: file (PDF or DOCX, max 10MB)                                      | 202: { file_id, status: "queued" }                                               | UNSUPPORTED_FORMAT, FILE_TOO_LARGE | 20/min         |
 | GET        | /ingest/status/:event_id | JWT                  | None                                                                         | 200: { status, neo4j_nodes_created, error_message \| null }                      | NOT_FOUND                          | 100/min        |
-| POST       | /query                   | JWT                  | Body: { question: string, filters?: { date_from?, date_to?, source_type? } } | 200: { answer, citations, confidence, query_type, agents_used }                  | VALIDATION_ERROR, GRAPH_EMPTY      | 30/min         |
+| POST       | /query                   | JWT                  | Body: { question: string, filters?: { date_from?, date_to?, source_type? } } | 200: { answer, citations, confidence, query_type, agents_used, answer_mode, web_sources } | VALIDATION_ERROR, GRAPH_EMPTY      | 30/min         |
 | GET        | /query/stream            | JWT                  | Query: ?question=...&filters=...                                             | SSE stream: token-by-token answer then final citations JSON                      | UNAUTHORIZED, GRAPH_EMPTY          | 30/min         |
 | GET        | /graph/nodes             | JWT                  | Query: ?type=Concept&limit=50&offset=0                                       | 200: { nodes: GraphNode\[\], total }                                             | UNAUTHORIZED                       | 60/min         |
 | GET        | /graph/node/:id          | JWT                  | None                                                                         | 200: { node, relationships, sources, confidence_breakdown }                      | NOT_FOUND                          | 100/min        |
@@ -780,13 +780,20 @@ GET /api/v1/query/stream sends the answer token by token as the LLM
 generates it. This is what makes OmniRAG feel fast even when the model takes
 15 seconds for a complex query.
 
+Web-search fallback (Step 7): `answer_mode` is `"graph"` for grounded
+answers and `"web_fallback"` when grounded retrieval abstained and the web
+fallback answered. `web_sources` is `[{title, url, domain, retrieved_at}]`.
+For `web_fallback`, `confidence` is `null` (no graph confidence score) and
+the fixed notice "I couldn't find this in your ingested documents, so I
+searched the web." is prepended by code, never by the model.
+
 | **Event Type**      | **Data**                                                                                                              | **When Sent**                                                              |
 |---------------------|-----------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------|
 | token               | { text: string }                                                                                                      | Every token as the model streams it — user reads in real time                   |
 | agent_status        | { agent: string, status: "running"\|"complete", summary?: string }                                                    | When LangGraph coordinator assigns to a specialist or specialist completes |
 | retrieval_context   | { nodes_found: int, graph_hops: int, retrieval_latency_ms: int }                                                      | After hybrid retrieval completes — before LLM generation starts            |
 | hallucination_check | { claims_checked: int, claims_rejected: int }                                                                         | After hallucination guard runs on completed answer                         |
-| complete            | { answer: string, citations: Citation\[\], confidence: float, confidence_breakdown: object, agents_used: string\[\] } | Final event — complete answer with all metadata                            |
+| complete            | { answer: string, citations: Citation\[\], confidence: float \| null, confidence_breakdown: object, agents_used: string\[\], answer_mode: string, web_sources: WebSource\[\] } | Final event — complete answer with all metadata                            |
 | error               | { code: string, message: string }                                                                                     | If any stage fails — model unavailable, graph empty, etc.                   |
 
 > **2.5 — Security Architecture**
@@ -821,7 +828,7 @@ invalid. URL verification challenge handled automatically.
 | A07 Authentication Failures   | Rate limiting on /auth/google and /auth/refresh. Expired tokens return 401 TOKEN_EXPIRED. Refresh tokens invalidated on logout.                                                                   |
 | A08 Software Integrity        | requirements.txt committed with pinned versions. Docker image built from pinned base image. No external scripts executed at runtime.                                                              |
 | A09 Logging Failures          | structlog structured logging on every request. Errors logged with request_id. No tokens, keys, or raw user content in logs.                                                                       |
-| A10 SSRF                      | No user-controlled URL fetching. GitHub webhook URL is a fixed secret. Outbound HTTP only to explicitly allowlisted domains: integrate.api.nvidia.com (LLM), slack.com, github.com, accounts.google.com. |
+| A10 SSRF                      | No user-controlled URL fetching. GitHub webhook URL is a fixed secret. Outbound HTTP only to explicitly allowlisted domains: integrate.api.nvidia.com (LLM), slack.com, github.com, accounts.google.com, scraperapi.novada.com (web search, title/url/snippet only, no page fetch). The web fallback runs the local privacy classifier on the question before any search; sensitive_personal, hr_matter, or classifier-unavailable questions never search. |
 
 **Secrets Management**
 
@@ -2185,6 +2192,10 @@ believed at any point in the past, not just today.
 | NVIDIA_MODEL_SMART     | Nemotron model id for reasoning and generation             | nvidia/nemotron-3-ultra-550b-a55b             | Required     |
 | OLLAMA_BASE_URL        | Ollama local server — used for privacy classifier           | http://localhost:11434                              | Required     |
 | ALLOW_EXTERNAL_LLM_WITHOUT_OLLAMA | Keep external (NVIDIA) calls when Ollama is down, for content the keyword check did not mark sensitive or HR | false | Optional |
+| WEB_FALLBACK_ENABLED   | Enable web-search fallback when grounded retrieval abstains   | false                                                | Optional     |
+| NOVADA_API_KEY         | NOVADA Search API key; validated on startup only when WEB_FALLBACK_ENABLED=true | ...                                | Conditional  |
+| WEB_SEARCH_TIMEOUT_SECONDS | Outbound web search request timeout in seconds           | 5                                                    | Optional     |
+| WEB_SEARCH_MAX_RESULTS | Maximum web results used as snippets                         | 5                                                    | Optional     |
 | ALLOWED_EMAILS         | Google sign-in email allowlist (comma-separated). In production an empty allowlist refuses sign-in | alice@example.com          | Optional     |
 | ALLOWED_DOMAINS        | Google sign-in domain allowlist (comma-separated)           | example.com                                          | Optional     |
 | GOOGLE_CLIENT_ID       | Google OAuth 2.0 client ID                                  | 12345.apps.googleusercontent.com                    | Required     |

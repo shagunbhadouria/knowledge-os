@@ -32,6 +32,14 @@ services:
         sync: false
       - key: ALLOW_EXTERNAL_LLM_WITHOUT_OLLAMA
         value: "false"
+      - key: WEB_FALLBACK_ENABLED
+        value: "false"
+      - key: NOVADA_API_KEY
+        sync: false
+      - key: WEB_SEARCH_TIMEOUT_SECONDS
+        value: "5"
+      - key: WEB_SEARCH_MAX_RESULTS
+        value: "5"
       - key: ALLOWED_EMAILS
         sync: false
       - key: ALLOWED_DOMAINS

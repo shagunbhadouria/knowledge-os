@@ -45,6 +45,7 @@ class QueryResult:
     guard_rejected: int  # number of claims rejected by guard
     guard_total: int  # total claims checked by guard
     latency_ms: float
+    answer_mode: str = "graph"
 
 
 @dataclass
@@ -53,8 +54,9 @@ class EvalReport:
     n_unanswerable: int
     precision_at_3: float  # average over answerable queries only
     abstention_rate: float  # fraction of unanswerable with ZERO_EVIDENCE
-    guard_strip_rate: float  # total rejected / total claims across all queries
+    guard_strip_rate: float  # total rejected / total claims (grounded only)
     p95_latency_ms: float
+    n_web_fallback: int = 0  # separate bucket, excluded from grounded metrics
     per_query: list[QueryResult] = field(default_factory=list)
 
 
@@ -109,6 +111,7 @@ async def _run_one(
         guard_rejected=guard_rejected,
         guard_total=guard_total,
         latency_ms=latency,
+        answer_mode=str(payload.get("answer_mode", "graph")),
     )
 
 
@@ -135,9 +138,16 @@ async def run_eval(
         else:
             unanswerable_results.append(r)
 
-    # Precision@3: average over answerable queries of (hits_in_top3 / 3)
+    web_results = [r for r in results if r.answer_mode == "web_fallback"]
+    grounded = [r for r in results if r.answer_mode != "web_fallback"]
+    grounded_answerable = [r for r in answerable_results if r.answer_mode != "web_fallback"]
+    grounded_unanswerable = [
+        r for r in unanswerable_results if r.answer_mode != "web_fallback"
+    ]
+
+    # Precision@3: average over grounded answerable queries only.
     p3_sum = 0.0
-    for r in answerable_results:
+    for r in grounded_answerable:
         expected = (
             set(r.query.expected_node_ids) if r.query.expected_node_ids else set()
         )
@@ -146,16 +156,19 @@ async def run_eval(
             p3_sum += hits / 3.0
         else:
             p3_sum += 0.0
-    precision_at_3 = p3_sum / n_answerable if n_answerable else 0.0
+    precision_at_3 = (
+        p3_sum / len(grounded_answerable) if grounded_answerable else 0.0
+    )
 
-    # Abstention rate: fraction of unanswerable queries that returned
-    # the zero-evidence message.
-    abstained = sum(1 for r in unanswerable_results if _is_abstention(r.answer))
-    abstention_rate = abstained / n_unanswerable if n_unanswerable else 0.0
+    # Abstention rate over grounded unanswerable queries only.
+    abstained = sum(1 for r in grounded_unanswerable if _is_abstention(r.answer))
+    abstention_rate = (
+        abstained / len(grounded_unanswerable) if grounded_unanswerable else 0.0
+    )
 
-    # Guard strip rate: total rejected claims / total claims checked
-    total_rejected = sum(r.guard_rejected for r in results)
-    total_checked = sum(r.guard_total for r in results)
+    # Guard strip rate over grounded queries only (web fallback is separate).
+    total_rejected = sum(r.guard_rejected for r in grounded)
+    total_checked = sum(r.guard_total for r in grounded)
     guard_strip_rate = total_rejected / total_checked if total_checked else 0.0
 
     # p95 latency: nearest-rank approximation
@@ -175,6 +188,7 @@ async def run_eval(
         abstention_rate=round(abstention_rate, 4),
         guard_strip_rate=round(guard_strip_rate, 4),
         p95_latency_ms=round(p95, 2),
+        n_web_fallback=len(web_results),
         per_query=results,
     )
     return report
@@ -191,8 +205,11 @@ def _print_report(report: EvalReport) -> None:
     )
     lines.append(f"- Precision@3 (answerable only): {report.precision_at_3}")
     lines.append(f"- Abstention rate (unanswerable): {report.abstention_rate}")
-    lines.append(f"- Guard strip rate: {report.guard_strip_rate}")
+    lines.append(f"- Guard strip rate (grounded only): {report.guard_strip_rate}")
     lines.append(f"- p95 retrieval latency: {report.p95_latency_ms} ms")
+    lines.append(
+        f"- Web fallback answers (separate bucket): {report.n_web_fallback}"
+    )
     lines.append("")
     lines.append("## Per-query detail")
     lines.append("")
@@ -210,7 +227,7 @@ def _print_report(report: EvalReport) -> None:
         )
         ans = r.answer[:60] + ("..." if len(r.answer) > 60 else "")
         lines.append(
-            f"- **{r.query.question}** ({r.query.group}) "
+            f"- **{r.query.question}** ({r.query.group}, {r.answer_mode}) "
             f"→ P@3 hits={hits}/{expected_count if expected_count else 0}"
             f"latency={r.latency_ms:.1f}ms, answer={ans}",
         )
@@ -267,10 +284,11 @@ def main() -> None:
         "",
         "## Metrics",
         "",
-        f"- **Precision@3 (answerable only):** {report.precision_at_3}",
-        f"- **Abstention rate (unanswerable):** {report.abstention_rate}",
-        f"- **Guard strip rate:** {report.guard_strip_rate}",
+        f"- **Precision@3 (grounded answerable only):** {report.precision_at_3}",
+        f"- **Abstention rate (grounded unanswerable):** {report.abstention_rate}",
+        f"- **Guard strip rate (grounded only):** {report.guard_strip_rate}",
         f"- **p95 retrieval latency:** {report.p95_latency_ms} ms",
+        f"- **Web fallback answers (separate bucket):** {report.n_web_fallback}",
         "",
         "## Per-query detail",
         "",
@@ -289,7 +307,7 @@ def main() -> None:
         )
         ans = r.answer[:40] + ("..." if len(r.answer) > 40 else "")
         baseline_lines.append(
-            f"- **{r.query.question}** ({r.query.group}): "
+            f"- **{r.query.question}** ({r.query.group}, {r.answer_mode}): "
             f"P@3 hits={hits}/{expected_count if expected_count else 0}"
             f"latency={r.latency_ms:.1f}ms, answer={ans}",
         )

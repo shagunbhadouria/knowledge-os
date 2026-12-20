@@ -17,6 +17,7 @@ import type {
   FileUploadAcceptedResponse,
   IngestStatusResponse,
   StreamCompleteEvent,
+  WebSource,
 } from "../../apiClient";
 import {
   buildEvidenceMaps,
@@ -81,6 +82,8 @@ export function QueryInterface({ token }: QueryInterfaceProps) {
   const [error, setError] = useState<string | null>(null);
   const [confidence, setConfidence] = useState<number | null>(null);
   const [breakdown, setBreakdown] = useState<unknown>(null);
+  const [answerMode, setAnswerMode] = useState<string>("graph");
+  const [webSources, setWebSources] = useState<WebSource[]>([]);
   const [evidence, setEvidence] = useState<EvidenceItem[]>([]);
   const [evidenceLoading, setEvidenceLoading] = useState(false);
   const [evidenceNotice, setEvidenceNotice] = useState<string | null>(null);
@@ -190,6 +193,8 @@ export function QueryInterface({ token }: QueryInterfaceProps) {
     setStrippedCount(null);
     setConfidence(null);
     setBreakdown(null);
+    setAnswerMode("graph");
+    setWebSources([]);
     setEvidence([]);
     setEvidenceLoading(false);
     setEvidenceNotice(null);
@@ -203,6 +208,8 @@ export function QueryInterface({ token }: QueryInterfaceProps) {
         setAnswer(event.answer);
         setConfidence(event.confidence);
         setBreakdown(event.confidence_breakdown);
+        setAnswerMode(event.answer_mode ?? "graph");
+        setWebSources(event.web_sources ?? []);
         setCompleted(true);
         setIsStreaming(false);
         if (event.stripped_count !== undefined) {
@@ -460,38 +467,65 @@ export function QueryInterface({ token }: QueryInterfaceProps) {
             {isStreaming && answer && (
               <p className={ask.streamStatus}>Streaming the answer...</p>
             )}
-          </div>
-
-          <div className={ask.confidence}>
-            <h2 className={ask.confidenceTitle}>How confident is this?</h2>
-            {summary ? (
-              <>
-                <p className={ask.confidenceLevel}>{summary.level}</p>
-                <p className={ask.confidenceSentence}>{summary.sentence}</p>
-                {factors.length > 0 && (
-                  <ul className={ask.confidenceList}>
-                    {factors.map((line) => (
-                      <li key={line}>{line}</li>
-                    ))}
-                  </ul>
-                )}
-                {strippedCount !== null && strippedCount > 0 && (
-                  <p className={ask.confidenceSentence}>
-                    {strippedCount} unsupported sentence
-                    {strippedCount === 1 ? "" : "s"} removed.
-                  </p>
-                )}
-              </>
-            ) : (
-              <p className={ask.confidencePlaceholder}>
-                {isStreaming
-                  ? "Confidence appears when the answer completes."
-                  : error
-                    ? "Confidence is not available because the answer failed."
-                    : "Confidence and its breakdown appear when an answer completes."}
+            {completed && answerMode === "web_fallback" && (
+              <p className={`mt-4 ${common.noticeNeutral}`} role="status">
+                Web search, not from your documents
               </p>
             )}
+            {completed && answerMode === "web_fallback" &&
+              webSources.length > 0 && (
+                <div className="mt-4">
+                  <h2 className={ask.confidenceTitle}>Web sources</h2>
+                  <ul className={ask.confidenceList}>
+                    {webSources.map((source) => (
+                      <li key={source.url}>
+                        <a
+                          href={source.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className={ask.evidenceLink}
+                        >
+                          {source.domain}
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
           </div>
+
+          {answerMode !== "web_fallback" && (
+            <div className={ask.confidence}>
+              <h2 className={ask.confidenceTitle}>How confident is this?</h2>
+              {summary ? (
+                <>
+                  <p className={ask.confidenceLevel}>{summary.level}</p>
+                  <p className={ask.confidenceSentence}>{summary.sentence}</p>
+                  {factors.length > 0 && (
+                    <ul className={ask.confidenceList}>
+                      {factors.map((line) => (
+                        <li key={line}>{line}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {strippedCount !== null && strippedCount > 0 && (
+                    <p className={ask.confidenceSentence}>
+                      {strippedCount} unsupported sentence
+                      {strippedCount === 1 ? "" : "s"} removed.
+                    </p>
+                  )}
+                </>
+              ) : (
+                <p className={ask.confidencePlaceholder}>
+                  {isStreaming
+                    ? "Confidence appears when the answer completes."
+                    : error
+                      ? "Confidence is not available because the answer failed."
+                      : "Confidence and its breakdown appear when an answer completes."}
+                </p>
+              )}
+            </div>
+          )}
         </div>
 
         <aside className={ask.evidenceRail} aria-label="Evidence">

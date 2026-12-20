@@ -86,6 +86,30 @@ async def test_guard_strip_rate_with_fake_retriever() -> None:
 
 
 @pytest.mark.asyncio
+async def test_web_fallback_is_separate_bucket() -> None:
+    async def fake_retriever(question: str) -> dict:
+        if question == "web":
+            return {
+                "fused_results": [],
+                "answer": "web answer",
+                "answer_mode": "web_fallback",
+                "guard": {"claims_checked": 2, "claims_rejected": 1},
+            }
+        return _make_payload(["a"])
+
+    eval_set = [
+        EvalQuery(question="web", group="answerable", expected_node_ids=["a"]),
+        EvalQuery(question="grounded", group="answerable", expected_node_ids=["a"]),
+    ]
+
+    report = await run_eval(fake_retriever, eval_set=eval_set)
+
+    assert report.n_web_fallback == 1
+    assert report.precision_at_3 == round(1 / 3, 4)
+    assert report.guard_strip_rate == 0.0
+
+
+@pytest.mark.asyncio
 async def test_p95_latency_with_fake_retriever() -> None:
     async def fake_retriever(question: str) -> dict:
         return _make_payload(["a"])

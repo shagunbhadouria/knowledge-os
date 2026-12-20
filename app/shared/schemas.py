@@ -151,10 +151,12 @@ class Citation(BaseModel):
 class QueryResponse(BaseModel):
     answer: str
     citations: list[Citation]
-    confidence: float
+    confidence: float | None
     query_type: str
     agents_used: list[str]
     support_ratio: float = 1.0
+    answer_mode: str = "graph"
+    web_sources: list[dict[str, str]] = []
 
 
 class GraphNode(BaseModel):

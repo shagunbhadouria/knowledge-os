@@ -8,11 +8,12 @@ from app.agents.coordinator import (
     build_agent_graph,
     run_agent_pipeline,
 )
+from app.config import get_settings
 from app.query.answer import build_answer
 from app.query.cache import (
-    get_cached_query,
+    check_query_cache,
     invalidate_query_cache,  # noqa: F401
-    set_cached_query,
+    store_query_cache,
 )
 from app.query.pubsub import _publish_agent_status
 from app.retrieval import query_type_name, retrieve_and_fuse
@@ -21,6 +22,7 @@ from app.retrieval.hallucination_guard import guard_answer
 from app.shared.constants import CACHE_VERSION
 from app.shared.llm_client import LLMUnavailableError
 from app.shared.logger import get_logger
+from app.websearch.fallback import apply_web_fallback
 
 logger = get_logger(__name__)
 
@@ -54,8 +56,6 @@ def _agents_used(state: dict[str, Any]) -> list[str]:
 
 async def _llm_answer(question: str, fused: list[dict[str, Any]]) -> str | None:
     """Ask the LLM for an answer with numbered evidence markers."""
-
-    from app.config import get_settings
 
     settings = get_settings()
     if not settings.nvidia_api_key:
@@ -256,17 +256,12 @@ async def process_query(
         agent_path_query_types = {"CAUSAL", "TEMPORAL", "EXPERTISE", "COMPLEX"}
         use_agent_pipeline = query_type in agent_path_query_types
 
-    # Check query cache first (Phase 10)
-    try:
-        from app.database.redis import get_client as _get_redis_client
-
-        _redis_client = _get_redis_client()
-        cached = await get_cached_query(_redis_client, question, filters)
-        if cached is not None:
-            logger.info("query.cache_hit", question=question[:50])
-            return cached
-    except Exception:
-        logger.warning("query.cache_check_failed", exc_info=True)
+    web_enabled = get_settings().web_fallback_enabled
+    cached = await check_query_cache(
+        question, filters, web_fallback_enabled=web_enabled
+    )
+    if cached is not None:
+        return cached
 
     if use_agent_pipeline:
         result = await process_query_agent_pipeline(
@@ -274,14 +269,12 @@ async def process_query(
         )
     else:
         result = await process_query_hybrid(question, filters=filters)
-
-    # Store in cache (Phase 10)
-    try:
-        from app.database.redis import get_client as _get_redis_client
-
-        _redis_client = _get_redis_client()
-        await set_cached_query(_redis_client, question, filters, CACHE_VERSION, result)
-    except Exception:
-        logger.warning("query.cache_store_failed", exc_info=True)
-
+    result = await apply_web_fallback(question, result)
+    await store_query_cache(
+        question,
+        filters,
+        CACHE_VERSION,
+        result,
+        web_fallback_enabled=web_enabled,
+    )
     return result

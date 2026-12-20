@@ -70,10 +70,12 @@ def _complete_events(result: dict[str, Any], answer: str) -> list[str]:
             {
                 "answer": answer,
                 "citations": result.get("citations", []),
-                "confidence": result.get("confidence", 0.0),
+                "confidence": result.get("confidence"),
                 "confidence_breakdown": result.get("confidence_breakdown", {}),
                 "agents_used": list(result.get("agents_used", [])),
                 "stripped_count": result.get("answer_stripped_count", 0),
+                "answer_mode": result.get("answer_mode", "graph"),
+                "web_sources": list(result.get("web_sources", [])),
             },
         ),
         sse("done", {}),
