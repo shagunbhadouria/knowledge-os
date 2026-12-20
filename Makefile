@@ -1,4 +1,4 @@
-.PHONY: dev test test-integration lint seed migrate build pull-models
+.PHONY: dev test test-integration lint seed migrate build pull-models demo-reset
 
 dev:
 	docker compose up --build
@@ -27,3 +27,13 @@ build:
 
 pull-models:
 	docker compose exec ollama ollama pull llama3
+
+# Deletes OmniRAG demo data and reseeds. Refuses unless you pass --yes.
+# Use: make demo-reset ARGS=--yes
+demo-reset:
+	@if [ "$(filter --yes,$(ARGS))" != "--yes" ]; then \
+		echo "Refusing: pass the flag, for example 'make demo-reset ARGS=--yes'."; \
+		exit 1; \
+	fi
+	docker compose run --rm -e NODE_ENV=development omnirag-api \
+		python scripts/demo_reset.py --yes

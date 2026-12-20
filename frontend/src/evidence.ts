@@ -44,6 +44,16 @@ function stringValue(value: unknown): string | null {
   return text || null;
 }
 
+const SLACK_USER_ID = /^[UW][A-Z0-9]{6,}$/;
+
+/** A Slack user id is not a person's name. Prefer a resolved name. */
+function readableAuthor(value: unknown): string | null {
+  const text = stringValue(value);
+  if (!text) return null;
+  if (SLACK_USER_ID.test(text)) return "Slack user (name not mapped)";
+  return text;
+}
+
 export function citationTypeLabel(
   sourceId: string,
   url: string | null
@@ -123,9 +133,9 @@ export function toEvidenceBase(citation: unknown, index: number): EvidenceBase {
       excerpt,
       url,
       authorHint:
-        stringValue(record.author) ??
-        stringValue(record.author_id) ??
-        stringValue(record.decided_by),
+        readableAuthor(record.author) ??
+        readableAuthor(record.author_id) ??
+        readableAuthor(record.decided_by),
       dateHint:
         stringValue(record.date) ??
         stringValue(record.timestamp) ??
@@ -212,10 +222,10 @@ export function toEvidenceItem(
   }
 
   const author =
-    base.authorHint ??
-    stringValue(props?.author_id) ??
-    stringValue(props?.author) ??
-    stringValue(props?.decided_by) ??
+    readableAuthor(base.authorHint) ??
+    readableAuthor(props?.author_id) ??
+    readableAuthor(props?.author) ??
+    readableAuthor(props?.decided_by) ??
     null;
 
   const date =

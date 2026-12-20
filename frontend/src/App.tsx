@@ -55,20 +55,27 @@ export function App() {
           setStoredToken(data.token);
           setToken(data.token);
           setAuthError(null);
+          // Leave /auth/callback?iss=... behind after a successful sign-in.
+          window.history.replaceState({}, "", "/");
         } else {
           setAuthError("Sign-in did not return a token. Try again.");
         }
       } catch (error) {
         if (cancelled) return;
-        setAuthError(`Sign-in failed. ${formatApiError(error)}`);
+        setAuthError(formatApiError(error));
       } finally {
-        // Clean the code from the URL without reloading.
-        const url = new URL(window.location.href);
-        url.searchParams.delete("code");
-        url.searchParams.delete("scope");
-        url.searchParams.delete("authuser");
-        url.searchParams.delete("prompt");
-        window.history.replaceState({}, "", url.toString());
+        // Clean any OAuth params from the URL without reloading.
+        if (window.location.pathname === "/auth/callback") {
+          window.history.replaceState({}, "", "/");
+        } else {
+          const url = new URL(window.location.href);
+          url.searchParams.delete("code");
+          url.searchParams.delete("scope");
+          url.searchParams.delete("authuser");
+          url.searchParams.delete("prompt");
+          url.searchParams.delete("iss");
+          window.history.replaceState({}, "", url.toString());
+        }
       }
     })();
 
