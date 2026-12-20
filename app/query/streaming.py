@@ -62,6 +62,7 @@ def _complete_events(result: dict[str, Any], answer: str) -> list[str]:
             {
                 "claims_checked": int(guard.get("claims_checked", 0)),
                 "claims_rejected": int(guard.get("claims_rejected", 0)),
+                "support_ratio": float(guard.get("support_ratio", 1.0)),
             },
         ),
         sse(

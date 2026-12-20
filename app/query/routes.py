@@ -85,12 +85,14 @@ async def query(
         )
         for citation in result.get("citations", [])
     ]
+    guard = result.get("guard") or {}
     response_model = QueryResponse(
         answer=str(result.get("answer", "")),
         citations=citations,
         confidence=float(result.get("confidence", 0.0)),
         query_type=str(result.get("query_type", "FACTUAL")),
         agents_used=list(result.get("agents_used", [])),
+        support_ratio=float(guard.get("support_ratio", 1.0)),
     )
 
     is_state = getattr(request, "state", None)

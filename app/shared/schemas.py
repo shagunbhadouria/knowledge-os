@@ -154,6 +154,7 @@ class QueryResponse(BaseModel):
     confidence: float
     query_type: str
     agents_used: list[str]
+    support_ratio: float = 1.0
 
 
 class GraphNode(BaseModel):
