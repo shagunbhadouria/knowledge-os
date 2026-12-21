@@ -32,6 +32,12 @@ from app.query.service import process_query
 from app.shared.constants import ZERO_EVIDENCE_MESSAGE
 from tests.data.eval_queries import ALL_QUERIES, EvalQuery
 
+# Cypher used to count live corpus nodes for the baseline report. Kept as a
+# module-level constant so the long string stays within the line limit.
+CORPUS_COUNT_QUERY = (
+    "MATCH (n) WHERE n:Concept OR n:Decision OR n:Source RETURN count(n) AS c"
+)
+
 # ---------------------------------------------------------------------------
 # Metrics dataclasses
 # ---------------------------------------------------------------------------
@@ -140,7 +146,9 @@ async def run_eval(
 
     web_results = [r for r in results if r.answer_mode == "web_fallback"]
     grounded = [r for r in results if r.answer_mode != "web_fallback"]
-    grounded_answerable = [r for r in answerable_results if r.answer_mode != "web_fallback"]
+    grounded_answerable = [
+        r for r in answerable_results if r.answer_mode != "web_fallback"
+    ]
     grounded_unanswerable = [
         r for r in unanswerable_results if r.answer_mode != "web_fallback"
     ]
@@ -156,9 +164,7 @@ async def run_eval(
             p3_sum += hits / 3.0
         else:
             p3_sum += 0.0
-    precision_at_3 = (
-        p3_sum / len(grounded_answerable) if grounded_answerable else 0.0
-    )
+    precision_at_3 = p3_sum / len(grounded_answerable) if grounded_answerable else 0.0
 
     # Abstention rate over grounded unanswerable queries only.
     abstained = sum(1 for r in grounded_unanswerable if _is_abstention(r.answer))
@@ -207,9 +213,7 @@ def _print_report(report: EvalReport) -> None:
     lines.append(f"- Abstention rate (unanswerable): {report.abstention_rate}")
     lines.append(f"- Guard strip rate (grounded only): {report.guard_strip_rate}")
     lines.append(f"- p95 retrieval latency: {report.p95_latency_ms} ms")
-    lines.append(
-        f"- Web fallback answers (separate bucket): {report.n_web_fallback}"
-    )
+    lines.append(f"- Web fallback answers (separate bucket): {report.n_web_fallback}")
     lines.append("")
     lines.append("## Per-query detail")
     lines.append("")
@@ -275,11 +279,13 @@ def main() -> None:
         from app.database.neo4j import get_driver
 
         driver = get_driver()
-        async def _count():
+
+        async def _count() -> int:
             async with driver.session() as session:
-                r = await session.run("MATCH (n) WHERE n:Concept OR n:Decision OR n:Source RETURN count(n) AS c")
+                r = await session.run(CORPUS_COUNT_QUERY)
                 row = await r.single()
                 return int(row["c"]) if row else 0
+
         corpus_size = asyncio.run(_count())
     except Exception:
         corpus_size = 0

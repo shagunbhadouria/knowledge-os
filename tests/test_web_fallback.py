@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -74,11 +74,8 @@ def _patch_common(
     monkeypatch.setattr(service, "store_query_cache", AsyncMock())
     monkeypatch.setattr(fallback, "get_settings", lambda: _settings(enabled=enabled))
     monkeypatch.setattr(fallback, "get_provider", lambda: fake)
-    monkeypatch.setattr(
-        fallback,
-        "chat_completion",
-        AsyncMock(return_value=SimpleNamespace(text=answer)),
-    )
+    chat_mock = AsyncMock(return_value=SimpleNamespace(text=answer))
+    monkeypatch.setattr(fallback, "chat_completion", chat_mock)
     return fake
 
 
@@ -196,7 +193,9 @@ async def test_injection_and_unsupported_claim_are_stripped(
 
     result = await service.process_query(_QUESTION)
 
-    prompt = fallback.chat_completion.await_args.kwargs["messages"][0]["content"]
+    chat_mock = cast(AsyncMock, fallback.chat_completion)
+    assert chat_mock.await_args is not None
+    prompt = chat_mock.await_args.kwargs["messages"][0]["content"]
     assert "untrusted" in prompt.lower()
     assert "ignore" in prompt.lower()
     assert "Paris is the capital of France" in result["answer"]

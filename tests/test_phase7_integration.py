@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -30,7 +31,7 @@ from app.shared.llm_client import LLMUnavailableError, chat_completion_stream
 
 
 @pytest.mark.integration
-async def test_bm25_search_finds_the_seeded_concept():
+async def test_bm25_search_finds_the_seeded_concept() -> None:
     """A seeded Concept name comes back with its id and text."""
 
     from app.database.schema import apply_schema
@@ -47,7 +48,7 @@ async def test_bm25_search_finds_the_seeded_concept():
 
 
 @pytest.mark.integration
-async def test_bm25_search_finds_a_decision_statement():
+async def test_bm25_search_finds_a_decision_statement() -> None:
     """A Decision statement is searchable, not only Concept names."""
 
     from app.database.schema import apply_schema
@@ -65,7 +66,7 @@ async def test_bm25_search_finds_a_decision_statement():
 
 
 @pytest.mark.integration
-async def test_bm25_search_aliases_returns_concepts_only():
+async def test_bm25_search_aliases_returns_concepts_only() -> None:
     """The alias helper filters to Concept results."""
 
     from app.database.schema import apply_schema
@@ -86,7 +87,7 @@ async def test_bm25_search_aliases_returns_concepts_only():
 
 
 @pytest.mark.integration
-async def test_expand_graph_real():
+async def test_expand_graph_real() -> None:
     """1-2 hop expansion reaches the Concepts and the Decision around MongoDB."""
     from app.database.schema import apply_schema
     from app.database.seeds.run import run_seed
@@ -111,7 +112,7 @@ async def test_expand_graph_real():
 # ---------------------------------------------------------------------------
 
 
-def test_filter_temporal_unit():
+def test_filter_temporal_unit() -> None:
     """Temporal filter — unit test, no DB required."""
     from datetime import UTC, datetime
 
@@ -135,7 +136,7 @@ def test_filter_temporal_unit():
     assert filtered[0]["name"] == "Alpha"
 
 
-def test_temporal_score_adjustment_unit():
+def test_temporal_score_adjustment_unit() -> None:
     """Temporal score adjustment — unit test, no DB required."""
     from datetime import UTC, datetime
 
@@ -158,7 +159,7 @@ def test_temporal_score_adjustment_unit():
 # ---------------------------------------------------------------------------
 
 
-def test_fuse_rrf_unit():
+def test_fuse_rrf_unit() -> None:
     """RRF fusion — unit test, no DB required."""
     bm25 = [{"id": "A", "name": "Alpha"}, {"id": "B", "name": "Beta"}]
     vector = [{"id": "B", "name": "Beta"}, {"id": "C", "name": "Gamma"}]
@@ -172,7 +173,7 @@ def test_fuse_rrf_unit():
 # ---------------------------------------------------------------------------
 
 
-def test_score_confidence_unit():
+def test_score_confidence_unit() -> None:
     """Confidence scoring unit tests — no DB required."""
 
     # baseline
@@ -201,7 +202,7 @@ def test_score_confidence_unit():
 # ---------------------------------------------------------------------------
 
 
-def test_hallucination_guard_fabricated_claim():
+def test_hallucination_guard_fabricated_claim() -> None:
     """Fabricated claim with no source node should be rejected."""
 
     claims = ["The capital of Canada is Timbuktu"]
@@ -211,7 +212,7 @@ def test_hallucination_guard_fabricated_claim():
     assert "Timbuktu" in result["rejected"] or len(result["rejected"]) > 0
 
 
-def test_hallucination_guard_supported_claim():
+def test_hallucination_guard_supported_claim() -> None:
     """Supported claim that appears in source nodes should be kept."""
 
     claims = ["Ontario is a province of Canada"]
@@ -228,7 +229,9 @@ def test_hallucination_guard_supported_claim():
 # ---------------------------------------------------------------------------
 
 
-def _item(node_id: str, node_type: str, text: str, **props: object) -> dict:
+def _item(
+    node_id: str, node_type: str, text: str, **props: object
+) -> dict[str, object]:
     from app.retrieval.results import make_item
 
     return make_item(
@@ -242,7 +245,7 @@ def _item(node_id: str, node_type: str, text: str, **props: object) -> dict:
 
 
 @pytest.mark.asyncio
-async def test_retrieve_and_fuse_returns_the_injected_results():
+async def test_retrieve_and_fuse_returns_the_injected_results() -> None:
     """RRF over known search output: exact ids, in the expected order."""
 
     from app.retrieval import retrieve_and_fuse
@@ -268,7 +271,7 @@ async def test_retrieve_and_fuse_returns_the_injected_results():
 
 
 @pytest.mark.asyncio
-async def test_temporal_filter_drops_superseded_nodes_only_for_factual():
+async def test_temporal_filter_drops_superseded_nodes_only_for_factual() -> None:
     """Blueprint 8.2: outdated nodes go for current-state queries, not history."""
 
     from app.retrieval import retrieve_and_fuse
@@ -281,7 +284,7 @@ async def test_temporal_filter_drops_superseded_nodes_only_for_factual():
         valid_from="2019-01-01T00:00:00+00:00",
     )
 
-    async def searches(question: str, **_: object) -> list[dict]:
+    async def searches(question: str, **_: object) -> list[dict[str, object]]:
         return [node]
 
     with (
@@ -301,7 +304,7 @@ async def test_temporal_filter_drops_superseded_nodes_only_for_factual():
 
 
 @pytest.mark.asyncio
-async def test_stream_reuses_the_query_answer_and_keeps_whitespace():
+async def test_stream_reuses_the_query_answer_and_keeps_whitespace() -> None:
     """One answer pipeline: the stream serves the answer /query built."""
 
     from app.query import streaming
@@ -330,7 +333,7 @@ async def test_stream_reuses_the_query_answer_and_keeps_whitespace():
     assert complete["confidence_breakdown"] == {"source_count": 1}
 
 
-def test_guard_rejects_a_fabrication_that_shares_ordinary_words():
+def test_guard_rejects_a_fabrication_that_shares_ordinary_words() -> None:
     claim = "The team decided that Oracle will replace Neo4j"
     nodes = [
         {
@@ -344,7 +347,7 @@ def test_guard_rejects_a_fabrication_that_shares_ordinary_words():
     assert check_claims([claim], nodes)["rejected"] == [claim]
 
 
-def test_guard_splits_sentences_and_keeps_only_supported_ones():
+def test_guard_splits_sentences_and_keeps_only_supported_ones() -> None:
     from app.retrieval.hallucination_guard import guard_answer
 
     answer = "MongoDB stores events. Oracle will replace Neo4j."
@@ -363,7 +366,7 @@ def test_guard_splits_sentences_and_keeps_only_supported_ones():
 # ---------------------------------------------------------------------------
 
 
-def test_hallucination_guard_mutation():
+def test_hallucination_guard_mutation() -> None:
     """Mutation-check: verify the guard works correctly with token matching."""
 
     # With token-in-fact check: claims with matching tokens are supported
@@ -384,7 +387,7 @@ def test_hallucination_guard_mutation():
 
 
 @pytest.mark.asyncio
-async def test_chat_completion_stream_no_key():
+async def test_chat_completion_stream_no_key() -> None:
     """Unit test: chat_completion_stream raises LLMUnavailableError when no key."""
 
     with patch.object(get_settings(), "nvidia_api_key", None):
@@ -403,11 +406,11 @@ async def test_chat_completion_stream_no_key():
 
 
 @pytest.mark.asyncio
-async def test_retrieve_node_awaits_retrieval():
+async def test_retrieve_node_awaits_retrieval() -> None:
     """Retrieve node mock test."""
     from app.agents.chain import retrieve
 
-    async def mock_raff(*args, **kwargs):
+    async def mock_raff(*args: Any, **kwargs: Any) -> dict[str, Any]:
         return {
             "query_type": "FACTUAL",
             "fused_results": [{"id": "A", "text": "test result"}],
@@ -431,7 +434,7 @@ async def test_retrieve_node_awaits_retrieval():
 # ---------------------------------------------------------------------------
 
 
-def test_expertise_in_edges_written():
+def test_expertise_in_edges_written() -> None:
     """Unit test: verify EXPERTISE_IN edges data structure and Cypher constant."""
     from app.database.seeds.run import _EXPERTISE_IN_EDGES, _MERGE_EXPERTISE_IN
 

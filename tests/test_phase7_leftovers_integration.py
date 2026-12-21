@@ -25,7 +25,7 @@ async def _seed() -> None:
 
 
 @pytest.mark.integration
-async def test_seeded_decisions_carry_a_uid():
+async def test_seeded_decisions_carry_a_uid() -> None:
     """Every seeded Decision has a uid, so no lookup falls back to text."""
 
     from app.database.neo4j import get_driver
@@ -46,7 +46,7 @@ async def test_seeded_decisions_carry_a_uid():
 
 
 @pytest.mark.integration
-async def test_bm25_decision_id_is_the_uid_not_the_statement():
+async def test_bm25_decision_id_is_the_uid_not_the_statement() -> None:
     """A Decision hit is identified by its uid, never by its statement text."""
 
     await _seed()
@@ -63,7 +63,7 @@ async def test_bm25_decision_id_is_the_uid_not_the_statement():
 
 
 @pytest.mark.integration
-async def test_expand_graph_reaches_a_decision_neighbour():
+async def test_expand_graph_reaches_a_decision_neighbour() -> None:
     """Expansion from a seeded Concept must reach its Decision, not only Concepts."""
 
     await _seed()
@@ -80,7 +80,7 @@ async def test_expand_graph_reaches_a_decision_neighbour():
 
 
 @pytest.mark.integration
-async def test_expand_from_items_returns_typed_decision_items():
+async def test_expand_from_items_returns_typed_decision_items() -> None:
     """Expansion returns the shared item shape for every node label."""
 
     await _seed()

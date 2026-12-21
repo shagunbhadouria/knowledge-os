@@ -3172,3 +3172,6 @@ green across the full `pytest -m "not integration"` suite.
 - **decision**: Rate limiting made config-driven via `RATE_LIMIT_ENABLED` (default true, false in dev) per Blueprint 5.1; limiter reads `get_settings().rate_limit_enabled`; `SlowAPIMiddleware` skipped when disabled.
 - **test**: `tests/test_eval_rag.py` (4 tests, fake retriever P@3 maths) — all pass.
 - **baseline**: P@3=0.1667, abstention=1.0, guard strip=0.4, p95=6012.18ms (corpus 41 nodes).
+
+## New tech debt / open items:
+- DEBT-010: orjson 3.13.0 has 4 open PYSEC vulnerabilities (4403-4406) pulled in via langgraph-sdk, langsmith. No newer release exists on PyPI; upgrading would be a breaking-change for dependent packages. Review date: 2027-01-04. Webhook body parsing and upload data can transitively reach orjson.loads/dumps through langgraph SDKs; app code does not directly call orjson but the dependency chain means supply-chain risk remains.
