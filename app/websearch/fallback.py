@@ -19,7 +19,8 @@ from app.ingestion.privacy_classifier import (
 from app.query.evidence_markers import parse_evidence_markers
 from app.retrieval.hallucination_guard import guard_answer
 from app.shared.constants import WEB_FALLBACK_NOTICE
-from app.shared.llm_client import LLMUnavailableError, chat_completion
+from app.shared.llm_client import LLMUnavailableError
+from app.shared.llm_client import chat_completion as chat_completion
 from app.shared.logger import get_logger
 from app.websearch.provider import WebResult, WebSearchProvider, get_provider
 

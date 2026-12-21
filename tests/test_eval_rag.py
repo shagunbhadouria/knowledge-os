@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -18,7 +19,7 @@ from scripts.eval_rag import run_eval
 from tests.data.eval_queries import EvalQuery
 
 
-def _make_payload(retrieved_ids: list[str], answer: str = "answer") -> dict:
+def _make_payload(retrieved_ids: list[str], answer: str = "answer") -> dict[str, Any]:
     return {
         "fused_results": [{"id": rid} for rid in retrieved_ids],
         "answer": answer,
@@ -29,7 +30,7 @@ def _make_payload(retrieved_ids: list[str], answer: str = "answer") -> dict:
 @pytest.mark.asyncio
 async def test_p3_maths_with_fake_retriever() -> None:
     # Fake retriever returns predetermined top-3 ids.
-    async def fake_retriever(question: str) -> dict:
+    async def fake_retriever(question: str) -> dict[str, Any]:
         if question == "q1":
             return _make_payload(["a", "b", "c"])
         if question == "q2":
@@ -54,7 +55,7 @@ async def test_p3_maths_with_fake_retriever() -> None:
 async def test_abstention_rate_with_fake_retriever() -> None:
     from app.shared.constants import ZERO_EVIDENCE_MESSAGE
 
-    async def fake_retriever(question: str) -> dict:
+    async def fake_retriever(question: str) -> dict[str, Any]:
         if question == "unans":
             return _make_payload([], answer=ZERO_EVIDENCE_MESSAGE)
         return _make_payload(["a"], answer="yes")
@@ -70,7 +71,7 @@ async def test_abstention_rate_with_fake_retriever() -> None:
 
 @pytest.mark.asyncio
 async def test_guard_strip_rate_with_fake_retriever() -> None:
-    async def fake_retriever(question: str) -> dict:
+    async def fake_retriever(question: str) -> dict[str, Any]:
         return {
             "fused_results": [{"id": "a"}],
             "answer": "answer",
@@ -87,7 +88,7 @@ async def test_guard_strip_rate_with_fake_retriever() -> None:
 
 @pytest.mark.asyncio
 async def test_web_fallback_is_separate_bucket() -> None:
-    async def fake_retriever(question: str) -> dict:
+    async def fake_retriever(question: str) -> dict[str, Any]:
         if question == "web":
             return {
                 "fused_results": [],
@@ -111,7 +112,7 @@ async def test_web_fallback_is_separate_bucket() -> None:
 
 @pytest.mark.asyncio
 async def test_p95_latency_with_fake_retriever() -> None:
-    async def fake_retriever(question: str) -> dict:
+    async def fake_retriever(question: str) -> dict[str, Any]:
         return _make_payload(["a"])
 
     eval_set = [

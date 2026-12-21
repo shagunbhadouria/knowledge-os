@@ -32,8 +32,10 @@ from pydantic import ValidationError
 
 from app.config import get_settings
 from app.database.mongo_repository import (
-    find_raw_event_by_id,
-    update_raw_event_processing_status,
+    find_raw_event_by_id as find_raw_event_by_id,
+)
+from app.database.mongo_repository import (
+    update_raw_event_processing_status as update_raw_event_processing_status,
 )
 from app.entity_resolution import review_queue
 from app.entity_resolution.resolver import ResolutionDecision, resolve_entity
