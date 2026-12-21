@@ -87,7 +87,6 @@ async def stream_query(
 ) -> AsyncGenerator[str, None]:
     """Stream the answer for one question as Blueprint 2.4 SSE events."""
 
-    from app.query.evidence_markers import parse_evidence_markers
     from app.query.service import process_query
     from app.shared.logger import get_logger
 
@@ -96,14 +95,13 @@ async def stream_query(
         result = await process_query(question, filters=filters)
     except Exception as exc:  # noqa: BLE001 - surfaced to the client, then stop
         logger.warning("stream_query_failed", error=str(exc))
-        yield sse("error", {"code": "QUERY_FAILED", "message": str(exc)})
+        yield sse("error", {"code": "QUERY_FAILED", "message": "Query failed."})
         return
 
-    # After generation, parse evidence markers and strip unsupported sentences.
-    raw_answer = str(result.get("answer") or "")
-    validated, stripped = parse_evidence_markers(
-        raw_answer, result.get("fused_results") or []
-    )
+    # The answer from process_query is already validated (markers parsed,
+    # stripped, and guarded). Use it for both token streaming and complete.
+    validated = str(result.get("answer") or "")
+    stripped = int(result.get("answer_stripped_count", 0))
     result["answer_stripped_count"] = stripped
     from app.shared.logger import get_logger
 
@@ -112,7 +110,7 @@ async def stream_query(
 
     events = [
         *_context_events(result),
-        *_token_events(raw_answer),
+        *_token_events(validated),
         *_complete_events(result, validated),
     ]
     for event in events:

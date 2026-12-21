@@ -112,6 +112,8 @@ async def run_agent_pipeline(
     query_type: str | None = None,
     max_reflection_loops: int = MAX_REFLECTION_LOOPS,
     retrieved_context: list[dict[str, Any]] | None = None,
+    driver: Any | None = None,
+    repository: Any | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Run one query through the compiled LangGraph pipeline."""
@@ -120,6 +122,8 @@ async def run_agent_pipeline(
         query=query,
         query_type=query_type or "FACTUAL",
         retrieved_context=retrieved_context,
+        driver=driver,
+        repository=repository,
     )
     state = await build_agent_graph().ainvoke(state)
     if state.get("reflection_loops", 0) > max_reflection_loops:

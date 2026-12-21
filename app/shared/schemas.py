@@ -8,12 +8,13 @@ data contracts only.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any, Literal, TypeVar
+from typing import Annotated, Any, Literal, TypeVar
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from app.shared.constants import API_VERSION
+from app.shared.errors import _validate_date_str
 
 DataT = TypeVar("DataT")
 
@@ -132,8 +133,8 @@ class TokenRefreshResponse(BaseModel):
 
 
 class QueryFilters(BaseModel):
-    date_from: str | None = None
-    date_to: str | None = None
+    date_from: Annotated[str | None, AfterValidator(_validate_date_str)] = None
+    date_to: Annotated[str | None, AfterValidator(_validate_date_str)] = None
     source_type: str | None = None
 
 
@@ -152,6 +153,7 @@ class QueryResponse(BaseModel):
     answer: str
     citations: list[Citation]
     confidence: float | None
+    confidence_breakdown: dict[str, Any] = {}
     query_type: str
     agents_used: list[str]
     support_ratio: float = 1.0

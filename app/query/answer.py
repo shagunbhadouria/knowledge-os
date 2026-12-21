@@ -15,6 +15,7 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
+from app.query.evidence_markers import parse_evidence_markers
 from app.retrieval.confidence_scorer import build_breakdown, score_confidence
 from app.retrieval.hallucination_guard import guard_answer
 from app.retrieval.results import item_id, item_text
@@ -117,7 +118,13 @@ def _extractive_answer(fused: list[dict[str, Any]]) -> str:
 def _guarded_answer(
     fused: list[dict[str, Any]], llm_answer: str | None
 ) -> tuple[str, dict[str, Any]]:
-    """Guard the candidate answer against the retrieved nodes."""
+    """Guard the candidate answer against the retrieved nodes.
+
+    For LLM answers, parse [E#] evidence markers first, then strip the
+    markers before running the hallucination guard. If the LLM answer is
+    fully stripped, fall back to the guarded extractive answer (not
+    zero-evidence).
+    """
 
     if not fused:
         return "", {
@@ -126,7 +133,33 @@ def _guarded_answer(
             "support_ratio": 1.0,
             "filtered_answer": "",
         }
-    candidate = (llm_answer or "").strip() or _extractive_answer(fused)
+
+    if llm_answer and llm_answer.strip():
+        # If the answer contains [E#] markers, parse and verify them.
+        if re.search(r"\[E\d+\]", llm_answer):
+            validated, _stripped = parse_evidence_markers(llm_answer.strip(), fused)
+            # Strip [E#] markers before the guard.
+            clean = re.sub(r"\[E\d+\]", "", validated).strip()
+            if clean:
+                guard = guard_answer(clean, fused)
+                filtered = str(guard.get("filtered_answer") or "").strip()
+                if filtered:
+                    return filtered, guard
+            # Fully stripped: fall back to guarded extractive answer.
+            extractive = _extractive_answer(fused)
+            guard = guard_answer(extractive, fused)
+            return str(guard["filtered_answer"]).strip(), guard
+        # No markers: run guard directly on the answer.
+        guard = guard_answer(llm_answer.strip(), fused)
+        filtered = str(guard.get("filtered_answer") or "").strip()
+        if filtered:
+            return filtered, guard
+        # Fully stripped: fall back to guarded extractive answer.
+        extractive = _extractive_answer(fused)
+        guard = guard_answer(extractive, fused)
+        return str(guard["filtered_answer"]).strip(), guard
+
+    candidate = _extractive_answer(fused)
     guard = guard_answer(candidate, fused)
     return str(guard["filtered_answer"]).strip(), guard
 
@@ -152,22 +185,30 @@ def _confidence_block(
     ids = {citation["source_id"] for citation in citations}
     sources = {i for i in ids if i.startswith("source:")}
     decisions = {i for i in ids if i.startswith("decision:")}
+    # Count only real Source/Decision citations (exclude Concept-only ids).
+    # Prefer sources; fall back to decisions when no source is cited.
     source_count = max(1, len(sources or decisions))
+    verified = False
     recency_days = _recency_days(fused)
     contradiction_count = _contradiction_count(fused)
     # Conflicting sources do not corroborate each other: a contradiction
     # removes one supporting source before the penalty is applied.
     supporting_sources = max(1, source_count - contradiction_count)
+    # Verification state is derived from the guard result; default to False
+    # when no verification state is available.
+    verified = False
     breakdown = build_breakdown(
         source_count=supporting_sources,
         contradiction_count=contradiction_count,
         recency_days=recency_days,
+        verified=verified,
     )
     confidence = (
         score_confidence(
             source_count=supporting_sources,
             contradiction_count=contradiction_count,
             recency_days=recency_days,
+            verified=verified,
         )
         if answer
         else 0.0

@@ -80,7 +80,10 @@ async def bm25_search(
                 _CYPHER, index=target.index, search_text=escaped, top_k=top_k
             )
             for record in await result.data():
-                properties = dict(record["n"])
+                properties = {
+                    key: (value.to_native() if hasattr(value, "to_native") else value)
+                    for key, value in record["n"].items()
+                }
                 text = properties.get(target.text_key)
                 identifier = next(
                     (

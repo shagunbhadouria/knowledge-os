@@ -62,12 +62,7 @@ async def vector_search(
     *,
     top_k: int = 50,
 ) -> list[dict[str, Any]]:
-    """Embed the query and return the top-k stored embeddings by cosine.
-
-    Reads every stored vector and ranks it: the corpus is small and this
-    keeps local behaviour identical to CI. Returns the shared result shape
-    with `id` = the node id the embedding belongs to.
-    """
+    """Embed the query and return the top-k stored embeddings."""
 
     collection = get_embeddings_collection()
     documents = await collection.find({}).to_list(length=None)
@@ -97,6 +92,9 @@ async def vector_search(
                     properties={
                         "raw_event_id": document.get("raw_event_id"),
                         "embedding_model": document.get("embedding_model"),
+                        "valid_from": document.get("valid_from"),
+                        "valid_until": document.get("valid_until"),
+                        "source_type": document.get("source_type"),
                     },
                 ),
             )
@@ -142,7 +140,12 @@ async def vector_search_with_fallback(
                     text=str(text),
                     score=similarity,
                     origin="vector",
-                    properties={"similarity": round(similarity, 6)},
+                    properties={
+                        "similarity": round(similarity, 6),
+                        "valid_from": entry.get("valid_from"),
+                        "valid_until": entry.get("valid_until"),
+                        "source_type": entry.get("source_type"),
+                    },
                 ),
             )
         )

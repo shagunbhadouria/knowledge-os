@@ -118,6 +118,21 @@ async def _log_knowledge_gap(question: str) -> None:
         logger.warning("retrieval.knowledge_gap_log_failed", exc_info=True)
 
 
+def _apply_filters(
+    fused: list[dict[str, Any]],
+    now: datetime | None,
+    date_from: str | None,
+    date_to: str | None,
+    source_type: str | None,
+) -> list[dict[str, Any]]:
+    """Apply temporal and source filters to fused results."""
+
+    fused = filter_temporal(
+        fused, now=now, date_from=date_from, date_to=date_to, source_type=source_type
+    )
+    return fused
+
+
 async def retrieve_and_fuse(
     question: str,
     *,
@@ -146,15 +161,11 @@ async def retrieve_and_fuse(
         fused = temporal_score_adjustment(fused, now=now)
         temporal_applied = True
     if filters_applied:
-        fused = filter_temporal(
-            fused,
-            now=now,
-            date_from=date_from,
-            date_to=date_to,
-            source_type=source_type,
-        )
+        fused = _apply_filters(fused, now, date_from, date_to, source_type)
     if type_name in _EXPANDED_TYPES and fused:
         fused = [*fused, *await _expanded_neighbours(fused)]
+        if filters_applied:
+            fused = _apply_filters(fused, now, date_from, date_to, source_type)
 
     # Knowledge gap logging: when nothing clears the relevance floor, record
     # the question as a Question node so unanswered questions are tracked.

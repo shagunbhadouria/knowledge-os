@@ -24,11 +24,13 @@ def _verify_sentence(
 
     clean = marker_re.sub("", sentence).strip()
     words = set(token_boundary.findall(clean.lower()))
+    # Support is checked against the union of ONLY the cited items.
+    cited_words: set[str] = set()
     for eid in markers:
-        ev_words = set(token_boundary.findall(evidence_map.get(eid, "")))
-        if not words.issubset(ev_words):
-            return False
-    return True
+        cited_words |= set(token_boundary.findall(evidence_map.get(eid, "")))
+    if not words:
+        return True
+    return words.issubset(cited_words)
 
 
 def parse_evidence_markers(answer: str, fused: list[dict[str, Any]]) -> tuple[str, int]:

@@ -35,6 +35,8 @@ _QUERY_STATE_KEYS = [
     "agents_used",
     "reflection_loops",
     "self_reflection_triggered",
+    "driver",
+    "repository",
 ]
 
 
@@ -42,12 +44,17 @@ def initial_state(
     query: str,
     query_type: str,
     retrieved_context: list[dict[str, Any]] | None = None,
+    driver: Any | None = None,
+    repository: Any | None = None,
 ) -> QueryState:
     """Create the initial state for a new user query.
 
     `retrieved_context` is the caller's fused retrieval result. The agent
     pipeline does not retrieve on its own in this path, so an empty list
     here means the pipeline has no evidence to answer from.
+
+    `driver` and `repository` are added so specialists can look up
+    decision nodes and causal chains.
     """
     s: QueryState = {
         "query": query,
@@ -62,6 +69,8 @@ def initial_state(
         "agents_used": [],
         "reflection_loops": 0,
         "self_reflection_triggered": False,
+        "driver": driver,
+        "repository": repository,
     }
     return s
 

@@ -62,16 +62,15 @@ async def _llm_answer(question: str, fused: list[dict[str, Any]]) -> str | None:
         logger.info("query.llm_skipped", reason="no_api_key")
         return None
 
-    # Label each evidence item with id, node type and source name.
-    labeled_parts: list[str] = []
-    for index, item in enumerate(fused, start=1):
-        node_type = item.get("node_type", "Concept")
-        source_name = ""
-        props = item.get("properties")
-        if isinstance(props, dict):
-            source_name = props.get("source", "") or ""
-        labeled_parts.append(f"[{index}] type={node_type} source={source_name}")
-    context = "\n".join(labeled_parts)
+    from app.retrieval.results import item_text
+
+    _parts = []
+    for _i, _item in enumerate(fused, start=1):
+        _nt = _item.get("node_type", "Concept")
+        _props = _item.get("properties")
+        _sn = _props.get("source", "") if isinstance(_props, dict) else ""
+        _parts.append(f"[E{_i}] type={_nt} source={_sn} text={item_text(_item)}")
+    context = "\n".join(_parts)
 
     new_prompt = (
         "You answer using ONLY the numbered evidence items below. Write a complete "
@@ -108,6 +107,7 @@ def _guarded_answer(answer: str, fused: list[dict[str, Any]]) -> str:
     return str(guard_answer(answer, fused).get("filtered_answer") or "").strip()
 
 
+# fmt: off
 async def process_query_agent_pipeline(
     question: str,
     *,
@@ -116,29 +116,36 @@ async def process_query_agent_pipeline(
     filters: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
     """Run the agent pipeline over real retrieval and return the payload."""
-
     retrieval = await retrieve_and_fuse(question, filters=filters)
     fused = list(retrieval.get("fused_results") or [])
     qtype = query_type or str(retrieval.get("query_type") or "FACTUAL")
-
-    # Publish initial agent status (coordinator only) before the pipeline runs
     await _publish_agent_status(
         {"query_type": qtype, "agents_used": [_COORDINATOR_AGENT], "confidence": 0.0},
         question,
     )
+    try:
+        from app.database.neo4j import get_driver
+        driver = get_driver()
+    except Exception:  # noqa: BLE001
+        driver = None
+    from app.graph import repository as _repo
 
     state = await run_agent_pipeline(
         query=question,
         query_type=qtype,
         max_reflection_loops=max_reflection_loops,
         retrieved_context=fused,
+        driver=driver,
+        repository=_repo,
     )
-
+    specialist_answer = state.get("answer") if isinstance(state, dict) else None
+    if not isinstance(specialist_answer, str) or not specialist_answer:
+        specialist_answer = await _llm_answer(question, fused)
     payload = build_answer(
         fused=fused,
         query_type=qtype,
         agents_used=_agents_used(state),
-        llm_answer=await _llm_answer(question, fused),
+        llm_answer=specialist_answer,
     )
     result = {
         **payload,
@@ -149,9 +156,10 @@ async def process_query_agent_pipeline(
         "formatted_output": payload,
         "state": state,
     }
-    # Publish final agent status with all agents that ran
     await _publish_agent_status(result, question)
     return result
+
+# fmt: on
 
 
 async def process_query_hybrid(
@@ -222,8 +230,13 @@ async def _meta_answer(question: str) -> dict[str, Any]:
     return {
         "answer": answer,
         "citations": [],
-        "confidence": 1.0,
-        "confidence_breakdown": {},
+        "confidence": None,
+        "confidence_breakdown": {
+            "source_count": 0,
+            "recency_score": 0.0,
+            "contradiction_penalty": 0.0,
+            "verification_bonus": 0.0,
+        },
         "query_type": "META",
         "agents_used": ["meta-stats"],
         "fused_results": [],

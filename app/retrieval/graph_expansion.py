@@ -58,14 +58,16 @@ def _as_node(labels: list[str], properties: dict[str, Any]) -> dict[str, Any] | 
         identifier = properties.get("uid")
     if not isinstance(identifier, str) or not identifier:
         return None
+    # fmt: off
     return make_item(
         node_id=f"{_ID_PREFIX[node_type]}:{identifier}",
         node_type=node_type,
         text=text,
         score=0.0,
         origin="graph",
-        properties=properties,
+        properties={k: (v.to_native() if hasattr(v, "to_native") else v) for k, v in properties.items()},  # noqa: E501
     )
+    # fmt: on
 
 
 def _primary_label(labels: list[str] | None) -> str | None:

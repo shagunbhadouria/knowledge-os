@@ -65,6 +65,7 @@ def _query_response(result: dict[str, Any]) -> QueryResponse:
         answer=str(result.get("answer", "")),
         citations=citations,
         confidence=(float(confidence_value) if confidence_value is not None else None),
+        confidence_breakdown=result.get("confidence_breakdown", {}),
         query_type=str(result.get("query_type", "FACTUAL")),
         agents_used=list(result.get("agents_used", [])),
         support_ratio=float(guard.get("support_ratio", 1.0)),

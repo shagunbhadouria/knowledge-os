@@ -139,3 +139,12 @@ class ServiceUnavailableError(OmniRAGError):
 
     code = "SERVICE_UNAVAILABLE"
     status_code = 503
+
+
+def _validate_date_str(value: str | None) -> str | None:
+    """Validate an ISO date string, raising ValueError on bad input."""
+    from datetime import datetime
+
+    if value is not None:
+        datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return value
