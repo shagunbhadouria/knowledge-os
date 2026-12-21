@@ -7,9 +7,12 @@ import { useEffect, useState } from "react";
 
 import {
   apiPost,
+  clearStoredRefreshToken,
   clearStoredToken,
   formatApiError,
+  getStoredRefreshToken,
   getStoredToken,
+  setStoredRefreshToken,
   setStoredToken,
 } from "./apiClient";
 import { KnowledgeGraph } from "./components/KnowledgeGraph/KnowledgeGraph";
@@ -49,10 +52,11 @@ export function App() {
     let cancelled = false;
     (async () => {
       try {
-        const data = await apiPost<{ token: string }>("auth/google", { code });
+        const data = await apiPost<{ token: string; refresh_token?: string }>("auth/google", { code });
         if (cancelled) return;
         if (data?.token) {
           setStoredToken(data.token);
+          if (data.refresh_token) setStoredRefreshToken(data.refresh_token);
           setToken(data.token);
           setAuthError(null);
           // Leave /auth/callback?iss=... behind after a successful sign-in.
@@ -104,7 +108,12 @@ export function App() {
   };
 
   const signOut = () => {
+    const rt = getStoredRefreshToken();
+    if (rt) {
+      apiPost("auth/logout", { refresh_token: rt }).catch(() => {});
+    }
     clearStoredToken();
+    clearStoredRefreshToken();
     setToken(null);
     setAuthError(null);
   };

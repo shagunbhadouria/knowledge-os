@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Request, Response
 
-from app.auth.jwt_service import rotate_refresh_token
+from app.auth.jwt_service import revoke_refresh_token, rotate_refresh_token
 from app.auth.service import exchange_google_code
 from app.shared.constants import RATE_LIMIT_AUTH_GOOGLE, RATE_LIMIT_AUTH_REFRESH
 from app.shared.limiter import limiter
@@ -55,7 +55,9 @@ async def google_oauth_exchange(
     usage alone. Rate limit: 20/min (Blueprint 2.4).
     """
 
-    tokens = await exchange_google_code(body.code)
+    tokens = await exchange_google_code(
+        body.code, state=body.state, code_verifier=body.code_verifier
+    )
     data = TokenResponse(
         token=tokens.access_token,
         refresh_token=tokens.refresh_token,
@@ -81,3 +83,13 @@ async def refresh_token(
         token=tokens.access_token, refresh_token=tokens.refresh_token
     )
     return Envelope.ok(data, request_id=request.state.request_id)
+
+
+@router.post("/logout", response_model=Envelope[dict[str, str]])
+@limiter.limit(RATE_LIMIT_AUTH_REFRESH)
+async def logout(
+    request: Request, response: Response, body: TokenRefreshRequest
+) -> Envelope[dict[str, str]]:
+    """Revoke a refresh token (logout). Idempotent."""
+    await revoke_refresh_token(body.refresh_token)
+    return Envelope.ok({}, request_id=request.state.request_id)

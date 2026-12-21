@@ -16,6 +16,7 @@ import structlog
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from neo4j.exceptions import ServiceUnavailable, SessionExpired
 from pymongo.errors import ConnectionFailure
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
@@ -257,4 +258,6 @@ def install_error_handlers(app: FastAPI) -> None:
     app.exception_handler(ConnectionFailure)(_handle_dependency_outage)
     app.exception_handler(RedisConnectionError)(_handle_dependency_outage)
     app.exception_handler(RedisTimeoutError)(_handle_dependency_outage)
+    app.exception_handler(ServiceUnavailable)(_handle_dependency_outage)
+    app.exception_handler(SessionExpired)(_handle_dependency_outage)
     app.exception_handler(Exception)(_handle_unexpected_error)

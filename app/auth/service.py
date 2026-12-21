@@ -76,20 +76,10 @@ _GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
 _GOOGLE_USERINFO_ENDPOINT = "https://openidconnect.googleapis.com/v1/userinfo"
 
 
-async def exchange_google_code(code: str) -> TokenPair:
-    """Exchange a Google OAuth authorization code for an OmniRAG
-    access + refresh token pair.
-
-    Flow (Blueprint 2.5): authorization code -> Google token endpoint
-    -> Google access token -> Google userinfo endpoint -> profile ->
-    create-or-update user in MongoDB -> issue OmniRAG JWT pair.
-
-    Raises InvalidOAuthCodeError (400) for any failure in this chain -
-    expired code, revoked code, network failure talking to Google,
-    missing profile fields. All of these are the client's problem
-    (retry the OAuth flow), never a 500 - Blueprint 2.4 documents
-    INVALID_OAUTH_CODE as the only error code for this endpoint.
-    """
+async def exchange_google_code(
+    code: str, state: str | None = None, code_verifier: str | None = None
+) -> TokenPair:
+    """Exchange a Google OAuth authorization code for an OmniRAG token pair."""
 
     settings = get_settings()
     client = AsyncOAuth2Client(
@@ -100,7 +90,10 @@ async def exchange_google_code(code: str) -> TokenPair:
 
     try:
         async with client:
-            await client.fetch_token(_GOOGLE_TOKEN_ENDPOINT, code=code)
+            token_kwargs: dict[str, Any] = {"code": code}
+            if code_verifier:
+                token_kwargs["code_verifier"] = code_verifier
+            await client.fetch_token(_GOOGLE_TOKEN_ENDPOINT, **token_kwargs)
             response = await client.get(_GOOGLE_USERINFO_ENDPOINT)
             response.raise_for_status()
             profile = response.json()
@@ -113,6 +106,10 @@ async def exchange_google_code(code: str) -> TokenPair:
         raise InvalidOAuthCodeError(
             "Google OAuth code exchange failed. Request a new code and retry."
         ) from exc
+
+    if not profile.get("email_verified", False):
+        logger.warning("auth.google_unverified_email", email=email)
+        raise InvalidOAuthCodeError("Google account email is not verified.")
 
     _enforce_allowlist(email)
 

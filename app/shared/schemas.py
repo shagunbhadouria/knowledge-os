@@ -97,6 +97,8 @@ class Envelope[DataT](BaseModel):
 
 class GoogleOAuthRequest(BaseModel):
     code: str = Field(min_length=1)
+    state: str | None = None
+    code_verifier: str | None = None
 
 
 class TokenRefreshRequest(BaseModel):

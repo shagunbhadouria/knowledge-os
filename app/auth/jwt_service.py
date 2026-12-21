@@ -20,7 +20,7 @@ import uuid
 from collections.abc import Awaitable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import cast
+from typing import Any, cast
 
 import jwt as pyjwt
 
@@ -33,12 +33,16 @@ from app.shared.logger import get_logger
 logger = get_logger(__name__)
 
 _REFRESH_KEY_PREFIX = "auth:refresh:"
+_LUA_GET_AND_DEL = (
+    "local v=redis.call('HGETALL',KEYS[1]); "
+    "if #v==0 then return nil end; "
+    "redis.call('DEL',KEYS[1]); return v"
+)
 
 
 @dataclass(frozen=True)
 class TokenPair:
     """Access + refresh token pair returned to the client.
-
     DEBT-009 (resolved in Phase 2): email/name are now carried on the
     refresh token's own Redis record, so rotate_refresh_token can put
     the email claim back into the reissued access token instead of
@@ -54,7 +58,6 @@ class TokenPair:
 @dataclass(frozen=True)
 class AccessTokenClaims:
     """Decoded, verified access token payload.
-
     workspace_id is present per Blueprint 2.5 A01 mitigation: JWT
     middleware uses this claim to scope every query to one workspace,
     never allowing cross-workspace data access. OmniRAG v1 is single
@@ -110,31 +113,23 @@ def _issue_access_token(user_id: str, workspace_id: str, email: str) -> str:
 
 
 async def _issue_refresh_token(
-    user_id: str, workspace_id: str, email: str = "", name: str = ""
+    user_id: str,
+    workspace_id: str,
+    email: str = "",
+    name: str = "",
+    family_id: str = "",
 ) -> str:
-    """Create a new refresh token, store its hash in Redis with a TTL
-    matching its own expiry, and return the raw token to the caller.
-
-    The raw token is never stored anywhere - only returned once, to
-    the client. Redis holds: hash -> {user_id, workspace_id, email,
-    name}, so a later refresh call can look up who the token belonged
-    to without ever storing the token itself in reversible form.
-
-    email/name are stored so the reissued access token keeps the email
-    claim the API requires (DEBT-009).
-    """
+    """Create a new refresh token, store its hash in Redis with a TTL."""
 
     settings = get_settings()
     token_id = str(uuid.uuid4())
     raw_secret = secrets.token_urlsafe(32)
     raw_token = f"{token_id}.{raw_secret}"
+    if not family_id:
+        family_id = str(uuid.uuid4())
 
     ttl_seconds = settings.jwt_refresh_token_expiry_days * 24 * 60 * 60
     client = get_client()
-    # Same redis-py stub ambiguity noted below for expire()/hgetall() -
-    # hset() is also typed Union[Awaitable[int], int] in the installed
-    # 5.3.1 stubs (confirmed via inspect.signature), not specific to
-    # this one call.
     await cast(
         Awaitable[int],
         client.hset(
@@ -145,6 +140,7 @@ async def _issue_refresh_token(
                 "workspace_id": workspace_id,
                 "email": email,
                 "name": name,
+                "family_id": family_id,
             },
         ),
     )
@@ -156,6 +152,10 @@ async def _issue_refresh_token(
     # installed redis-py 5.3.1 stub this session - this is a real
     # stub-precision gap, not a mistake being hidden.
     await cast(Awaitable[int], client.expire(_refresh_key(token_id), ttl_seconds))
+    await cast(
+        Awaitable[int],
+        client.set(f"auth:token_family:{token_id}", family_id, ex=ttl_seconds),
+    )
 
     return raw_token
 
@@ -209,23 +209,50 @@ def decode_access_token(token: str) -> AccessTokenClaims:
         raise UnauthorizedError("Access token is missing required claims.") from exc
 
 
-async def _load_refresh_record(
-    raw_token: str,
-) -> tuple[str, dict[str, str]]:
-    """Split and verify a refresh token, returning its Redis record."""
-
+async def _load_refresh_record(raw_token: str) -> tuple[str, dict[str, str]]:
     try:
         token_id, _secret = raw_token.split(".", 1)
     except ValueError as exc:
         raise UnauthorizedError("Malformed refresh token.") from exc
-
     client = get_client()
     key = _refresh_key(token_id)
-    stored = await cast(Awaitable[dict[str, str]], client.hgetall(key))
-    if not stored or stored.get("hash") != _hash_refresh_token(raw_token):
-        logger.warning("auth.refresh_token_rejected", token_id=token_id)
+    try:
+        result = await cast(Awaitable[Any], client.eval(_LUA_GET_AND_DEL, 1, key))
+    except Exception:
+        stored_raw = await cast(Awaitable[dict[str, str]], client.hgetall(key))
+        if stored_raw:
+            await client.delete(key)
+            result = []
+            for k, v in stored_raw.items():
+                result.extend([k, v])
+        else:
+            result = None
+    if not result:
+        family_id = await cast(
+            Awaitable[str | None],
+            client.get(f"auth:token_family:{token_id}"),
+        )
+        if family_id:
+            settings = get_settings()
+            ttl = settings.jwt_refresh_token_expiry_days * 24 * 60 * 60
+            await client.set(f"auth:family_revoked:{family_id}", "1", ex=ttl)
         raise UnauthorizedError("Refresh token is invalid or has already been used.")
-    await client.delete(key)
+    stored: dict[str, str] = {}
+    if isinstance(result, list):
+        for i in range(0, len(result), 2):
+            if i + 1 < len(result):
+                stored[str(result[i])] = str(result[i + 1])
+    elif isinstance(result, dict):
+        stored = {str(k): str(v) for k, v in result.items()}
+    if not stored or stored.get("hash") != _hash_refresh_token(raw_token):
+        raise UnauthorizedError("Refresh token is invalid or has already been used.")
+    family_id = stored.get("family_id", "")
+    if family_id:
+        revoked = await client.get(f"auth:family_revoked:{family_id}")
+        if revoked:
+            raise UnauthorizedError(
+                "Refresh token is invalid or has already been used."
+            )
     return token_id, stored
 
 
@@ -240,7 +267,10 @@ async def _issue_rotated_pair(token_id: str, stored: dict[str, str]) -> TokenPai
         logger.warning("auth.refresh_token_missing_email", token_id=token_id)
 
     access_token = _issue_access_token(user_id, workspace_id, email)
-    refresh_token = await _issue_refresh_token(user_id, workspace_id, email, name)
+    family_id = stored.get("family_id", "")
+    refresh_token = await _issue_refresh_token(
+        user_id, workspace_id, email, name, family_id=family_id
+    )
     logger.info("auth.token_rotated", user_id=user_id, workspace_id=workspace_id)
     return TokenPair(
         access_token=access_token,

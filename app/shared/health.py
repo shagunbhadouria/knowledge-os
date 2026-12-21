@@ -106,3 +106,41 @@ async def health(request: Request, response: Response) -> Envelope[HealthRespons
         status=overall, services=services, memory_mb=round(memory_mb, 1)
     )
     return Envelope.ok(data, request_id=request.state.request_id)
+
+
+@router.get("/ready", response_model=Envelope[HealthResponse])
+@limiter.limit(RATE_LIMIT_HEALTH)
+async def ready(request: Request, response: Response) -> Envelope[HealthResponse]:
+    """Readiness probe: returns 503 when MongoDB, Neo4j or Redis is down.
+
+    Ollama is optional and never fails readiness.
+    """
+    services: dict[str, ServiceState] = {
+        "mongodb": await _check_mongodb(),
+        "neo4j": await _check_neo4j(),
+        "redis": await _check_redis(),
+        "ollama": await _check_ollama(),
+    }
+
+    critical_services = ["mongodb", "neo4j", "redis"]
+    all_critical_healthy = all(services[s] == "healthy" for s in critical_services)
+
+    overall: Literal["healthy", "degraded", "starting"] = (
+        "healthy" if all_critical_healthy else "degraded"
+    )
+
+    import resource
+
+    memory_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+    if memory_mb < 1.0:
+        ru = resource.getrusage(resource.RUSAGE_SELF)
+        memory_mb = ru.ru_maxrss / (1024.0 * 1024.0)
+
+    data = HealthResponse(
+        status=overall, services=services, memory_mb=round(memory_mb, 1)
+    )
+
+    if not all_critical_healthy:
+        response.status_code = 503
+
+    return Envelope.ok(data, request_id=request.state.request_id)

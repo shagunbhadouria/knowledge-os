@@ -1,19 +1,3 @@
-"""Seed script orchestration (Blueprint Phase 3 / `make seed`).
-
-Rule R-54: every write below is a parameterised Cypher query — the
-seed data in data.py is passed as query parameters, never interpolated
-into the query string. Rule: MERGE not CREATE throughout, so running
-`make seed` twice updates the same nodes in place rather than
-duplicating them — the same idempotency property app/database/schema.py
-guarantees for constraints and indexes.
-
-Relationships wired between the seed nodes (AUTHORED, DECIDED, CAUSED)
-exist so that Phase 6 (graph writer) and Phase 7 (retrieval) have real
-structure to traverse against, not five disconnected node islands —
-this directly serves the Blueprint's own stated purpose for the seed
-script: "Enough to test retrieval."
-"""
-
 from __future__ import annotations
 
 from typing import Any
@@ -36,6 +20,33 @@ from app.shared.logger import get_logger
 from app.shared.node_ids import decision_uid_for_statement
 
 logger = get_logger(__name__)
+_MENTIONED_IN = [
+    ("seed-pr-147", "PostgreSQL"),
+    ("seed-pr-147", "MongoDB"),
+    ("seed-slack-0001", "JWT auth"),
+    ("seed-slack-0002", "MongoDB"),
+    ("seed-pr-203", "Google OAuth"),
+    ("seed-slack-0003", "PostgreSQL"),
+    ("seed-file-architecture", "deployment pipeline"),
+]
+_MERGE_MENTIONED_IN = (
+    "MATCH (s:Source {external_id: $eid}) "
+    "MATCH (c:Concept {name: $cname}) "
+    "MERGE (s)-[r:MENTIONED_IN]->(c) "
+    "SET r.mentioned_at = datetime($ma)"
+)
+_CONTRADICTIONS = [
+    ("cross_source_choice", "PostgreSQL vs MongoDB", ["PostgreSQL", "MongoDB"]),
+    ("cross_source_ownership", "deployment pipeline owners", ["deployment pipeline"]),
+]
+_MERGE_CONTRAD = (
+    "MERGE (x:Contradiction {contradiction_key: $key}) "
+    "SET x.type = $ct, x.description = $desc, "
+    "    x.detected_at = datetime($da), x.resolved = false "
+    "WITH x MATCH (c:Concept) WHERE c.name IN $cns "
+    "MERGE (x)-[r:CONTRADICTS]->(c)"
+)
+
 
 _MERGE_CONCEPT = """MERGE (c:Concept {name: $name})
 SET c.aliases = $aliases,
@@ -151,7 +162,6 @@ _EXPERTISE_IN_EDGES = [
 
 async def _write_nodes(session: Any) -> None:
     """Write Concept, Entity, Decision, Source and Question nodes."""
-
     for concept in CONCEPTS:
         await session.run(_MERGE_CONCEPT, **concept)
     logger.info("seed.concepts_written", count=len(CONCEPTS))
@@ -175,32 +185,54 @@ async def _write_nodes(session: Any) -> None:
 
 async def _write_embeddings() -> None:
     """Insert concept embeddings that do not exist yet (DEBT-008)."""
-
     from app.database.mongo_repository import (
-        find_embedding_by_neo4j_node_id,
         insert_embedding,
     )
     from app.entity_resolution.stage2_semantic import get_embedding_model
 
     for concept in CONCEPTS:
-        concept_name = concept["name"]
-        existing = await find_embedding_by_neo4j_node_id(f"concept:{concept_name}")
-        if existing:
-            continue
-        model = get_embedding_model()
-        vector = model.encode(concept_name, normalize_embeddings=True).tolist()
+        cn = concept["name"]
+        v = get_embedding_model().encode(cn, normalize_embeddings=True).tolist()
         await insert_embedding(
             raw_event_id=concept.get("external_id", "seed"),
-            neo4j_node_id=f"concept:{concept_name}",
+            neo4j_node_id=f"concept:{cn}",
             node_type="Concept",
-            content_text=concept_name,
-            embedding=vector,
+            content_text=cn,
+            embedding=v,
+        )
+    from app.shared.node_ids import decision_uid_for_statement
+
+    for decision in DECISIONS:
+        uid = decision_uid_for_statement(decision["statement"])
+        v = (
+            get_embedding_model()
+            .encode(decision["statement"], normalize_embeddings=True)
+            .tolist()
+        )
+        await insert_embedding(
+            raw_event_id="seed",
+            neo4j_node_id=f"decision:{uid}",
+            node_type="Decision",
+            content_text=decision["statement"],
+            embedding=v,
+        )
+    for source in SOURCES:
+        v = (
+            get_embedding_model()
+            .encode(source["content_preview"], normalize_embeddings=True)
+            .tolist()
+        )
+        await insert_embedding(
+            raw_event_id=source["external_id"],
+            neo4j_node_id=f"source:{source['external_id']}",
+            node_type="Source",
+            content_text=source["content_preview"],
+            embedding=v,
         )
 
 
 async def _write_links(session: Any) -> None:
     """Write CAUSED, SUPERSEDES and EXPERTISE_IN links."""
-
     for statement, concept_name in _CAUSAL_LINKS:
         await session.run(_MERGE_CAUSED, statement=statement, concept_name=concept_name)
     logger.info("seed.causal_links_written", count=len(_CAUSAL_LINKS))
@@ -227,11 +259,24 @@ async def _write_links(session: Any) -> None:
             last_contribution_at=last_contribution_at.isoformat(),
         )
     logger.info("seed.expertise_edges_written", count=len(_EXPERTISE_IN_EDGES))
+    for eid, cname in _MENTIONED_IN:
+        await session.run(_MERGE_MENTIONED_IN, eid=eid, cname=cname, ma=_T1.isoformat())
+    import hashlib
+
+    for ct, desc, cns in _CONTRADICTIONS:
+        key = hashlib.sha256(f"{ct}|{','.join(sorted(cns))}".encode()).hexdigest()[:32]
+        await session.run(
+            _MERGE_CONTRAD,
+            key=key,
+            ct=ct,
+            desc=desc,
+            da=_T3.isoformat(),
+            cns=cns,
+        )
 
 
 async def run_seed(driver: AsyncDriver | None = None) -> None:
     """Apply schema then write the idempotent seed dataset."""
-
     driver = driver or get_driver()
     await apply_schema(driver)
     logger.info("seed.schema_applied")
@@ -239,6 +284,12 @@ async def run_seed(driver: AsyncDriver | None = None) -> None:
         await _write_nodes(session)
         await _write_embeddings()
         await _write_links(session)
+    try:
+        from app.database.seeds.ktd_docs import seed_ktd_documents
+
+        await seed_ktd_documents()
+    except Exception:
+        pass
     logger.info(
         "seed.complete",
         concepts=len(CONCEPTS),

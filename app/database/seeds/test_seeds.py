@@ -211,6 +211,8 @@ class TestRunSeed:
             + len(seed_run._CAUSAL_LINKS)
             + len(seed_run._SUPERSEDES_LINKS)
             + len(seed_run._EXPERTISE_IN_EDGES)
+            + len(seed_run._MENTIONED_IN)
+            + len(seed_run._CONTRADICTIONS)
         )
         assert session.run.await_count == expected_calls
 

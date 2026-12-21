@@ -18,6 +18,7 @@ export const API_BASE_URL: string = (
 ).replace(/\/+$/, "");
 
 export const AUTH_TOKEN_KEY = "auth_token";
+export const REFRESH_TOKEN_KEY = "refresh_token";
 
 export interface ApiErrorBody {
   code: string;
@@ -144,6 +145,30 @@ export function clearStoredToken(): void {
   }
 }
 
+export function getStoredRefreshToken(): string | null {
+  try {
+    return localStorage.getItem(REFRESH_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredRefreshToken(token: string): void {
+  try {
+    localStorage.setItem(REFRESH_TOKEN_KEY, token);
+  } catch {
+    // ignore
+  }
+}
+
+export function clearStoredRefreshToken(): void {
+  try {
+    localStorage.removeItem(REFRESH_TOKEN_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Requests                                                            */
 /* ------------------------------------------------------------------ */
@@ -200,11 +225,43 @@ async function readEnvelope<T>(response: Response): Promise<ApiEnvelope<T>> {
   return envelope as ApiEnvelope<T>;
 }
 
+let refreshPromise: Promise<string | null> | null = null;
+
+async function tryRefreshToken(): Promise<string | null> {
+  if (refreshPromise) return refreshPromise;
+  refreshPromise = (async () => {
+    const rt = getStoredRefreshToken();
+    if (!rt) return null;
+    try {
+      const data = await request<{ token: string; refresh_token: string }>(
+        "POST",
+        "auth/refresh",
+        {},
+        { refresh_token: rt }
+      );
+      if (data?.token) {
+        setStoredToken(data.token);
+        if (data.refresh_token) setStoredRefreshToken(data.refresh_token);
+        return data.token;
+      }
+      return null;
+    } catch {
+      clearStoredToken();
+      clearStoredRefreshToken();
+      return null;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+  return refreshPromise;
+}
+
 async function request<T>(
   method: "GET" | "POST" | "PUT" | "DELETE",
   path: string,
   options: RequestOptions = {},
-  body?: unknown
+  body?: unknown,
+  _retried = false
 ): Promise<T> {
   const headers = authHeaders(options.token);
   const isFormData = typeof FormData !== "undefined" && body instanceof FormData;
@@ -235,6 +292,19 @@ async function request<T>(
 
   const envelope = await readEnvelope<T>(response);
   const failure = envelope.error;
+
+  const isAuthError =
+    response.status === 401 ||
+    failure?.code === "TOKEN_EXPIRED" ||
+    failure?.code === "UNAUTHORIZED";
+
+  if (isAuthError && !_retried && path !== "auth/refresh" && path !== "auth/logout") {
+    const newToken = await tryRefreshToken();
+    if (newToken) {
+      const retryOptions = { ...options, token: newToken };
+      return request<T>(method, path, retryOptions, body, true);
+    }
+  }
 
   if (!response.ok || !envelope.success) {
     throw new ApiRequestError(
