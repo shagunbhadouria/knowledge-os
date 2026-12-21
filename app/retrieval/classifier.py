@@ -6,12 +6,21 @@ from typing import Literal
 
 def _matches_any_pattern(question: str, patterns: frozenset) -> bool:  # type: ignore[type-arg]
     """Check if the question matches any word-boundary regex pattern.
-
-    Uses \b word boundaries to prevent substring matches (e.g. "know"
-    not matching inside "knowledge"). Returns True if any pattern matches.
+    Wraps each phrase in \b word boundaries to prevent substring
+    matches (e.g. "cause" not matching inside "because").
     """
     q = question.strip().lower()
-    return any(re.search(pattern, q) for pattern in patterns)
+    result = False
+    for pattern in patterns:
+        if "\\b" in pattern:
+            if re.search(pattern, q):
+                result = True
+                break
+        else:
+            if re.search(r"\b" + re.escape(pattern) + r"\b", q):
+                result = True
+                break
+    return result
 
 
 QueryType = Literal[
@@ -22,7 +31,6 @@ QueryType = Literal[
     "COMPLEX",
 ]
 
-# ---------------------------------------------------------------------------
 # Deterministic phrase lists (no LLM, no API key required)
 # ---------------------------------------------------------------------------
 
@@ -31,6 +39,9 @@ _CAUSAL_PHRASES = frozenset(
     {
         "why",
         "cause",
+        "caused",
+        "causes",
+        "causing",
         "reason",
         "led to",
         "cause of",
@@ -61,6 +72,8 @@ _TEMPORAL_PHRASES = frozenset(
 _EXPERTISE_PHRASES = frozenset(
     {
         "expert",
+        "experts",
+        "expertise",
         "specialist",
         "doctor",
         "professor",
@@ -131,19 +144,16 @@ _LIST_PHRASES = frozenset({"list", "show me", "give me", "all"})
 
 def _is_expertise(q: str) -> bool:
     """True when the query uses either expertise phrase set."""
-
-    return any(token in q for token in _EXPERTISE_PHRASES) or _matches_any_pattern(
+    return _matches_any_pattern(q, _EXPERTISE_PHRASES) or _matches_any_pattern(
         q, _EXPERTISE_BOUNDARY_PATTERNS
     )
 
 
 def classify_query_type(question: str) -> QueryType:
     """Classify a query by fixed rules, first match wins.
-
     Priority: CAUSAL, TEMPORAL, EXPERTISE, COMPLEX, FACTUAL. No model
     calls and no API key are used.
     """
-
     q = question.strip().lower()
     if _matches_any_pattern(q, _CAUSAL_PHRASES):
         return "CAUSAL"
@@ -174,22 +184,18 @@ _SYSTEM_META_PHRASES = frozenset(
 
 def is_system_meta_question(question: str) -> bool:
     """True when the question is about the knowledge graph itself.
-
     Such questions are answered from stat queries (existing endpoints),
     not from retrieval, so irrelevant chunks never reach the LLM.
     """
-
     q = question.strip().lower()
-    return any(phrase in q for phrase in _SYSTEM_META_PHRASES)
+    return _matches_any_pattern(q, _SYSTEM_META_PHRASES)
 
 
 def is_simple_query(question: str) -> bool:
     """Return True if the query is a simple lookup that can bypass
     the full LangGraph agent pipeline.
-
     Simple queries are typically "what is X" or "list Y" type questions
     that can be answered by hybrid retrieval + RRF alone.
-
     Only FACTUAL queries bypass agents - causal, temporal, expertise and
     complex queries always go through the agent pipeline.
     """
@@ -276,7 +282,6 @@ _COMPLEX_TEST_QUERIES = (
 
 def test_all_classifier_queries() -> None:
     """Run the 50 classifier unit tests (10 per type).
-
     This function asserts every query maps to the expected type.
     It is intended to be called from a test file or as a script.
     """
@@ -286,12 +291,10 @@ def test_all_classifier_queries() -> None:
     expected.update({q: "TEMPORAL" for q in _TEMPORAL_TEST_QUERIES})
     expected.update({q: "EXPERTISE" for q in _EXPERTISE_TEST_QUERIES})
     expected.update({q: "COMPLEX" for q in _COMPLEX_TEST_QUERIES})
-
     failures: list[str] = []
     for query, exp_type in expected.items():
         result = classify_query_type(query)
         if result != exp_type:
             failures.append(f"'{query}' -> {result}, expected {exp_type}")
-
     if failures:
         raise AssertionError("\n".join(failures))

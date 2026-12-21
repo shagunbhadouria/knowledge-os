@@ -15,7 +15,6 @@ from app.query.cache import (
     invalidate_query_cache,  # noqa: F401
     store_query_cache,
 )
-from app.query.pubsub import _publish_agent_status
 from app.retrieval import query_type_name, retrieve_and_fuse
 from app.retrieval.classifier import is_system_meta_question
 from app.retrieval.hallucination_guard import guard_answer
@@ -119,10 +118,6 @@ async def process_query_agent_pipeline(
     retrieval = await retrieve_and_fuse(question, filters=filters)
     fused = list(retrieval.get("fused_results") or [])
     qtype = query_type or str(retrieval.get("query_type") or "FACTUAL")
-    await _publish_agent_status(
-        {"query_type": qtype, "agents_used": [_COORDINATOR_AGENT], "confidence": 0.0},
-        question,
-    )
     try:
         from app.database.neo4j import get_driver
         driver = get_driver()
@@ -156,7 +151,6 @@ async def process_query_agent_pipeline(
         "formatted_output": payload,
         "state": state,
     }
-    await _publish_agent_status(result, question)
     return result
 
 # fmt: on

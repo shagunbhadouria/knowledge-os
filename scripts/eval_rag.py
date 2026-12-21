@@ -251,7 +251,7 @@ def main() -> None:
         "--baseline",
         metavar="PATH",
         default=None,
-        help="Path to write baseline markdown (default: docs/EVAL_BASELINE.md)",
+        help="Path to write baseline markdown. Omit for dry run.",
     )
     parser.add_argument(
         "--queries",
@@ -270,17 +270,32 @@ def main() -> None:
 
     _print_report(report)
 
-    baseline_path = args.baseline if args.baseline else "docs/EVAL_BASELINE.md"
+    # Read live corpus counts from Neo4j
+    try:
+        from app.database.neo4j import get_driver
 
+        driver = get_driver()
+        async def _count():
+            async with driver.session() as session:
+                r = await session.run("MATCH (n) WHERE n:Concept OR n:Decision OR n:Source RETURN count(n) AS c")
+                row = await r.single()
+                return int(row["c"]) if row else 0
+        corpus_size = asyncio.run(_count())
+    except Exception:
+        corpus_size = 0
+
+    if args.baseline is None:
+        print("Dry run: no baseline written. Pass --baseline PATH to write.")
+        return
+
+    baseline_path = args.baseline
     Path(baseline_path).parent.mkdir(parents=True, exist_ok=True)
-
-    corpus_size = 41  # 17 Concept + 7 Decision + 17 Source (from Neo4j audit)
 
     baseline_lines: list[str] = [
         "# OmniRAG Eval Baseline",
         "",
         f"**Date:** {date.today().isoformat()}  ",
-        f"**Corpus size:** {corpus_size} nodes (17 Concept + 7 Decision + 17 Source)",
+        f"**Corpus size:** {corpus_size} nodes (live count)",
         "",
         "## Metrics",
         "",

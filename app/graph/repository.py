@@ -15,6 +15,7 @@ from app.graph.label_registry import (
 from app.graph.label_registry import NodeLabel as NodeLabel
 from app.graph.label_registry import _coerce_neo4j_datetimes, _record_properties
 from app.graph.models import DecisionNode, DecisionWithDecider, SourceNode
+from app.shared.constants_runtime import GAP_ASK_COUNT_THRESHOLD
 
 
 async def get_node_counts_by_label(
@@ -61,7 +62,10 @@ async def get_unanswered_question_count(driver: AsyncDriver | None = None) -> in
     driver = driver or get_driver()
     async with driver.session() as session:
         result = await session.run(
-            "MATCH (q:Question {answered: false}) RETURN count(q) AS c"
+            "MATCH (q:Question {answered: false}) "
+            "WHERE q.ask_count > $threshold "
+            "RETURN count(q) AS c",
+            threshold=GAP_ASK_COUNT_THRESHOLD,
         )
         record = await result.single()
         return record["c"] if record else 0

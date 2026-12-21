@@ -7,7 +7,7 @@ Deletes:
 - Neo4j: nodes with OmniRAG labels (Source, Concept, Entity, Decision,
   Question, Contradiction) and their relationships.
 - MongoDB: all documents in embeddings, raw_events and generated_documents.
-- Redis: entries in the OmniRAG ingestion and dead-letter streams.
+- Redis: entries in the OmniRAG ingestion and dead-letter streams, and query:* cache.
 
 Keeps: MongoDB users, auth/session data, Neo4j schema and indexes, and
 unrelated data. Then runs the normal seed script (app.database.seeds.run).
@@ -30,6 +30,8 @@ if str(_ROOT) not in sys.path:
 from app.config import get_settings  # noqa: E402
 from app.database.mongodb import (  # noqa: E402
     get_embeddings_collection,
+    get_entity_merges_collection,
+    get_entity_review_queue_collection,
     get_generated_documents_collection,
     get_raw_events_collection,
 )
@@ -53,6 +55,8 @@ MONGO_COLLECTIONS = {
     "embeddings": get_embeddings_collection,
     "raw_events": get_raw_events_collection,
     "generated_documents": get_generated_documents_collection,
+    "entity_merges": get_entity_merges_collection,
+    "entity_review_queue": get_entity_review_queue_collection,
 }
 REDIS_STREAMS = [INGESTION_STREAM_NAME, INGESTION_DEAD_LETTER_STREAM_NAME]
 
@@ -152,6 +156,11 @@ async def delete_data(plan: dict[str, Any]) -> None:
             )
     for name in REDIS_STREAMS:
         await get_client().delete(name)
+    # Clear query:* cache
+    client = get_client()
+    keys = [key async for key in client.scan_iter(match="query:*")]
+    if keys:
+        await client.delete(*keys)
 
 
 def _refusal_reason(args: argparse.Namespace) -> str | None:

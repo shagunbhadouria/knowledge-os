@@ -2,7 +2,7 @@
 
 Blueprint 8.2 / Phase 9: auto-generate KTDs for entities that have been
 inactive too long. Triggers from the app lifespan as a background asyncio task.
-Uses a deterministic template (non-AI fallback) so it works with no LLM key.
+Uses a deterministic template only (no LLM). Generation is template-only.
 
 - Scans Entity nodes whose last_active_at < now - Settings.ktd_inactivity_days
 - Skips entities that already have a KTD in generated_documents
@@ -88,7 +88,7 @@ async def _fetch_contribution_history(
         decision_result = await session.run(
             "MATCH (e:Entity {canonical_name: $name})-[r:DECIDED]->(d:Decision) "
             "RETURN d.statement AS statement "
-            "ORDER BY d.created_at DESC",
+            "ORDER BY d.decided_at DESC",
             name=entity_name,
         )
         decision_rows = await decision_result.data()
@@ -148,7 +148,6 @@ async def trigger_ktd_manual(driver: Any) -> int:
             {
                 "doc_type": "knowledge_transfer",
                 "subject_entity_id": entity_name,
-                "trust_tier": "ai_draft",
             }
         )
 
@@ -185,7 +184,6 @@ async def _process_stale_entity(entity: dict[str, Any], driver: Any) -> None:
         {
             "doc_type": "knowledge_transfer",
             "subject_entity_id": entity_name,
-            "trust_tier": "ai_draft",
         }
     )
 

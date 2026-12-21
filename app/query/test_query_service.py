@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from app.query import service
 from app.shared.constants import ZERO_EVIDENCE_MESSAGE
@@ -45,16 +45,13 @@ def _retrieval(query_type: str, *nodes: dict[str, Any]) -> _FakeRetrieval:
 
 
 def _patches(retrieval: _FakeRetrieval) -> Any:
-    """Patch retrieval and the Redis publish (no Redis in unit tests)."""
-    return (
-        patch.object(service, "retrieve_and_fuse", new=retrieval),
-        patch.object(service, "_publish_agent_status", new=AsyncMock()),
-    )
+    """Patch retrieval (no Redis in unit tests)."""
+    return patch.object(service, "retrieve_and_fuse", new=retrieval)
 
 
 async def test_causal_question_answers_from_retrieved_nodes() -> None:
-    retrieval, publish = _patches(_retrieval("CAUSAL", _PG_NODE, _MONGO_NODE))
-    with retrieval, publish:
+    retrieval = _patches(_retrieval("CAUSAL", _PG_NODE, _MONGO_NODE))
+    with retrieval:
         result = await service.process_query_agent_pipeline(
             "why did we move away from PostgreSQL", query_type="CAUSAL"
         )
@@ -74,8 +71,8 @@ async def test_causal_question_answers_from_retrieved_nodes() -> None:
 
 
 async def test_zero_retrieval_returns_zero_evidence_message() -> None:
-    retrieval, publish = _patches(_retrieval("CAUSAL"))
-    with retrieval, publish:
+    retrieval = _patches(_retrieval("CAUSAL"))
+    with retrieval:
         result = await service.process_query_agent_pipeline(
             "why did we move away from PostgreSQL", query_type="CAUSAL"
         )
@@ -87,8 +84,8 @@ async def test_zero_retrieval_returns_zero_evidence_message() -> None:
 
 
 async def test_expertise_question_answers_from_retrieved_nodes() -> None:
-    retrieval, publish = _patches(_retrieval("EXPERTISE", _MONGO_NODE))
-    with retrieval, publish:
+    retrieval = _patches(_retrieval("EXPERTISE", _MONGO_NODE))
+    with retrieval:
         result = await service.process_query_agent_pipeline(
             "who knows about MongoDB", query_type="EXPERTISE"
         )

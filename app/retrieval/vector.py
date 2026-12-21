@@ -16,7 +16,12 @@ from typing import Any
 from app.database.mongodb import get_embeddings_collection
 from app.entity_resolution.stage2_semantic import async_embed_text, cosine
 from app.retrieval.results import make_item
-from app.shared.constants import EMBEDDING_DIMENSIONS, RETRIEVAL_MIN_SCORE
+from app.shared.constants import (
+    EMBEDDING_DIMENSIONS,
+    EMBEDDING_MODEL_NAME,
+    EMBEDDING_MODEL_VERSION,
+    RETRIEVAL_MIN_SCORE,
+)
 
 # ---------------------------------------------------------------------------
 # Cosine helper kept for existing callers and tests
@@ -57,19 +62,75 @@ def _keep_relevant(
 # ---------------------------------------------------------------------------
 
 
-async def vector_search(
-    query_text: str,
-    *,
-    top_k: int = 50,
-) -> list[dict[str, Any]]:
-    """Embed the query and return the top-k stored embeddings."""
+_FALLBACK_ROW_CAP = 10000
 
-    collection = get_embeddings_collection()
-    documents = await collection.find({}).to_list(length=None)
+
+async def _atlas_vector_search(
+    collection: Any, query_vector: list[float], top_k: int
+) -> list[dict[str, Any]] | None:
+    """Try Atlas $vectorSearch. Return results or None on failure."""
+    try:
+        pipeline = [
+            {
+                "$vectorSearch": {
+                    "index": "vector_index",
+                    "path": "embedding",
+                    "queryVector": query_vector,
+                    "numCandidates": top_k * 10,
+                    "limit": top_k,
+                    "filter": {
+                        "embedding_model": EMBEDDING_MODEL_NAME,
+                        "embedding_model_version": EMBEDDING_MODEL_VERSION,
+                    },
+                }
+            }
+        ]
+        documents = await collection.aggregate(pipeline).to_list(length=top_k)
+        if not documents:
+            return None
+        results: list[dict[str, Any]] = []
+        for document in documents:
+            node_id = document.get("neo4j_node_id")
+            text = document.get("content_text")
+            if not isinstance(node_id, str) or not node_id:
+                continue
+            if not isinstance(text, str) or not text.strip():
+                continue
+            results.append(
+                make_item(
+                    node_id=str(node_id),
+                    node_type=str(document.get("node_type") or "Concept"),
+                    text=str(text),
+                    score=float(document.get("score", 0.0)),
+                    origin="vector",
+                    properties={
+                        "raw_event_id": document.get("raw_event_id"),
+                        "embedding_model": document.get("embedding_model"),
+                        "valid_from": document.get("valid_from"),
+                        "valid_until": document.get("valid_until"),
+                        "source_type": document.get("source_type"),
+                    },
+                )
+            )
+        return results[:top_k] if results else None
+    except Exception:
+        return None
+
+
+async def _fallback_vector_search(
+    collection: Any, query_vector: list[float], top_k: int
+) -> list[dict[str, Any]]:
+    """In-memory cosine similarity with hard row cap."""
+    documents = await collection.find(
+        {
+            "embedding_model": EMBEDDING_MODEL_NAME,
+            "embedding_model_version": EMBEDDING_MODEL_VERSION,
+        }
+    ).to_list(length=_FALLBACK_ROW_CAP)
+
     if not documents:
         return []
 
-    query_vector = await async_embed_text(query_text)
     scored: list[tuple[float, dict[str, Any]]] = []
     for document in documents:
         vector = document.get("embedding")
@@ -77,7 +138,7 @@ async def vector_search(
         text = document.get("content_text")
         if not _usable_embedding(vector, node_id, text):
             continue
-        similarity = cosine(query_vector, list(vector))  # type: ignore[arg-type]
+        similarity = cosine(query_vector, list(vector))
         if similarity <= 0.0 or similarity < RETRIEVAL_MIN_SCORE:
             continue
         scored.append(
@@ -103,6 +164,23 @@ async def vector_search(
     scored = _keep_relevant(scored)
     scored.sort(key=lambda pair: pair[0], reverse=True)
     return [item for _, item in scored[:top_k]]
+
+
+async def vector_search(
+    query_text: str,
+    *,
+    top_k: int = 50,
+) -> list[dict[str, Any]]:
+    """Embed the query and return the top-k stored embeddings."""
+
+    collection = get_embeddings_collection()
+    query_vector = await async_embed_text(query_text)
+
+    atlas_results = await _atlas_vector_search(collection, query_vector, top_k)
+    if atlas_results:
+        return atlas_results
+
+    return await _fallback_vector_search(collection, query_vector, top_k)
 
 
 async def vector_search_with_fallback(

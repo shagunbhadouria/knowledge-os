@@ -1,21 +1,3 @@
-"""Source-specific normalisers -> UnifiedEvent (Blueprint 3.1).
-
-Pure functions: no I/O, no clock reads (callers pass `received_at`),
-no side effects (R-39). One function per source type. Unsupported or
-uninteresting events return an empty result - the route decides how to
-respond, the normaliser never raises on 'not for us'.
-
-external_id formats are the deduplication contract and must stay
-stable across webhook redeliveries:
-  github:commit:{repo}:{sha}                 one per commit in a push
-  github:pr:{repo}:{n}:{action}:{updated_at}
-  github:issue:{repo}:{n}:{action}:{updated_at}
-  github:review_comment:{repo}:{comment_id}
-  slack:message:{channel}:{ts}
-  slack:reaction:{channel}:{ts}:{user}:{reaction}
-  file:{sha256}:{chunk_index}
-"""
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -23,26 +5,40 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.ingestion.chunker import chunk_text
-from app.shared.event_schema import SourceType, UnifiedEvent
+from app.shared.event_schema import SourceType, UnifiedEvent  # noqa
+from app.shared.logger import get_logger
 
 _MAX_FILES_LISTED = 20
-# Slack message subtypes that are real human messages. Everything else
+logger = get_logger(__name__)
 # (joins, bot posts, edits, deletes, file shares) is noise for a
 # knowledge graph.
 _SLACK_ALLOWED_SUBTYPES = {None, "thread_broadcast"}
 
 
 def parse_timestamp(value: Any, fallback: datetime) -> datetime:
-    """Parse an ISO-8601 string (GitHub) into an aware datetime; return
-    `fallback` when missing or malformed."""
-
     if not isinstance(value, str) or not value:
+        logger.warning("timestamp.fallback", reason="missing", value=value)
         return fallback
     try:
         parsed = datetime.fromisoformat(value)
     except ValueError:
+        logger.warning("timestamp.fallback", reason="malformed", value=value)
         return fallback
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _is_timestamp_fallback(value: Any) -> bool:
+    if not isinstance(value, str) or not value:
+        return True
+    try:
+        datetime.fromisoformat(value)
+        return False
+    except (ValueError, TypeError):
+        try:
+            datetime.fromtimestamp(float(value), tz=UTC)
+            return False
+        except (ValueError, OverflowError, OSError):
+            return True
 
 
 def _join(*parts: str | None) -> str:
@@ -58,8 +54,6 @@ def _login(user: Any) -> str | None:
 
 
 def _commit_summary(commit: dict[str, Any]) -> str:
-    """Diff summary line: counts plus the first few touched paths."""
-
     added = commit.get("added") or []
     modified = commit.get("modified") or []
     removed = commit.get("removed") or []
@@ -78,6 +72,8 @@ def _github_push(payload: dict[str, Any], now: datetime) -> list[UnifiedEvent]:
         if not sha:
             continue
         author = commit.get("author") or {}
+        ts_value = commit.get("timestamp")
+        is_fallback = _is_timestamp_fallback(ts_value)
         events.append(
             UnifiedEvent(
                 source_type=SourceType.GITHUB,
@@ -85,9 +81,14 @@ def _github_push(payload: dict[str, Any], now: datetime) -> list[UnifiedEvent]:
                 event_type="push_commit",
                 content=_join(commit.get("message"), _commit_summary(commit)),
                 author=author.get("username") or author.get("name"),
-                occurred_at=parse_timestamp(commit.get("timestamp"), now),
+                occurred_at=parse_timestamp(ts_value, now),
                 url=commit.get("url"),
-                metadata={"repo": repo, "sha": sha, "ref": payload.get("ref")},
+                metadata={
+                    "repo": repo,
+                    "sha": sha,
+                    "ref": payload.get("ref"),
+                    "timestamp_fallback": is_fallback,
+                },
             )
         )
     return events
@@ -99,6 +100,7 @@ def _github_pr(payload: dict[str, Any], now: datetime) -> list[UnifiedEvent]:
     if number is None:
         return []
     repo, updated = _repo(payload), pr.get("updated_at") or ""
+    is_fallback = _is_timestamp_fallback(updated)
     return [
         UnifiedEvent(
             source_type=SourceType.GITHUB,
@@ -108,7 +110,12 @@ def _github_pr(payload: dict[str, Any], now: datetime) -> list[UnifiedEvent]:
             author=_login(pr.get("user")),
             occurred_at=parse_timestamp(updated, now),
             url=pr.get("html_url"),
-            metadata={"repo": repo, "number": number, "merged": pr.get("merged")},
+            metadata={
+                "repo": repo,
+                "number": number,
+                "merged": pr.get("merged"),
+                "timestamp_fallback": is_fallback,
+            },
         )
     ]
 
@@ -119,6 +126,7 @@ def _github_issue(payload: dict[str, Any], now: datetime) -> list[UnifiedEvent]:
     if number is None:
         return []
     repo, updated = _repo(payload), issue.get("updated_at") or ""
+    is_fallback = _is_timestamp_fallback(updated)
     return [
         UnifiedEvent(
             source_type=SourceType.GITHUB,
@@ -128,7 +136,11 @@ def _github_issue(payload: dict[str, Any], now: datetime) -> list[UnifiedEvent]:
             author=_login(issue.get("user")),
             occurred_at=parse_timestamp(updated, now),
             url=issue.get("html_url"),
-            metadata={"repo": repo, "number": number},
+            metadata={
+                "repo": repo,
+                "number": number,
+                "timestamp_fallback": is_fallback,
+            },
         )
     ]
 
@@ -141,6 +153,8 @@ def _github_review_comment(
     if comment_id is None:
         return []
     repo, number = _repo(payload), pr.get("number")
+    ts_value = comment.get("created_at")
+    is_fallback = _is_timestamp_fallback(ts_value)
     return [
         UnifiedEvent(
             source_type=SourceType.GITHUB,
@@ -148,9 +162,14 @@ def _github_review_comment(
             event_type="pull_request_review_comment",
             content=_join(comment.get("body")),
             author=_login(comment.get("user")),
-            occurred_at=parse_timestamp(comment.get("created_at"), now),
+            occurred_at=parse_timestamp(ts_value, now),
             url=comment.get("html_url"),
-            metadata={"repo": repo, "pr_number": number, "path": comment.get("path")},
+            metadata={
+                "repo": repo,
+                "pr_number": number,
+                "path": comment.get("path"),
+                "timestamp_fallback": is_fallback,
+            },
         )
     ]
 
@@ -168,10 +187,6 @@ _GITHUB_HANDLERS: dict[
 def normalise_github_event(
     event_type: str, payload: dict[str, Any], *, received_at: datetime
 ) -> list[UnifiedEvent]:
-    """Normalise one GitHub webhook delivery (X-GitHub-Event value +
-    parsed body). A push fans out to one event per commit. Unsupported
-    event types and events with no text return []."""
-
     handler = _GITHUB_HANDLERS.get(event_type)
     if handler is None:
         return []
@@ -182,6 +197,7 @@ def _slack_ts(ts: str, fallback: datetime) -> datetime:
     try:
         return datetime.fromtimestamp(float(ts), tz=UTC)
     except (ValueError, OverflowError, OSError):
+        logger.warning("timestamp.fallback", reason="malformed_slack_ts", value=ts)
         return fallback
 
 
@@ -197,15 +213,22 @@ def _slack_message(event: dict[str, Any], now: datetime) -> UnifiedEvent | None:
         if thread_ts and thread_ts != ts
         else None
     )
+    ts_str = str(ts) if ts is not None else ""
+    is_fallback = _is_timestamp_fallback(ts_str)
     return UnifiedEvent(
         source_type=SourceType.SLACK,
         external_id=f"slack:message:{channel}:{ts}",
         event_type="message",
         content=text.strip(),
         author=event.get("user"),
-        occurred_at=_slack_ts(ts, now),
+        occurred_at=_slack_ts(ts_str, now),
         parent_external_id=parent,
-        metadata={"channel": channel, "ts": ts, "thread_ts": thread_ts},
+        metadata={
+            "channel": channel,
+            "ts": ts,
+            "thread_ts": thread_ts,
+            "timestamp_fallback": is_fallback,
+        },
     )
 
 
@@ -218,25 +241,28 @@ def _slack_reaction(event: dict[str, Any], now: datetime) -> UnifiedEvent | None
     channel, ts = item.get("channel"), item.get("ts")
     if not (channel and ts and user and reaction):
         return None
+    event_ts = str(event.get("event_ts", ""))
+    is_fallback = _is_timestamp_fallback(event_ts)
     return UnifiedEvent(
         source_type=SourceType.SLACK,
         external_id=f"slack:reaction:{channel}:{ts}:{user}:{reaction}",
         event_type="reaction_added",
         content=f":{reaction}:",
         author=user,
-        occurred_at=_slack_ts(str(event.get("event_ts", "")), now),
+        occurred_at=_slack_ts(event_ts, now),
         parent_external_id=f"slack:message:{channel}:{ts}",
-        metadata={"channel": channel, "ts": ts, "reaction": reaction},
+        metadata={
+            "channel": channel,
+            "ts": ts,
+            "reaction": reaction,
+            "timestamp_fallback": is_fallback,
+        },
     )
 
 
 def normalise_slack_event(
     payload: dict[str, Any], *, received_at: datetime
 ) -> UnifiedEvent | None:
-    """Normalise a Slack Events API `event_callback` body. Returns None
-    for event types we do not ingest, bot/system messages and empty
-    text."""
-
     event = payload.get("event") or {}
     kind = event.get("type")
     if kind == "message":
@@ -254,9 +280,6 @@ def normalise_file(
     uploader: str,
     received_at: datetime,
 ) -> list[UnifiedEvent]:
-    """Chunk extracted file text into one UnifiedEvent per chunk
-    (Blueprint 8.2: each chunk becomes a Source node + embedding)."""
-
     chunks = chunk_text(text)
     return [
         UnifiedEvent(

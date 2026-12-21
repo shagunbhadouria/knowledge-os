@@ -97,15 +97,16 @@ def _add_correlation_id(
 def _add_event_type(
     logger: object, method_name: str, event_dict: structlog.typing.EventDict
 ) -> structlog.typing.EventDict:
-    """Attach a descriptive event type to every log entry (Rule R-NEW).
+    """Preserve the original event name (Rule R-NEW).
 
-    The event type is derived from the logger method name:
-    info -> "operation", warning -> "recoverable", error -> "failure",
-    etc. This enables log-level filtering by event category.
+    The event name passed as the first argument to the logger call
+    (e.g. "request.start") must remain in event_dict["event"]. Do NOT
+    overwrite it with the log level or method name.
     """
 
-    method_name = event_dict.get("method_name", "info")
-    event_dict["event"] = method_name
+    # Ensure the event key exists (structlog sets it from the first arg)
+    if "event" not in event_dict:
+        event_dict["event"] = method_name
     return event_dict
 
 

@@ -12,7 +12,7 @@ from neo4j.time import DateTime as Neo4jDateTime
 from neo4j.time import Duration as Neo4jDuration
 from neo4j.time import Time as Neo4jTime
 
-from app.shared.constants import CACHE_VERSION, QUERY_CACHE_TTL_SECONDS
+from app.shared.constants import QUERY_CACHE_TTL_SECONDS
 from app.shared.logger import get_logger
 from app.shared.redis_metrics import record_redis_command
 
@@ -52,7 +52,7 @@ def _cache_key(
 
     normalized = _normalize_question(question)
     filters_json = json.dumps(filters, sort_keys=True) if filters else ""
-    composite = f"{normalized}{filters_json}{CACHE_VERSION}{int(web_fallback_enabled)}"
+    composite = f"{normalized}{filters_json}{version}{int(web_fallback_enabled)}"
     return f"query:{hashlib.sha256(composite.encode()).hexdigest()}"
 
 
@@ -103,6 +103,17 @@ async def set_cached_query(
     )
 
 
+async def _get_cache_version(client: Any) -> int:
+    """Read the cache-version counter, defaulting to 1."""
+    try:
+        raw = await client.get("cache:version:counter")
+        if raw is None:
+            return 1
+        return int(raw) + 1
+    except Exception:
+        return 1
+
+
 async def check_query_cache(
     question: str,
     filters: Any | None,
@@ -114,10 +125,12 @@ async def check_query_cache(
         from app.database.redis import get_client
 
         client = get_client()
+        version = await _get_cache_version(client)
         cached = await get_cached_query(
             client,
             question,
             filters,
+            version,
             web_fallback_enabled=web_fallback_enabled,
         )
         if cached is not None:
@@ -131,8 +144,8 @@ async def check_query_cache(
 async def store_query_cache(
     question: str,
     filters: Any | None,
-    version: int,
-    result: dict[str, Any],
+    version: int = 1,
+    result: dict[str, Any] | None = None,
     *,
     web_fallback_enabled: bool = False,
 ) -> None:
@@ -140,11 +153,17 @@ async def store_query_cache(
     try:
         from app.database.redis import get_client
 
+        client = get_client()
+        effective_version = version
+        if effective_version == 1:
+            effective_version = await _get_cache_version(client)
+        if result is None:
+            result = {}
         await set_cached_query(
-            get_client(),
+            client,
             question,
             filters,
-            version,
+            effective_version,
             result,
             web_fallback_enabled=web_fallback_enabled,
         )
@@ -162,4 +181,8 @@ async def invalidate_query_cache(redis_client: Any) -> None:
             record_redis_command("delete")
             await redis_client.delete(*keys)
     except Exception:
-        logger.warning("query.cache_invalidation_failed", exc_info=True)
+        logger.error("query.cache_invalidation_failed_alert", exc_info=True)
+        try:
+            await redis_client.incr("cache:version:counter")
+        except Exception:
+            logger.error("query.cache_version_bump_failed", exc_info=True)

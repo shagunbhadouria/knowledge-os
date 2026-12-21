@@ -59,6 +59,7 @@ class EntityNode(BaseModel):
 class DecisionNode(BaseModel):
     """Blueprint 2.3: Decision — a concrete choice made."""
 
+    uid: str = ""
     statement: str
     decided_at: datetime
     decided_by: str

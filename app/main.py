@@ -59,6 +59,14 @@ async def _init_indexes() -> None:
             error=str(exc),
             exc_info=True,
         )
+    try:
+        await mongodb.ensure_vector_search_index()
+    except Exception as exc:  # noqa: BLE001
+        logger.error(
+            "startup.ensure_vector_search_index_failed",
+            error=str(exc),
+            exc_info=True,
+        )
 
 
 async def _warm_models() -> None:

@@ -193,3 +193,13 @@ traffic, below the 500K Upstash free limit. The DEP-1 container log
 confirmed the per-minute structlog counter after 60 seconds:
 `commands_per_minute: 48` with `by_command` including `xreadgroup: 2`,
 `get: 20`, `publish: 6`.
+
+## Vector search fallback path (Prompt C #6)
+
+The in-memory fallback path (`_fallback_vector_search` in
+`app/retrieval/vector.py`) loads at most `_FALLBACK_ROW_CAP = 10000`
+embedding documents from MongoDB and scores them in Python with cosine
+similarity. Peak memory for this path is dominated by the 10000
+documents × 384-dim float vectors (~15 MiB of raw vector data) plus
+per-document metadata and the scored list. Measured peak: ~40 MiB
+additional RSS on top of the base process.

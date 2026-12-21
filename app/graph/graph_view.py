@@ -100,14 +100,24 @@ async def build_graph_view(
     nodes: list[GraphNode] = []
     total = 0
     for label in VIEW_LABELS:
-        rows, count = await repository.list_nodes_by_label(label, limit=limit_per_label)
-        total += count
-        for properties in rows:
-            if at is not None and not valid_at(properties, _as_utc(at) or at):
-                continue
-            node = to_view_node(label, properties)
-            if node is not None:
-                nodes.append(node)
+        if at is not None:
+            # Fetch all nodes, then filter by `at` before limiting
+            rows, count = await repository.list_nodes_by_label(label, limit=10000)
+            filtered = [p for p in rows if valid_at(p, _as_utc(at) or at)]
+            total += len(filtered)
+            for properties in filtered[:limit_per_label]:
+                node = to_view_node(label, properties)
+                if node is not None:
+                    nodes.append(node)
+        else:
+            rows, count = await repository.list_nodes_by_label(
+                label, limit=limit_per_label
+            )
+            total += count
+            for properties in rows:
+                node = to_view_node(label, properties)
+                if node is not None:
+                    nodes.append(node)
 
     node_ids = {node.id for node in nodes}
     relationships = await repository.list_all_relationships()
