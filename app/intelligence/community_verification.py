@@ -1,9 +1,7 @@
 """Community verification workflow for generated documents.
-
 Blueprint 2.3 / Phase 9: community members approve/reject AI-generated
 KTDs. Two of three approvals promotes trust_tier from ai_draft to verified.
 Each user can only approve once per document (ALREADY_APPROVED on repeat).
-
 API endpoints:
   GET    /documents?type=knowledge_transfer&status=ai_draft
   GET    /documents/{document_id}
@@ -16,7 +14,6 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request, Response
-from pydantic import BaseModel
 
 from app.auth.dependencies import require_auth
 from app.auth.jwt_service import AccessTokenClaims
@@ -24,7 +21,12 @@ from app.auth.repository import find_user_name_by_google_sub
 from app.database.mongo_repository import list_generated_documents
 from app.database.mongodb import get_generated_documents_collection
 from app.shared.constants import KTD_APPROVALS_REQUIRED
-from app.shared.errors import NotFoundError, OmniRAGError, ValidationError
+from app.shared.errors import (
+    NotFoundError,
+    OmniRAGError,
+    UnauthorizedError,
+    ValidationError,
+)
 from app.shared.limiter import limiter
 from app.shared.logger import get_logger
 from app.shared.schemas import (
@@ -46,21 +48,12 @@ logger = get_logger(__name__)
 _DOCUMENTS_LIMIT = 50
 
 
-class DocumentApprovalRequest(BaseModel):
-    """Request body for document approval.
-    Approval is by user ID only; no request body required."""
-
-    pass
-
-
 def _document_out(doc: dict[str, Any]) -> GeneratedDocument:
     """Map one `generated_documents` Mongo row to its response model.
-
     `_id` is the only identity a generated document has (it is not a graph
     node), and `verified_at` is only set once the KTD is promoted - hence
     the None pass-through rather than an empty string.
     """
-
     verified_at = doc.get("verified_at")
     subject_entity_id = doc.get("subject_entity_id")
     return GeneratedDocument(
@@ -83,27 +76,32 @@ async def list_documents(
     claims: _Claims,
     doc_type: str = "",
     trust_tier: str = "",
+    type: str = "",  # alias for doc_type
+    status: str = "",  # alias for trust_tier
 ) -> Envelope[DocumentsResponse]:
     """List generated documents, optionally filtered by type and trust tier.
-
     Query params:
-      - `type`: filter by doc_type (e.g. knowledge_transfer)
-      - `status`: filter by trust_tier (e.g. ai_draft, approved)
+      - `type`: filter by doc_type; alias for `doc_type`
+      - `status`: filter by trust_tier; alias for `trust_tier`
+    Old param names (`doc_type`, `trust_tier`) are kept as aliases;
+    callers using either set will continue to work.
     """
-
+    # Accept both new and old param names; old names take precedence
+    if type:
+        doc_type = type
+    if status:
+        trust_tier = status
     documents = await list_generated_documents(
         doc_type=doc_type or None,
         trust_tier=trust_tier or None,
         limit=_DOCUMENTS_LIMIT,
     )
-
     data = DocumentsResponse(documents=[_document_out(doc) for doc in documents])
     return Envelope.ok(data, request_id=request.state.request_id)
 
 
 async def _approval_out(approval: dict[str, Any]) -> DocumentApproval:
     """One approval row with the stored person name when one exists."""
-
     user_id = str(approval.get("user_id", ""))
     name = approval.get("approver_name") or await find_user_name_by_google_sub(user_id)
     return DocumentApproval(
@@ -119,7 +117,6 @@ async def get_document(
     request: Request, response: Response, claims: _Claims, document_id: str
 ) -> Envelope[DocumentDetailResponse]:
     """Full document text and approvals, so reviewers can read before approving."""
-
     collection = get_generated_documents_collection()
     doc = await collection.find_one({"_id": _parse_document_id(document_id)})
     if doc is None:
@@ -138,7 +135,6 @@ async def get_document(
 
 def _parse_document_id(document_id: str) -> Any:
     """Parse an ObjectId or raise the standard ValidationError."""
-
     from bson import ObjectId
     from bson.errors import InvalidId
 
@@ -166,7 +162,6 @@ async def _reject_duplicate(doc: dict[str, Any], claims: Any) -> None:
 
 async def _claim_candidates(claims: Any) -> set[str]:
     """Identities that may match a contributor, including the stored user name."""
-
     candidates = {
         str(value)
         for value in (
@@ -187,15 +182,18 @@ async def _claim_candidates(claims: Any) -> set[str]:
 
 async def _enforce_top3(doc: dict[str, Any], claims: Any) -> None:
     """Reject an approver who is not in the document's top-3 contributors."""
-
     subject_entity_id = doc.get("subject_entity_id", "")
     if not subject_entity_id:
-        return
+        raise UnauthorizedError(
+            "Top-3 contributors cannot be determined for this document."
+        )
     from app.database.neo4j import get_driver as _get_neo4j_driver
 
     driver = _get_neo4j_driver()
     if driver is None:
-        return
+        raise UnauthorizedError(
+            "Top-3 contributors cannot be determined for this document."
+        )
     candidates = await _claim_candidates(claims)
     async with driver.session() as session:
         result = await session.run(
@@ -209,11 +207,11 @@ async def _enforce_top3(doc: dict[str, Any], claims: Any) -> None:
         )
         top3_rows = await result.data()
     if not top3_rows:
-        return
+        raise UnauthorizedError(
+            "Top-3 contributors cannot be determined for this document."
+        )
     top_entities = {str(row.get("entity", "")) for row in top3_rows}
     if not (candidates & top_entities):
-        from app.shared.errors import UnauthorizedError
-
         raise UnauthorizedError(
             "Only the top-3 contributors may approve this document."
         )
@@ -282,6 +280,9 @@ async def approve_document(
     doc = await collection.find_one({"_id": obj_id})
     if doc is None:
         raise NotFoundError("Document not found")
+    # DENIAL: document already verified
+    if str(doc.get("trust_tier", "")) == "community_verified":
+        raise UnauthorizedError("Document is already verified.")
     user_id = claims.user_id
     await _reject_duplicate(doc, claims)
     await _enforce_top3(doc, claims)

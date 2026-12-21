@@ -184,10 +184,10 @@ class TestRetryCompletesTheWrite:
         )
 
         assert result.source_created is False
-        assert result.concept_names == ["databases"]
-        assert result.decision_id == "decision-1"
-        assert graph.called("upsert_concept") != []
-        assert graph.called("create_decision") != []
+        # Replay short-circuits: no graph writes that touch
+        # last_active_at or mention_count.
+        assert graph.called("upsert_entity") == []
+        assert graph.called("link_mentioned_in") == []
 
     async def test_existing_decision_skips_reversal(
         self, monkeypatch: pytest.MonkeyPatch

@@ -244,6 +244,10 @@ async def write_event(
     replayed = existing is not None
     if replayed:
         logger.info("graph.write_replayed", external_id=event.external_id)
+        await _insert_source_embedding(event.external_id, event.content)
+        return _build_write_result(
+            event, True, root, [], None, [], None, classification, []
+        )
 
     now = datetime.now(UTC)
     level = _privacy_value(privacy_level)

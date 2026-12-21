@@ -9,11 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import io
-import zipfile
 
 from docx import Document
 from pypdf import PdfReader
-from pypdf.errors import PdfReadError
 
 from app.shared.constants import (
     BYTES_PER_MB,
@@ -75,7 +73,8 @@ def _extract_pdf(content: bytes) -> str:
         if reader.is_encrypted:
             raise ValidationError("Encrypted PDFs are not supported.")
         pages = [(page.extract_text() or "") for page in reader.pages]
-    except PdfReadError as exc:
+    except Exception as exc:
+        # Map all parser errors (including PackageNotFoundError) to ValidationError
         raise ValidationError("PDF could not be read - file may be corrupt.") from exc
     return "\n\n".join(pages)
 
@@ -83,7 +82,8 @@ def _extract_pdf(content: bytes) -> str:
 def _extract_docx(content: bytes) -> str:
     try:
         document = Document(io.BytesIO(content))
-    except (zipfile.BadZipFile, KeyError, ValueError) as exc:
+    except Exception as exc:
+        # Map all parser errors (including PackageNotFoundError) to ValidationError
         raise ValidationError("DOCX could not be read - file may be corrupt.") from exc
     parts = [p.text for p in document.paragraphs]
     for table in document.tables:

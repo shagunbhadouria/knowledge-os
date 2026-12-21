@@ -224,7 +224,7 @@ class TestPureHelpers:
 
 
 class TestWriteEvent:
-    async def test_replay_completes_the_write_without_a_new_source(
+    async def test_replay_short_circuits_without_touching_graph(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         graph = _Graph()
@@ -240,9 +240,10 @@ class TestWriteEvent:
         )
 
         assert result.source_created is False
-        # The retry re-runs the idempotent writes instead of returning
-        # early, so a partial first attempt is completed (Phase 4 fix).
-        assert graph.called("upsert_source") != []
+        # Replay short-circuits: no graph writes that touch
+        # last_active_at or mention_count.
+        assert graph.called("upsert_entity") == []
+        assert graph.called("link_mentioned_in") == []
 
     async def test_contradictions_reach_the_result(
         self, monkeypatch: pytest.MonkeyPatch

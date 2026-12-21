@@ -103,7 +103,10 @@ def verify_slack_signature(
         return False
 
     settings = get_settings()
-    body_text = payload_body.decode("utf-8")
+    try:
+        body_text = payload_body.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
     base_string = f"{_SLACK_SIGNATURE_VERSION}:{timestamp_header}:{body_text}"
     expected_hex = hmac.new(
         settings.slack_signing_secret.encode("utf-8"),

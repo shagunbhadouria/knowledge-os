@@ -14,8 +14,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from bson import ObjectId
+from pydantic import ValidationError
 
 from app.entity_resolution import review_queue
+from app.entity_resolution.merge_undo import MergeEvent
 from app.entity_resolution.resolver import ResolutionDecision, ResolutionResult
 from app.graph.classifier import Classification, MessageType
 from app.graph.writer import GraphWriteResult
@@ -239,7 +241,7 @@ async def test_processing_twice_gives_the_same_result(
     assert _raw_events.docs[0]["processing_status"] == "excluded_private"
 
 
-async def test_unreconstructable_event_is_not_marked_processed(
+async def test_unreconstructable_event_is_marked_failed(
     _raw_events: FakeRawEventsCollection,
 ) -> None:
     raw_id = _seed(_raw_events, "x")
@@ -248,10 +250,10 @@ async def test_unreconstructable_event_is_not_marked_processed(
     with patch.object(
         pipeline, "classify_privacy", _classifier(PrivacyLevel.INTERNAL_KNOWLEDGE)
     ):
-        outcome = await _process(raw_id, stages)
+        with pytest.raises(ValidationError):
+            await _process(raw_id, stages)
 
-    assert outcome is ProcessingOutcome.CLASSIFIED
-    assert _raw_events.docs[0]["processing_status"] == "pending"
+    assert _raw_events.docs[0]["processing_status"] == "failed"
     stages[2].assert_not_awaited()
 
 
@@ -279,6 +281,30 @@ class TestDefaultAuthorResolution:
             )
 
         monkeypatch.setattr(pipeline, "resolve_entity", resolver)
+
+        # Mock record_merge to avoid Neo4j/MongoDB calls
+        async def mock_record_merge(
+            *args: Any,
+            **kwargs: Any,
+        ) -> MergeEvent:
+            from app.entity_resolution.merge_undo import MergeEvent
+
+            return MergeEvent(
+                merge_id="test-merge-id",
+                kept_canonical_name="Priya Sharma",
+                merged_canonical_name="ps2024",
+                merge_confidence=0.95,
+                resolution_stage="stage1",
+                merged_at=__import__("datetime").datetime.now(
+                    __import__("datetime").timezone.utc
+                ),
+                kept_aliases_before=[],
+                merged_aliases_before=[],
+            )
+
+        import app.entity_resolution.merge_undo as merge_undo_mod
+
+        monkeypatch.setattr(merge_undo_mod, "record_merge", mock_record_merge)
         event = UnifiedEvent.model_validate(_event_dict("hi", author="ps2024"))
 
         assert await _default_resolve_author(event) == "Priya Sharma"

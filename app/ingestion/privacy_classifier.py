@@ -201,7 +201,13 @@ async def classify_privacy(text: str) -> PrivacyLevel:
         )
         return _keyword_only(keyword_level, reason="ollama_unavailable")
     if llm_level is None:
+        _ollama_available.set(False)
         logger.warning("privacy.ollama_bad_reply_using_keywords")
+        logger.info(
+            "privacy.external_calls_skipped",
+            reason="bad_reply",
+            level=keyword_level.value,
+        )
         return _keyword_only(keyword_level, reason="bad_reply")
     level = stricter(keyword_level, llm_level)
     _log_decision(

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
+from typing import Protocol
 
 from pydantic import ValidationError
 
@@ -59,7 +60,14 @@ _FINISHED_STATES = frozenset(
 )
 
 ClassifierFn = Callable[[UnifiedEvent], Awaitable[Classification]]
-AuthorResolverFn = Callable[[UnifiedEvent], Awaitable[str | None]]
+
+
+class AuthorResolverFn(Protocol):
+    async def __call__(
+        self, event: UnifiedEvent, *, skip_llm: bool = False
+    ) -> str | None: ...
+
+
 GraphWriterFn = Callable[..., Awaitable[GraphWriteResult]]
 
 
@@ -78,7 +86,9 @@ async def _default_classify(
     )
 
 
-async def _default_resolve_author(event: UnifiedEvent) -> str | None:
+async def _default_resolve_author(
+    event: UnifiedEvent, *, skip_llm: bool = False
+) -> str | None:
     """Resolve the author to a canonical Entity name.
 
     AUTO_MERGE returns the canonical name. A REVIEW-band result is queued for
@@ -90,11 +100,20 @@ async def _default_resolve_author(event: UnifiedEvent) -> str | None:
     if not event.author:
         return None
 
-    resolution = await resolve_entity(
-        event.author, event_concepts=await extract_concepts(event)
-    )
+    concepts = await extract_concepts(event, skip_llm=skip_llm)
+    resolution = await resolve_entity(event.author, event_concepts=concepts)
     if resolution.decision is ResolutionDecision.AUTO_MERGE:
-        return resolution.matched_canonical_name or event.author
+        canonical = resolution.matched_canonical_name or event.author
+        if canonical != event.author:
+            from app.entity_resolution import merge_undo
+
+            await merge_undo.record_merge(
+                kept_canonical_name=canonical,
+                merged_canonical_name=event.author,
+                merge_confidence=resolution.confidence,
+                resolution_stage=resolution.deciding_stage.value,
+            )
+        return canonical
     if resolution.decision is ResolutionDecision.REVIEW:
         await review_queue.enqueue(resolution)
     return event.author
@@ -140,7 +159,9 @@ async def _run_stages(
         classification = await _default_classify(event, skip_llm=skip_external_calls)
     else:
         classification = await classify(event)
-    canonical_entity = await (resolve_author or _default_resolve_author)(event)
+    canonical_entity = await (resolve_author or _default_resolve_author)(
+        event, skip_llm=skip_external_calls
+    )
     if write is None:
         result = await _default_write(
             event,
@@ -151,7 +172,11 @@ async def _run_stages(
         )
     else:
         result = await write(
-            event, classification, canonical_entity, privacy_level=level.value
+            event,
+            classification,
+            canonical_entity,
+            privacy_level=level.value,
+            skip_llm=skip_external_calls,
         )
     return classification, result
 
@@ -226,12 +251,12 @@ async def process_raw_event(
     try:
         event = UnifiedEvent.model_validate(doc["normalized_event"])
     except ValidationError as exc:
-        logger.error(
-            "ingest.event_reconstruction_failed",
-            external_id=external_id,
-            error=str(exc),
+        await update_raw_event_processing_status(
+            external_id,
+            status=ProcessingState.FAILED,
+            error_message=str(exc),
         )
-        return ProcessingOutcome.CLASSIFIED
+        raise
     if skip_external_calls:
         logger.info(
             "privacy.external_calls_skipped_for_event",
