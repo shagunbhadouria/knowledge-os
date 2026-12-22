@@ -187,30 +187,26 @@ def _confidence_block(
     decisions = {i for i in ids if i.startswith("decision:")}
     # Count only real Source/Decision citations (exclude Concept-only ids).
     # Prefer sources; fall back to decisions when no source is cited.
-    source_count = max(1, len(sources or decisions))
-    verified = False
+    source_count = len(sources or decisions)
     recency_days = _recency_days(fused)
     contradiction_count = _contradiction_count(fused)
-    # Conflicting sources do not corroborate each other: a contradiction
-    # removes one supporting source before the penalty is applied.
-    supporting_sources = max(1, source_count - contradiction_count)
     # Verification state is derived from the guard result; default to False
     # when no verification state is available.
     verified = False
     breakdown = build_breakdown(
-        source_count=supporting_sources,
+        source_count=source_count,
         contradiction_count=contradiction_count,
         recency_days=recency_days,
         verified=verified,
     )
     confidence = (
         score_confidence(
-            source_count=supporting_sources,
+            source_count=source_count,
             contradiction_count=contradiction_count,
             recency_days=recency_days,
             verified=verified,
         )
-        if answer
+        if answer and citations
         else 0.0
     )
     return confidence, breakdown

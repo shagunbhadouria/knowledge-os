@@ -7,6 +7,7 @@ enabling the agent to trace causal paths through the knowledge graph.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from app.agents.tools import find_causal_chain
@@ -24,11 +25,33 @@ def decision_keywords_found(query_lower: str) -> bool:
     return any(kw in query_lower for kw in keywords)
 
 
-async def lookup_decision_by_keywords(query: str, driver: Any = None) -> str | None:
-    """Look up a Decision node from the graph by keyword matching.
+_WORD = re.compile(r"[a-z0-9]+")
+_QUERY_STOPWORDS = frozenset(
+    "why did do does we our you your the and for with that this from move "
+    "moved moving away to in on at by as an a it is are was were be or if "
+    "so i what when who how which about into use used using choose chose "
+    "chosen decide decided decision decisions make made".split()
+)
 
-    Searches real Decision nodes in Neo4j. Returns the decision's uid,
-    or None when no decision matches or no driver is available.
+
+def _query_tokens(query: str) -> set[str]:
+    return {
+        token
+        for token in _WORD.findall(query.lower())
+        if len(token) >= 3 and token not in _QUERY_STOPWORDS
+    }
+
+
+def _words(text: str) -> set[str]:
+    return set(_WORD.findall(text.lower()))
+
+
+async def lookup_decision_by_keywords(query: str, driver: Any = None) -> str | None:
+    """Look up the Decision whose statement best matches the query.
+
+    Scores every Decision by meaningful word overlap and picks the highest
+    score (newest wins a tie), instead of returning the first Decision
+    sharing any word such as "move".
     """
     if driver is None:
         try:
@@ -40,8 +63,9 @@ async def lookup_decision_by_keywords(query: str, driver: Any = None) -> str | N
     if driver is None:
         return None
 
-    q_lower = query.lower()
-    tokens = [t for t in q_lower.split() if len(t) >= 3]
+    tokens = _query_tokens(query)
+    if not tokens:
+        return None
     try:
         async with driver.session() as session:
             result = await session.run(
@@ -58,14 +82,18 @@ async def lookup_decision_by_keywords(query: str, driver: Any = None) -> str | N
         )
         return None
 
+    best_uid: str | None = None
+    best_score = 0
     for row in rows:
-        statement = str(row.get("statement") or "").lower()
+        statement = str(row.get("statement") or "")
         uid = row.get("uid")
         if uid is None:
             continue
-        if q_lower in statement or any(tok in statement for tok in tokens):
-            return str(uid)
-    return None
+        score = len(tokens & _words(statement))
+        if score > best_score:
+            best_score = score
+            best_uid = str(uid)
+    return best_uid
 
 
 async def _find_causal_chain(
@@ -85,6 +113,8 @@ async def _find_causal_chain(
                 "success": True,
                 "causal_path": chain.get("caused_concepts", []),
                 "decision_statement": chain.get("decision_statement", ""),
+                "decision": chain.get("decision", {}),
+                "superseding_decision": chain.get("superseding_decision"),
                 "node_ids": chain.get("node_ids", []),
             }
         return {
@@ -105,49 +135,149 @@ async def _find_causal_chain(
 # ---------------------------------------------------------------------------
 
 
-async def run(state: dict[str, Any], /) -> dict[str, Any]:
-    """Entry point for the CausalInferenceSpecialist.
+def _bag(item: dict[str, Any]) -> dict[str, Any]:
+    props = item.get("properties")
+    return props if isinstance(props, dict) else item
 
-    For CAUSAL queries ("why did we move to MongoDB?"):
-      1. Find Decision nodes relevant to the query
-      2. Traverse CAUSED edges from those Decisions
-      3. Return the causal path and concepts
-    """
+
+def _sentence(text: str) -> str:
+    text = text.strip()
+    if text and not text.endswith((".", "!", "?")):
+        return f"{text}."
+    return text
+
+
+def _find_reason_source(
+    decision: dict[str, Any], fused: list[dict[str, Any]]
+) -> tuple[dict[str, Any], str, str] | None:
+    source_url = str(decision.get("source_url") or "").strip()
+    statement_words = _words(str(decision.get("statement") or ""))
+    best: tuple[dict[str, Any], str, str] | None = None
+    best_score = 0
+    for item in fused:
+        node_type = str(item.get("node_type") or "")
+        node_id = str(item.get("id") or "")
+        if node_type != "Source" and not node_id.startswith("source:"):
+            continue
+        bag = _bag(item)
+        text = str(
+            item.get("text") or bag.get("content_preview") or bag.get("text") or ""
+        ).strip()
+        if not text:
+            continue
+        url = str(bag.get("url") or "").strip()
+        if source_url and url == source_url:
+            return item, text, url
+        score = len(statement_words & _words(text))
+        if score > best_score:
+            best_score = score
+            best = (item, text, url)
+    return best
+
+
+def _decision_item_id(
+    fused: list[dict[str, Any]], statement: str, uid: object
+) -> str | None:
+    target = statement.strip()
+    if isinstance(uid, str) and uid:
+        wanted = f"decision:{uid}"
+        if any(str(item.get("id")) == wanted for item in fused):
+            return wanted
+    for item in fused:
+        node_type = str(item.get("node_type") or "")
+        node_id = str(item.get("id") or "")
+        if node_type == "Decision" or node_id.startswith("decision:"):
+            if str(item.get("text") or "").strip() == target:
+                return node_id
+    return None
+
+
+def _compose_causal_answer(
+    chain_result: dict[str, Any],
+    fused: list[dict[str, Any]],
+    decision_id: str,
+) -> tuple[str, list[str]]:
+    decision = chain_result.get("decision")
+    if not isinstance(decision, dict):
+        decision = {}
+    statement = str(
+        chain_result.get("decision_statement") or decision.get("statement") or ""
+    ).strip()
+    if not statement:
+        return "", []
+    decided_by = str(decision.get("decided_by") or "").strip()
+    if decided_by:
+        sentences = [_sentence(f"{decided_by} decided: {statement}")]
+    else:
+        sentences = [_sentence(f"The decision was: {statement}")]
+    citations = [f"decision:{decision_id}"]
+    source = _find_reason_source(decision, fused)
+    if source is not None:
+        source_item, source_text, source_url = source
+        if source_url:
+            sentences.append(
+                _sentence(f"The cited source {source_url} states: {source_text}")
+            )
+        else:
+            sentences.append(_sentence(f"The cited source states: {source_text}"))
+        citations.append(str(source_item.get("id") or ""))
+    superseding = chain_result.get("superseding_decision")
+    if isinstance(superseding, dict):
+        new_statement = str(superseding.get("statement") or "").strip()
+        if new_statement:
+            new_by = str(superseding.get("decided_by") or "").strip()
+            if new_by:
+                sentences.append(
+                    _sentence(
+                        f"A later decision by {new_by} superseded it: {new_statement}"
+                    )
+                )
+            else:
+                sentences.append(
+                    _sentence(f"A later decision superseded it: {new_statement}")
+                )
+            sup_id = _decision_item_id(fused, new_statement, superseding.get("uid"))
+            if sup_id:
+                citations.append(sup_id)
+    return " ".join(sentences), [c for c in dict.fromkeys(citations) if c]
+
+
+async def _causal_traversal(state: dict[str, Any], decision_id: str) -> dict[str, Any]:
+    chain_result = await _find_causal_chain(
+        decision_id, state.get("driver"), state.get("repository")
+    )
+    fused = state.get("retrieved_context")
+    context = fused if isinstance(fused, list) else []
+    answer, citations = _compose_causal_answer(chain_result, context, decision_id)
+    return {
+        "specialist": "CausalInferenceSpecialist",
+        "mode": "causal_traversal",
+        "results": chain_result,
+        "answer": answer,
+        "citations": citations,
+    }
+
+
+async def run(state: dict[str, Any], /) -> dict[str, Any]:
+    """Entry point for the CausalInferenceSpecialist."""
     state = dict(state)
     query = state.get("query", "")
-    qt = state.get("query_type", "")
-
-    if qt != "CAUSAL":
+    if state.get("query_type", "") != "CAUSAL":
         return {
             "specialist": "CausalInferenceSpecialist",
             "mode": "not_causal",
             "results": [],
             "error": "Query type is not CAUSAL",
         }
-
-    q_lower = query.lower()
-    # Try to find a Decision related to the query using keyword matching
-    if decision_keywords_found(q_lower):
-        decision_id = await lookup_decision_by_keywords(query, state.get("driver"))
-    else:
-        decision_id = None
-
-    repository = state.get("repository")
-
+    decision_id = (
+        await lookup_decision_by_keywords(query, state.get("driver"))
+        if decision_keywords_found(query.lower())
+        else None
+    )
     if decision_id:
-        chain_result = await _find_causal_chain(
-            decision_id, state.get("driver"), repository
-        )
-        output = {
-            "specialist": "CausalInferenceSpecialist",
-            "mode": "causal_traversal",
-            "results": chain_result,
-        }
-    else:
-        output = {
-            "specialist": "CausalInferenceSpecialist",
-            "mode": "no_decision_found",
-            "results": {"success": False, "error": NO_DECISION_KEYWORDS_ERROR},
-        }
-
-    return output
+        return await _causal_traversal(state, decision_id)
+    return {
+        "specialist": "CausalInferenceSpecialist",
+        "mode": "no_decision_found",
+        "results": {"success": False, "error": NO_DECISION_KEYWORDS_ERROR},
+    }

@@ -3,7 +3,7 @@
 Reads JWT_PRIVATE_KEY from .env and prints a valid access token for
 local demo use. Not an API endpoint; no auth bypass in the app.
 
-Usage: .venv\\Scripts\\python.exe scripts/dev_token.py
+Usage: .venv/bin/python scripts/dev_token.py
 
 If JWT_PRIVATE_KEY in .env is a placeholder (contains "replace-me"),
 the script generates a temporary RSA key pair for demo purposes.
@@ -22,10 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 try:
     import jwt  # PyJWT
 except ImportError:
-    print(
-        "ERROR: PyJWT not installed. "
-        "Run: .venv\\Scripts\\python.exe -m pip install PyJWT"
-    )
+    print("ERROR: PyJWT not installed. " "Run: .venv/bin/python -m pip install PyJWT")
     sys.exit(1)
 
 

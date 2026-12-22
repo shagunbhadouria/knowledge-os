@@ -78,6 +78,8 @@ PRIVACY_SENSITIVE_KEYWORDS = (
 # key: ...), and well-known token prefixes (GitHub, Slack, AWS, Groq,
 # OpenAI-style).
 PRIVACY_SENSITIVE_PATTERNS = (
+    r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b",
+    r"\b(?:\+?1[-.\s]?)?(?:\(\d{3}\)|\d{3})[-.\s]\d{3}[-.\s]\d{4}\b",
     r"\b(?:\d[ -]?){15}\d\b",
     r"\b\d{4}\s\d{4}\s\d{4}\b",
     r"\b\d{3}-\d{2}-\d{4}\b",
@@ -249,7 +251,7 @@ KTD_CHECK_INTERVAL_SECONDS = 3600
 # every claim.
 ZERO_EVIDENCE_MESSAGE = (
     "OmniRAG could not find relevant information for this question in the "
-    "current knowledge graph"
+    "current knowledge graph. This question has been logged as a knowledge gap."
 )
 
 # Maximum characters of a retrieved node's text used as a citation excerpt.
@@ -259,6 +261,9 @@ CITATION_EXCERPT_MAX_CHARS = 200
 WEB_FALLBACK_NOTICE = (
     "I couldn't find this in your ingested documents, so I searched the web."
 )
+# A question naming a person (two capitalised words) is blocked before any
+# external web search, even when the classifier says internal_knowledge.
+WEB_FALLBACK_SENSITIVE_PATTERNS = (r"\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+\b",)
 
 # --- Slack user mapping (optional, A2) ---
 SLACK_USERS_INFO_URL = "https://slack.com/api/users.info"

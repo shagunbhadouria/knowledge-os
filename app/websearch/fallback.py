@@ -19,12 +19,19 @@ from app.ingestion.privacy_classifier import (
 from app.query.evidence_markers import parse_evidence_markers
 from app.retrieval.hallucination_guard import guard_answer
 from app.shared.constants import WEB_FALLBACK_NOTICE
+from app.shared.constants import (
+    WEB_FALLBACK_SENSITIVE_PATTERNS as _SENSITIVE_PATTERNS,
+)
 from app.shared.llm_client import LLMUnavailableError
 from app.shared.llm_client import chat_completion as chat_completion
 from app.shared.logger import get_logger
 from app.websearch.provider import WebResult, WebSearchProvider, get_provider
 
 logger = get_logger(__name__)
+
+_SENSITIVE_QUESTION_PATTERNS = tuple(
+    re.compile(pattern) for pattern in _SENSITIVE_PATTERNS
+)
 
 
 def _evidence_items(results: list[WebResult]) -> list[dict[str, Any]]:
@@ -68,6 +75,9 @@ async def _privacy_allows_search(question: str) -> bool:
     level = await classify_privacy(question)
     if level in EXCLUDED_PRIVACY_LEVELS:
         logger.info("web_fallback.blocked", reason="privacy_level", level=level.value)
+        return False
+    if any(pattern.search(question) for pattern in _SENSITIVE_QUESTION_PATTERNS):
+        logger.info("web_fallback.blocked", reason="sensitive_question")
         return False
     if not ollama_available():
         logger.info("web_fallback.blocked", reason="classifier_unavailable")

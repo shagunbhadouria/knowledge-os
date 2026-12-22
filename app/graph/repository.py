@@ -181,7 +181,8 @@ async def get_decision_by_id(
     driver = driver or get_driver()
     async with driver.session() as session:
         result = await session.run(
-            "MATCH (d:Decision {uid: $uid}) RETURN properties(d) AS props",
+            "MATCH (d:Decision) WHERE d.uid = $uid OR d.statement = $uid "
+            "RETURN properties(d) AS props LIMIT 1",
             uid=decision_id,
         )
         record = await result.single()

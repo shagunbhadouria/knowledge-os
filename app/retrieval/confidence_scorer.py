@@ -4,8 +4,9 @@ Rule R-54: pure Python, no LLM calls, no external API.
 Blueprint 8.5: "Graph-derived confidence scoring — source_count,
 recency, contradiction_count, verification_status".
 
-Computes confidence = (source_score - contradiction_penalty) *
-recency_factor * multiplier, using constants from app/shared/constants.py.
+Computes confidence = source_count_score * recency_score *
+(1 - contradiction_penalty) * verification_multiplier, using constants
+from app/shared/constants.py (Blueprint 8.5).
 
 Clamped to [0, 1].
 """
@@ -18,6 +19,13 @@ from app.shared.constants import (
     CONFIDENCE_CONTRADICTION_PENALTY_MAX,
     CONFIDENCE_CONTRADICTION_PENALTY_PER,
     CONFIDENCE_LOW_THRESHOLD,
+    CONFIDENCE_RECENCY_FRESH,
+    CONFIDENCE_RECENCY_FRESH_DAYS,
+    CONFIDENCE_RECENCY_OLDER,
+    CONFIDENCE_RECENCY_RECENT,
+    CONFIDENCE_RECENCY_RECENT_DAYS,
+    CONFIDENCE_RECENCY_STALE,
+    CONFIDENCE_RECENCY_YEAR_DAYS,
     CONFIDENCE_SOURCE_BASE,
     CONFIDENCE_SOURCE_MAX,
     CONFIDENCE_SOURCE_PER_SOURCE,
@@ -30,21 +38,19 @@ from app.shared.constants import (
 # Recency scoring (Blueprint 8.5)
 # ---------------------------------------------------------------------------
 
-# Default decay half-life for recency (days). Sources older than this
-# receive a proportional penalty; fresher sources are unaffected.
-_RECENCY_HALF_LIFE_DAYS = 365
-
 
 def _recency_factor(recency_days: int | None) -> float:
-    """Return a recency factor in (0, 1] based on days since source.
+    """Blueprint 8.5 bucket: <30d 1.0, <90d 0.85, <1y 0.70, older 0.50."""
 
-    Uses a half-life model: factor = 1.0 if recency_days is None,
-    otherwise factor = 1 / (1 + recency_days / RECENCY_HALF_LIFE_DAYS).
-    The factor approaches 0 as recency_days grows, never exactly 0.
-    """
     if recency_days is None:
-        return 1.0
-    return 1.0 / (1.0 + recency_days / _RECENCY_HALF_LIFE_DAYS)
+        return CONFIDENCE_RECENCY_FRESH
+    if recency_days < CONFIDENCE_RECENCY_FRESH_DAYS:
+        return CONFIDENCE_RECENCY_FRESH
+    if recency_days < CONFIDENCE_RECENCY_RECENT_DAYS:
+        return CONFIDENCE_RECENCY_RECENT
+    if recency_days < CONFIDENCE_RECENCY_YEAR_DAYS:
+        return CONFIDENCE_RECENCY_OLDER
+    return CONFIDENCE_RECENCY_STALE
 
 
 # ---------------------------------------------------------------------------
@@ -79,8 +85,9 @@ def score_confidence(
     """Blueprint 8.5 graph-derived confidence, clamped to [0, 1]."""
 
     confidence = (
-        (_source_score(source_count) - _contradiction_penalty(contradiction_count))
+        _source_score(source_count)
         * _recency_factor(recency_days)
+        * (1.0 - _contradiction_penalty(contradiction_count))
         * _verification_multiplier(verified)
     )
     return round(max(0.0, min(1.0, confidence)), 3)
@@ -110,9 +117,12 @@ def build_breakdown(
     confidence_breakdown field, which used to be an empty dict.
     """
 
+    recency_score = (
+        0.0 if source_count <= 0 else round(_recency_factor(recency_days), 3)
+    )
     return {
         "source_count": source_count,
-        "recency_score": round(_recency_factor(recency_days), 3),
+        "recency_score": recency_score,
         "contradiction_penalty": round(
             min(
                 CONFIDENCE_CONTRADICTION_PENALTY_MAX,

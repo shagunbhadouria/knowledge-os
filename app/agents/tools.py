@@ -38,6 +38,30 @@ class ExpertRepository(Protocol):
 # 1. find_causal_chain
 
 
+def _causal_tool_result(
+    decision: dict[str, Any],
+    caused_concepts: list[dict[str, Any]],
+    superseding: dict[str, Any] | None,
+) -> ToolResult:
+    node_ids: list[str] = [str(decision.get("uid") or "")]
+    if superseding is not None:
+        sup_uid = superseding.get("uid")
+        if sup_uid is not None and str(sup_uid) not in node_ids:
+            node_ids.append(str(sup_uid))
+    for concept in caused_concepts:
+        cid = concept.get("id") or concept.get("uid")
+        if cid is not None and str(cid) not in node_ids:
+            node_ids.append(str(cid))
+    return {
+        "success": True,
+        "decision_statement": decision.get("statement", ""),
+        "decision": decision,
+        "superseding_decision": superseding,
+        "caused_concepts": caused_concepts,
+        "node_ids": [nid for nid in node_ids if nid],
+    }
+
+
 async def find_causal_chain(
     decision_id: str,
     *,
@@ -66,18 +90,11 @@ async def find_causal_chain(
             }
 
         caused_concepts = await repository.get_causal_chain(decision_id)
-        node_ids: list[str] = [decision_id]
-        for c in caused_concepts:
-            cid = c.get("id") or c.get("uid")
-            if cid is not None and str(cid) not in node_ids:
-                node_ids.append(str(cid))
-
-        return {
-            "success": True,
-            "decision_statement": decision.get("statement", ""),
-            "caused_concepts": caused_concepts,
-            "node_ids": node_ids,
-        }
+        superseding: dict[str, Any] | None = None
+        superseded_by = decision.get("superseded_by")
+        if isinstance(superseded_by, str) and superseded_by:
+            superseding = await repository.get_decision_by_id(superseded_by)
+        return _causal_tool_result(decision, caused_concepts, superseding)
     except Exception as exc:  # noqa: BLE001
         return {
             "success": False,

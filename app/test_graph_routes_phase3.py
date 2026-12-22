@@ -260,7 +260,7 @@ async def test_get_node_returns_node_detail_when_found(
     assert body["sources"] == ["gh-commit-1"]
     assert body["confidence_breakdown"] == {
         "source_count": 1,
-        "recency_score": 0.973,
+        "recency_score": 1.0,
         "contradiction_penalty": 0.15,
         "verification_bonus": 0.0,
     }

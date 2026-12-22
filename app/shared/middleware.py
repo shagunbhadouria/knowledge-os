@@ -208,6 +208,14 @@ async def _handle_rate_limit_exceeded(
     return response
 
 
+async def _handle_value_error(request: Request, exc: ValueError) -> JSONResponse:
+    """Neo4j's driver wraps DNS failures in ValueError; map only that to 503."""
+
+    if str(exc).startswith("Cannot resolve address "):
+        return await _handle_dependency_outage(request, exc)
+    return await _handle_unexpected_error(request, exc)
+
+
 async def _handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
     request_id = getattr(request.state, "request_id", None)
     # Full detail goes to the internal log only — never to the client
@@ -260,4 +268,5 @@ def install_error_handlers(app: FastAPI) -> None:
     app.exception_handler(RedisTimeoutError)(_handle_dependency_outage)
     app.exception_handler(ServiceUnavailable)(_handle_dependency_outage)
     app.exception_handler(SessionExpired)(_handle_dependency_outage)
+    app.exception_handler(ValueError)(_handle_value_error)
     app.exception_handler(Exception)(_handle_unexpected_error)

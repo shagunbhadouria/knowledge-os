@@ -18,15 +18,29 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir -r requirements.txt
 
+# Bake the locked fastembed model into the image so production never needs
+# outbound HuggingFace access at startup (Blueprint 2.2 / Phase 6). The
+# model name comes from the same constant the runtime uses (R-101).
+FROM builder AS model-cache
+
+ENV FASTEMBED_CACHE_PATH=/opt/fastembed_cache
+
+COPY app ./app
+RUN python -c "from app.shared.constants import EMBEDDING_MODEL_NAME; from fastembed import TextEmbedding; TextEmbedding(model_name='sentence-transformers/' + EMBEDDING_MODEL_NAME, cache_dir='/opt/fastembed_cache')" \
+    && test -d /opt/fastembed_cache
+
 FROM python:3.12-slim AS production
 
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 ENV PATH="/opt/venv/bin:$PATH"
+ENV FASTEMBED_CACHE_PATH=/opt/fastembed_cache
+ENV HF_HUB_OFFLINE=1
 
 WORKDIR /app
 
 COPY --from=builder /opt/venv /opt/venv
+COPY --from=model-cache /opt/fastembed_cache /opt/fastembed_cache
 COPY app ./app
 
 EXPOSE 3001

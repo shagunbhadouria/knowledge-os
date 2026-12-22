@@ -91,7 +91,7 @@ def test_contradiction_penalty_lowers_confidence_and_source_count() -> None:
 
     assert result["confidence_breakdown"]["source_count"] == 1
     assert result["confidence_breakdown"]["contradiction_penalty"] == 0.15
-    assert result["confidence"] == 0.45
+    assert result["confidence"] == 0.51
     agreed = build_answer(
         fused=[source],
         query_type="FACTUAL",
