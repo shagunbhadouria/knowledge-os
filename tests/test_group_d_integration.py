@@ -217,8 +217,9 @@ async def test_d1_contradiction_links_both_sources_and_lowers_confidence() -> No
     confidence_after = float(after.json()["data"]["confidence"])
 
     assert confidence_before == 0.6
-    # One cited source minus one contradiction penalty (0.6 - 0.15).
-    assert confidence_after == 0.45
+    # Blueprint 8.5: source score (0.4 + 2*0.2 = 0.8) times
+    # (1 - contradiction penalty 0.15) = 0.68.
+    assert confidence_after == 0.68
     assert confidence_after < confidence_before
     assert confidence_after < score_confidence(source_count=2)
 
