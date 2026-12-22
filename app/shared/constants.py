@@ -94,6 +94,9 @@ GRAPH_EXPANSION_TOP_N_RESULTS = 5
 # documents") do not reach the LLM. Chosen from eval-baseline analysis:
 # answerable queries top vector similarity >= 0.6268, irrelevant queries
 # top similarity = 0.3056 and top bm25 = 0.4364; 0.5 separates both.
+# Applied to vector similarity (Atlas and in-process paths) and to BM25
+# hits, which must also share a non-stopword query term (app/retrieval/
+# bm25.py): Lucene's OR query otherwise matches filler words only.
 RETRIEVAL_MIN_SCORE = 0.5
 
 # --- Confidence scoring (Blueprint 8.5) ---

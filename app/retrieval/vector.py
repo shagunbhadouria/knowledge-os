@@ -178,7 +178,13 @@ async def vector_search(
 
     atlas_results = await _atlas_vector_search(collection, query_vector, top_k)
     if atlas_results:
-        return atlas_results
+        # Atlas can return any cosine score; apply the same relevance floor
+        # the in-process fallback uses so both paths abstain alike.
+        atlas_results = [
+            item for item in atlas_results if item["score"] >= RETRIEVAL_MIN_SCORE
+        ]
+        if atlas_results:
+            return atlas_results
 
     return await _fallback_vector_search(collection, query_vector, top_k)
 
