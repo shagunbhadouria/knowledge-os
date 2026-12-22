@@ -190,18 +190,23 @@ def _confidence_block(
     source_count = len(sources or decisions)
     recency_days = _recency_days(fused)
     contradiction_count = _contradiction_count(fused)
+    # Conflicting sources do not corroborate each other: count only the
+    # agreeing sources in source_count_score, then apply the penalty factor.
+    supporting_sources = (
+        max(1, source_count - contradiction_count) if source_count > 0 else 0
+    )
     # Verification state is derived from the guard result; default to False
     # when no verification state is available.
     verified = False
     breakdown = build_breakdown(
-        source_count=source_count,
+        source_count=supporting_sources,
         contradiction_count=contradiction_count,
         recency_days=recency_days,
         verified=verified,
     )
     confidence = (
         score_confidence(
-            source_count=source_count,
+            source_count=supporting_sources,
             contradiction_count=contradiction_count,
             recency_days=recency_days,
             verified=verified,

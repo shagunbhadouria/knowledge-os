@@ -266,6 +266,35 @@ def test_blueprint_confidence_formula_and_recency_buckets() -> None:
     assert build_breakdown(source_count=1, recency_days=365)["recency_score"] == 0.50
 
 
+def test_contradiction_counts_only_agreeing_sources_in_confidence() -> None:
+    fused = [
+        {
+            "id": "concept:payments",
+            "text": "payments",
+            "properties": {"contradiction_count": 1},
+        },
+        {"id": "source:a", "text": "we use PostgreSQL for payments"},
+        {"id": "source:b", "text": "we use MongoDB for payments"},
+    ]
+    result = build_answer(
+        fused=fused,
+        query_type="FACTUAL",
+        agents_used=[],
+        llm_answer=("we use PostgreSQL for payments. we use MongoDB for payments."),
+    )
+
+    assert result["confidence_breakdown"]["source_count"] == 1
+    assert result["confidence_breakdown"]["contradiction_penalty"] == 0.15
+    assert result["confidence"] == 0.51
+    agreed = build_answer(
+        fused=[fused[1]],
+        query_type="FACTUAL",
+        agents_used=[],
+        llm_answer="we use PostgreSQL for payments",
+    )
+    assert result["confidence"] < agreed["confidence"]
+
+
 # ---------------------------------------------------------------------------
 # c. Abstention breakdown and knowledge-gap message/logging
 # ---------------------------------------------------------------------------
