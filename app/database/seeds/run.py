@@ -183,54 +183,6 @@ async def _write_nodes(session: Any) -> None:
     logger.info("seed.questions_written", count=len(QUESTIONS))
 
 
-async def _write_embeddings() -> None:
-    """Insert concept embeddings that do not exist yet (DEBT-008)."""
-    from app.database.mongo_repository import (
-        insert_embedding,
-    )
-    from app.entity_resolution.stage2_semantic import get_embedding_model
-
-    for concept in CONCEPTS:
-        cn = concept["name"]
-        v = get_embedding_model().encode(cn, normalize_embeddings=True).tolist()
-        await insert_embedding(
-            raw_event_id=concept.get("external_id", "seed"),
-            neo4j_node_id=f"concept:{cn}",
-            node_type="Concept",
-            content_text=cn,
-            embedding=v,
-        )
-    from app.shared.node_ids import decision_uid_for_statement
-
-    for decision in DECISIONS:
-        uid = decision_uid_for_statement(decision["statement"])
-        v = (
-            get_embedding_model()
-            .encode(decision["statement"], normalize_embeddings=True)
-            .tolist()
-        )
-        await insert_embedding(
-            raw_event_id="seed",
-            neo4j_node_id=f"decision:{uid}",
-            node_type="Decision",
-            content_text=decision["statement"],
-            embedding=v,
-        )
-    for source in SOURCES:
-        v = (
-            get_embedding_model()
-            .encode(source["content_preview"], normalize_embeddings=True)
-            .tolist()
-        )
-        await insert_embedding(
-            raw_event_id=source["external_id"],
-            neo4j_node_id=f"source:{source['external_id']}",
-            node_type="Source",
-            content_text=source["content_preview"],
-            embedding=v,
-        )
-
-
 async def _write_links(session: Any) -> None:
     """Write CAUSED, SUPERSEDES and EXPERTISE_IN links."""
     for statement, concept_name in _CAUSAL_LINKS:
@@ -280,9 +232,11 @@ async def run_seed(driver: AsyncDriver | None = None) -> None:
     driver = driver or get_driver()
     await apply_schema(driver)
     logger.info("seed.schema_applied")
+    from app.database.seeds.embeddings import write_seed_embeddings
+
     async with driver.session() as session:
         await _write_nodes(session)
-        await _write_embeddings()
+        await write_seed_embeddings()
         await _write_links(session)
     try:
         from app.database.seeds.ktd_docs import seed_ktd_documents

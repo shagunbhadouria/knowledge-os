@@ -55,6 +55,9 @@ async def _clean_phase5_state(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
     """Empty raw_events + both streams, recreate index/group, and make
     Ollama unreachable. Runs before every test in this file."""
 
+    from tests.conftest import require_destructive_tests_allowed
+
+    require_destructive_tests_allowed()
     limiter.reset()
     monkeypatch.setattr(
         privacy_classifier,

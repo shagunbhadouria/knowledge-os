@@ -13,9 +13,25 @@ how it reached every test in the single original file.
 
 from __future__ import annotations
 
+import os
+
 import pytest
 from app.database import neo4j
 from app.shared.limiter import limiter
+
+# Integration fixtures wipe Neo4j, MongoDB and Redis. They must never do
+# that unless the caller explicitly opts in (CI and isolated make targets).
+DESTRUCTIVE_TESTS_ENV = "OMNIRAG_ALLOW_DESTRUCTIVE_TESTS"
+
+
+def require_destructive_tests_allowed() -> None:
+    """Refuse destructive cleanup unless the opt-in variable is set to 1."""
+
+    if os.environ.get(DESTRUCTIVE_TESTS_ENV) != "1":
+        raise RuntimeError(
+            "Refusing to wipe integration test databases: set "
+            f"{DESTRUCTIVE_TESTS_ENV}=1 for an isolated test stack."
+        )
 
 
 @pytest.fixture(autouse=True)
@@ -30,6 +46,8 @@ async def _clean_integration_state(request: pytest.FixtureRequest) -> None:
     limiter.reset()
     if not request.node.get_closest_marker("integration"):
         return
+
+    require_destructive_tests_allowed()
 
     from app.config import get_settings
 

@@ -1,0 +1,23 @@
+# Override for the isolated eval/test project (make eval, make test-integration).
+# No host ports and no fixed container names, so it never conflicts with or
+# touches the developer dev stack. Volumes stay project-scoped
+# (omnirag-eval_* or omnirag-test_*).
+services:
+  omnirag-api:
+    container_name: !reset null
+    ports: !reset []
+    environment:
+      MONGODB_URI: mongodb://mongodb:27017/omnirag_eval_test?directConnection=true
+      NODE_ENV: test
+  mongodb:
+    container_name: !reset null
+    ports: !reset []
+  neo4j:
+    container_name: !reset null
+    ports: !reset []
+  redis:
+    container_name: !reset null
+    ports: !reset []
+  ollama:
+    container_name: !reset null
+    ports: !reset []

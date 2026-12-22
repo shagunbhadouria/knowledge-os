@@ -46,6 +46,9 @@ _NOW = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 async def _clean_phase6_state() -> AsyncIterator[None]:
     """Empty the graph and both Phase 6 collections before each test."""
 
+    from tests.conftest import require_destructive_tests_allowed
+
+    require_destructive_tests_allowed()
     driver = neo4j.get_driver()
     async with driver.session() as session:
         await session.run("MATCH (n) DETACH DELETE n")

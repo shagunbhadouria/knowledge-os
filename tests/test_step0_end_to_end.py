@@ -56,6 +56,9 @@ async def _clean_step0_state(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[N
     same path production uses (Blueprint 5.1).
     """
 
+    from tests.conftest import require_destructive_tests_allowed
+
+    require_destructive_tests_allowed()
     limiter.reset()
     monkeypatch.setattr(
         privacy_classifier,

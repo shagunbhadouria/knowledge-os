@@ -254,6 +254,7 @@ jobs:
       LOG_LEVEL: INFO
       PORT: "3001"
       NODE_ENV: test
+      OMNIRAG_ALLOW_DESTRUCTIVE_TESTS: "1"
 
     steps:
       - name: Checkout

@@ -1,4 +1,8 @@
-.PHONY: dev test test-integration lint seed migrate build pull-models demo-reset
+.PHONY: dev test test-integration eval lint seed migrate build pull-models demo-reset
+
+# Isolated compose projects: no host ports, fixed container names reset, and
+# project-scoped volumes in docker-compose.eval.yml.
+COMPOSE_EVAL := docker compose -p omnirag-eval -f docker-compose.yml -f docker-compose.eval.yml
 
 dev:
 	docker compose up --build
@@ -7,12 +11,23 @@ test:
 	docker compose run --rm omnirag-api pytest -m "not integration"
 
 test-integration:
-	docker compose run --rm omnirag-api pytest -m integration
+	@set -e; \
+	trap '$(COMPOSE_EVAL) down -v --remove-orphans >/dev/null 2>&1 || true' EXIT; \
+	$(COMPOSE_EVAL) up -d --wait mongodb neo4j redis; \
+	$(COMPOSE_EVAL) run --rm --no-deps omnirag-api python -m scripts.provision_test_stack; \
+	$(COMPOSE_EVAL) run --rm --no-deps -e OMNIRAG_ALLOW_DESTRUCTIVE_TESTS=1 omnirag-api pytest -m integration
+
+eval:
+	@set -e; \
+	trap '$(COMPOSE_EVAL) down -v --remove-orphans >/dev/null 2>&1 || true' EXIT; \
+	$(COMPOSE_EVAL) up -d --wait mongodb neo4j redis; \
+	$(COMPOSE_EVAL) run --rm --no-deps omnirag-api python -m scripts.load_eval_corpus; \
+	$(COMPOSE_EVAL) run --rm --no-deps omnirag-api python scripts/eval_rag.py
 
 lint:
-	docker compose run --rm omnirag-api ruff check app tests conftest.py
-	docker compose run --rm omnirag-api ruff format --check app tests conftest.py
-	docker compose run --rm omnirag-api mypy app
+	docker compose run --rm omnirag-api ruff check .
+	docker compose run --rm omnirag-api ruff format --check .
+	docker compose run --rm omnirag-api mypy --strict --explicit-package-bases .
 
 seed:
 	docker compose run --rm omnirag-api python -m app.database.seeds

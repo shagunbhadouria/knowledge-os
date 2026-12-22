@@ -52,6 +52,9 @@ async def _clean_group_d_state(
 ) -> AsyncIterator[None]:
     """Empty raw events, streams and graph; force the keyword privacy path."""
 
+    from tests.conftest import require_destructive_tests_allowed
+
+    require_destructive_tests_allowed()
     limiter.reset()
     monkeypatch.setattr(
         privacy_classifier,

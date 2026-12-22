@@ -1,0 +1,21 @@
+{
+  "node_counts": {
+    "Concept": 16,
+    "Decision": 6,
+    "Source": 14,
+    "Entity": 4,
+    "Question": 2,
+    "Contradiction": 2
+  },
+  "expected_node_ids": [
+    "concept:NATS",
+    "concept:Redis",
+    "concept:Slack notifications",
+    "decision:34f52508ebdb54b788fbc799a3117d8c",
+    "decision:6f8a012476c15ed097a3d8d4eeaa05ea",
+    "decision:71fe9f10730a525e8c76311e7ebc624c",
+    "decision:7f58f8e302015e6aa007edad50320a5d",
+    "decision:8be25ab8642d5bf796ed892e79b3a308",
+    "source:seed-pr-203"
+  ]
+}

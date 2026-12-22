@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import math
 import os
 import sys
@@ -31,6 +32,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app.query.service import process_query
 from app.shared.constants import ZERO_EVIDENCE_MESSAGE
 from tests.data.eval_queries import ALL_QUERIES, EvalQuery
+
+from scripts.eval_corpus import (
+    CorpusMismatchError,
+    live_node_counts,
+    load_corpus_fingerprint,
+    verify_corpus,
+)
 
 # Cypher used to count live corpus nodes for the baseline report. Kept as a
 # module-level constant so the long string stays within the line limit.
@@ -249,54 +257,15 @@ async def _retriever(question: str) -> dict[str, Any]:
     return await process_query(question)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="OmniRAG eval harness")
-    parser.add_argument(
-        "--baseline",
-        metavar="PATH",
-        default=None,
-        help="Path to write baseline markdown. Omit for dry run.",
-    )
-    parser.add_argument(
-        "--queries",
-        metavar="N",
-        type=int,
-        default=None,
-        help="Limit number of queries to run (default: all)",
-    )
-    args = parser.parse_args()
+def _write_baseline(
+    *,
+    report: EvalReport,
+    corpus_size: int,
+    baseline_path: str,
+) -> None:
+    """Write the eval report to the requested baseline path."""
 
-    eval_set = ALL_QUERIES
-    if args.queries is not None:
-        eval_set = ALL_QUERIES[: args.queries]
-
-    report = asyncio.run(run_eval(_retriever, eval_set=eval_set))
-
-    _print_report(report)
-
-    # Read live corpus counts from Neo4j
-    try:
-        from app.database.neo4j import get_driver
-
-        driver = get_driver()
-
-        async def _count() -> int:
-            async with driver.session() as session:
-                r = await session.run(CORPUS_COUNT_QUERY)
-                row = await r.single()
-                return int(row["c"]) if row else 0
-
-        corpus_size = asyncio.run(_count())
-    except Exception:
-        corpus_size = 0
-
-    if args.baseline is None:
-        print("Dry run: no baseline written. Pass --baseline PATH to write.")
-        return
-
-    baseline_path = args.baseline
     Path(baseline_path).parent.mkdir(parents=True, exist_ok=True)
-
     baseline_lines: list[str] = [
         "# OmniRAG Eval Baseline",
         "",
@@ -332,10 +301,70 @@ def main() -> None:
             f"P@3 hits={hits}/{expected_count if expected_count else 0}"
             f"latency={r.latency_ms:.1f}ms, answer={ans}",
         )
-    baseline_md = "\n".join(baseline_lines) + "\n"
-
-    Path(baseline_path).write_text(baseline_md)
+    Path(baseline_path).write_text("\n".join(baseline_lines) + "\n")
     print(f"\nBaseline written to {baseline_path}")
+
+
+async def _run(args: argparse.Namespace) -> int:
+    from app.database.neo4j import close_driver, get_driver
+
+    driver = get_driver()
+    try:
+        await verify_corpus(driver)
+        counts = await live_node_counts(driver)
+    except CorpusMismatchError as exc:
+        print(f"Refusing to run eval: {exc}")
+        await close_driver()
+        return 1
+
+    eval_set = ALL_QUERIES
+    if args.queries is not None:
+        eval_set = ALL_QUERIES[: args.queries]
+    report = await run_eval(_retriever, eval_set=eval_set)
+    _print_report(report)
+    print(f"Corpus counts: {json.dumps(counts, sort_keys=True)}")
+
+    if args.baseline is None:
+        print("Dry run: no baseline written. Pass --baseline PATH to write.")
+        await close_driver()
+        return 0
+
+    corpus_size = sum(
+        counts.get(label, 0) for label in ("Concept", "Decision", "Source")
+    )
+    _write_baseline(
+        report=report, corpus_size=corpus_size, baseline_path=str(args.baseline)
+    )
+    await close_driver()
+    return 0
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="OmniRAG eval harness")
+    parser.add_argument(
+        "--baseline",
+        metavar="PATH",
+        default=None,
+        help="Path to write baseline markdown. Omit for dry run.",
+    )
+    parser.add_argument(
+        "--queries",
+        metavar="N",
+        type=int,
+        default=None,
+        help="Limit number of queries to run (default: all)",
+    )
+    args = parser.parse_args()
+    raise SystemExit(asyncio.run(_run(args)))
+
+
+__all__ = [
+    "CorpusMismatchError",
+    "live_node_counts",
+    "load_corpus_fingerprint",
+    "run_eval",
+    "verify_corpus",
+]
 
 
 if __name__ == "__main__":
