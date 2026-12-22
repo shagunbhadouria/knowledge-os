@@ -99,6 +99,17 @@ GRAPH_EXPANSION_TOP_N_RESULTS = 5
 # bm25.py): Lucene's OR query otherwise matches filler words only.
 RETRIEVAL_MIN_SCORE = 0.5
 
+# --- Vector score scale ---
+# Atlas `$vectorSearch` cosine scores are shifted to [0, 1]:
+#   atlas_score = (1 + cosine) / 2
+# The in-process cosine path returns raw cosine in [-1, 1]. Both paths are
+# compared on the raw cosine scale, so an Atlas score is converted back
+# before RETRIEVAL_MIN_SCORE is applied:
+#   cosine = ATLAS_SCORE_TO_COSINE_SCALE * atlas_score
+#            + ATLAS_SCORE_TO_COSINE_OFFSET
+ATLAS_SCORE_TO_COSINE_SCALE = 2.0
+ATLAS_SCORE_TO_COSINE_OFFSET = -1.0
+
 # --- Confidence scoring (Blueprint 8.5) ---
 CONFIDENCE_SOURCE_BASE = 0.4
 CONFIDENCE_SOURCE_PER_SOURCE = 0.2

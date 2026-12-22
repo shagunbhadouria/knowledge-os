@@ -21,6 +21,7 @@ from typing import Any, cast
 
 import pytest
 from app.query.answer import build_answer
+from app.retrieval import node_existence as node_existence_module
 from app.retrieval import vector as vector_module
 from app.retrieval.bm25 import bm25_search
 from app.retrieval.rrf import fuse_rrf
@@ -42,6 +43,8 @@ _ZEPHYR_PREVIEW = (
     "Redis command volume by batching reads and using a sixty second reclaim "
     "interval. The team measured production memory before ch"
 )
+_ZEPHYR_NODE_ID = f"source:{_ZEPHYR_ID}"
+_AURORA_MESH_NODE_ID = f"source:{_AURORA_MESH_ID}"
 _AURORA_MESH_PREVIEW = (
     "AuroraMesh records immutable telemetry summaries for DEP-2 memory "
     "validation. The service batches embeddings with ONNX Runtime and keeps "
@@ -106,6 +109,55 @@ class _FakeCollection:
 
     def find(self, query: dict[str, Any]) -> _FakeCursor:
         return _FakeCursor([])
+
+
+_LABEL_PREFIX = {"Concept": "concept", "Decision": "decision", "Source": "source"}
+
+
+class _FakeExistenceSession:
+    """Answers the node-existence query from a fixed set of node ids."""
+
+    def __init__(self, existing_ids: set[str]) -> None:
+        self._existing_ids = existing_ids
+
+    async def __aenter__(self) -> _FakeExistenceSession:
+        return self
+
+    async def __aexit__(self, *exc: object) -> bool:
+        return False
+
+    async def run(self, cypher: str, **params: Any) -> _FakeResult:
+        prefix = next(
+            (
+                prefix
+                for label, prefix in _LABEL_PREFIX.items()
+                if f":{label})" in cypher
+            ),
+            None,
+        )
+        values = params.get("values", [])
+        rows = [
+            {"value": value}
+            for value in values
+            if prefix is not None and f"{prefix}:{value}" in self._existing_ids
+        ]
+        return _FakeResult(rows)
+
+
+class _FakeExistenceDriver:
+    def __init__(self, existing_ids: set[str]) -> None:
+        self._existing_ids = existing_ids
+
+    def session(self) -> _FakeExistenceSession:
+        return _FakeExistenceSession(self._existing_ids)
+
+
+class _RecordingLogger:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, dict[str, Any]]] = []
+
+    def warning(self, event: str, **fields: Any) -> None:
+        self.events.append((event, fields))
 
 
 def _answer_for(
@@ -178,8 +230,8 @@ async def test_out_of_scope_low_vector_scores_abstain(
         return [0.0] * EMBEDDING_DIMENSIONS
 
     documents = [
-        _atlas_document(_ZEPHYR_ID, _ZEPHYR_PREVIEW, 0.3056),
-        _atlas_document(_AURORA_MESH_ID, _AURORA_MESH_PREVIEW, 0.2811),
+        _atlas_document(_ZEPHYR_NODE_ID, _ZEPHYR_PREVIEW, 0.3056),
+        _atlas_document(_AURORA_MESH_NODE_ID, _AURORA_MESH_PREVIEW, 0.2811),
     ]
     monkeypatch.setattr(vector_module, "async_embed_text", fake_embed_text)
     monkeypatch.setattr(
@@ -209,7 +261,7 @@ async def test_out_of_scope_bm25_plus_low_vector_scores_abstain(
             }
         ),
     )
-    documents = [_atlas_document(_AURORA_MESH_ID, _AURORA_MESH_PREVIEW, 0.3056)]
+    documents = [_atlas_document(_AURORA_MESH_NODE_ID, _AURORA_MESH_PREVIEW, 0.3056)]
     monkeypatch.setattr(vector_module, "async_embed_text", fake_embed_text)
     monkeypatch.setattr(
         vector_module, "get_embeddings_collection", lambda: _FakeCollection(documents)
@@ -260,12 +312,17 @@ async def test_answerable_vector_score_above_floor_is_kept(
         "We decided to switch auth from server sessions to JWT because "
         "cookies kept breaking"
     )
-    documents = [
-        _atlas_document("decision:8be25ab8642d5bf796ed892e79b3a308", text, 0.6356)
-    ]
+    node_id = "decision:8be25ab8642d5bf796ed892e79b3a308"
+    # Atlas score (1 + raw cosine) / 2 for raw cosine 0.6356.
+    documents = [_atlas_document(node_id, text, 0.8178)]
     monkeypatch.setattr(vector_module, "async_embed_text", fake_embed_text)
     monkeypatch.setattr(
         vector_module, "get_embeddings_collection", lambda: _FakeCollection(documents)
+    )
+    monkeypatch.setattr(
+        node_existence_module,
+        "get_driver",
+        lambda: _FakeExistenceDriver({node_id}),
     )
 
     vector_results = await vector_search(
@@ -274,3 +331,108 @@ async def test_answerable_vector_score_above_floor_is_kept(
 
     assert vector_results
     assert _answer_for([], vector_results) != ZERO_EVIDENCE_MESSAGE
+
+
+@pytest.mark.asyncio
+async def test_atlas_shifted_unrelated_cosine_score_abstains(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Atlas cosine score (1 + cosine) / 2: raw cosine 0.2 -> score 0.6."""
+
+    async def fake_embed_text(text: str) -> list[float]:
+        return [0.0] * EMBEDDING_DIMENSIONS
+
+    documents = [_atlas_document(_ZEPHYR_NODE_ID, _ZEPHYR_PREVIEW, 0.6)]
+    monkeypatch.setattr(vector_module, "async_embed_text", fake_embed_text)
+    monkeypatch.setattr(
+        vector_module, "get_embeddings_collection", lambda: _FakeCollection(documents)
+    )
+    monkeypatch.setattr(
+        node_existence_module,
+        "get_driver",
+        lambda: _FakeExistenceDriver({_ZEPHYR_NODE_ID}),
+    )
+
+    vector_results = await vector_search("What is the capital of France?", top_k=10)
+
+    assert _answer_for([], vector_results) == ZERO_EVIDENCE_MESSAGE
+
+
+@pytest.mark.asyncio
+async def test_atlas_shifted_relevant_cosine_score_is_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Atlas cosine score (1 + cosine) / 2: raw cosine 0.7 -> score 0.85."""
+
+    async def fake_embed_text(text: str) -> list[float]:
+        return [0.0] * EMBEDDING_DIMENSIONS
+
+    node_id = "decision:8be25ab8642d5bf796ed892e79b3a308"
+    text = (
+        "We decided to switch auth from server sessions to JWT because "
+        "cookies kept breaking"
+    )
+    documents = [_atlas_document(node_id, text, 0.85)]
+    monkeypatch.setattr(vector_module, "async_embed_text", fake_embed_text)
+    monkeypatch.setattr(
+        vector_module, "get_embeddings_collection", lambda: _FakeCollection(documents)
+    )
+    monkeypatch.setattr(
+        node_existence_module,
+        "get_driver",
+        lambda: _FakeExistenceDriver({node_id}),
+    )
+
+    vector_results = await vector_search(
+        "What auth method replaced session cookies?", top_k=10
+    )
+
+    assert vector_results
+    assert vector_results[0]["score"] == pytest.approx(0.7)
+    assert _answer_for([], vector_results) != ZERO_EVIDENCE_MESSAGE
+
+
+@pytest.mark.asyncio
+async def test_vector_hit_without_neo4j_node_is_dropped_and_logged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_embed_text(text: str) -> list[float]:
+        return [0.0] * EMBEDDING_DIMENSIONS
+
+    orphan_id = "decision:doesnotexist000000000000000000"
+    text = (
+        "We decided to switch auth from server sessions to JWT because "
+        "cookies kept breaking"
+    )
+    documents = [
+        _atlas_document(_ZEPHYR_NODE_ID, _ZEPHYR_PREVIEW, 0.85),
+        _atlas_document(orphan_id, text, 0.85),
+    ]
+    recording_logger = _RecordingLogger()
+    monkeypatch.setattr(vector_module, "async_embed_text", fake_embed_text)
+    monkeypatch.setattr(
+        vector_module, "get_embeddings_collection", lambda: _FakeCollection(documents)
+    )
+    monkeypatch.setattr(
+        node_existence_module,
+        "get_driver",
+        lambda: _FakeExistenceDriver({_ZEPHYR_NODE_ID}),
+    )
+    monkeypatch.setattr(node_existence_module, "logger", recording_logger)
+
+    vector_results = await vector_search("What is the capital of France?", top_k=10)
+
+    assert [item["id"] for item in vector_results] == [_ZEPHYR_NODE_ID]
+    assert any(
+        event == "retrieval.vector_orphan_dropped"
+        and fields.get("node_id") == orphan_id
+        for event, fields in recording_logger.events
+    )
+    payload = build_answer(
+        fused=fuse_rrf([], vector_results),
+        query_type="FACTUAL",
+        agents_used=["retrieval-hybrid"],
+        llm_answer=None,
+    )
+    cited = [citation["source_id"] for citation in payload["citations"]]
+    assert orphan_id not in cited

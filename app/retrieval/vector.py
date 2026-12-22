@@ -15,8 +15,11 @@ from typing import Any
 
 from app.database.mongodb import get_embeddings_collection
 from app.entity_resolution.stage2_semantic import async_embed_text, cosine
+from app.retrieval.node_existence import drop_missing_nodes
 from app.retrieval.results import make_item
 from app.shared.constants import (
+    ATLAS_SCORE_TO_COSINE_OFFSET,
+    ATLAS_SCORE_TO_COSINE_SCALE,
     EMBEDDING_DIMENSIONS,
     EMBEDDING_MODEL_NAME,
     EMBEDDING_MODEL_VERSION,
@@ -32,6 +35,12 @@ def _cosine_similarity(a: Any, b: Any) -> float:
     """Cosine similarity between two vectors (any sequence of numbers)."""
 
     return cosine(list(a), list(b))
+
+
+def _atlas_score_to_cosine(score: float) -> float:
+    """Convert an Atlas cosine score ((1 + cosine) / 2) to raw cosine."""
+
+    return ATLAS_SCORE_TO_COSINE_SCALE * score + ATLAS_SCORE_TO_COSINE_OFFSET
 
 
 def _usable_embedding(vector: Any, node_id: Any, text: Any) -> bool:
@@ -101,7 +110,7 @@ async def _atlas_vector_search(
                     node_id=str(node_id),
                     node_type=str(document.get("node_type") or "Concept"),
                     text=str(text),
-                    score=float(document.get("score", 0.0)),
+                    score=_atlas_score_to_cosine(float(document.get("score", 0.0))),
                     origin="vector",
                     properties={
                         "raw_event_id": document.get("raw_event_id"),
@@ -178,15 +187,16 @@ async def vector_search(
 
     atlas_results = await _atlas_vector_search(collection, query_vector, top_k)
     if atlas_results:
-        # Atlas can return any cosine score; apply the same relevance floor
-        # the in-process fallback uses so both paths abstain alike.
+        # Scores are converted to raw cosine, so the same relevance floor
+        # applies to Atlas and in-process results.
         atlas_results = [
             item for item in atlas_results if item["score"] >= RETRIEVAL_MIN_SCORE
         ]
         if atlas_results:
-            return atlas_results
+            return await drop_missing_nodes(atlas_results)
 
-    return await _fallback_vector_search(collection, query_vector, top_k)
+    fallback_results = await _fallback_vector_search(collection, query_vector, top_k)
+    return await drop_missing_nodes(fallback_results)
 
 
 async def vector_search_with_fallback(
