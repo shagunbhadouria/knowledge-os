@@ -267,7 +267,7 @@ def test_blueprint_confidence_formula_and_recency_buckets() -> None:
 
 
 def test_contradiction_counts_only_agreeing_sources_in_confidence() -> None:
-    fused = [
+    fused: list[dict[str, Any]] = [
         {
             "id": "concept:payments",
             "text": "payments",
