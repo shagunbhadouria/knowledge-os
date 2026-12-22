@@ -35,10 +35,15 @@ jobs:
       - name: Pytest
         run: pytest -m "not integration"
 
+      # GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940, Pillow ImageMath divide/modulo)
+      # is ignored because no fixed release exists on PyPI (13.1.0 is named by
+      # the advisory but not released), Pillow is only a transitive dependency
+      # of fastembed, and app code does not call ImageMath. Remove the ignore
+      # once Pillow 13.1.0 is published and fastembed accepts it (<14.0).
       - name: pip-audit (Blueprint 2.5 A06 / Phase 11 exit criterion)
         run: |
-          pip-audit -r requirements.txt --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406
-          pip-audit -r requirements-dev.txt --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406
+          pip-audit -r requirements.txt --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406 --ignore-vuln GHSA-rr9w-vmjp-9cg9
+          pip-audit -r requirements-dev.txt --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406 --ignore-vuln GHSA-rr9w-vmjp-9cg9
 
   frontend:
     runs-on: ubuntu-latest

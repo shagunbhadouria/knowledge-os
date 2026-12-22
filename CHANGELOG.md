@@ -1,3 +1,11 @@
+## 2026-12-22 — fix(ci): ignore unfixed Pillow advisory in pip-audit
+
+Built: `.github/workflows/ci.yml` now passes `--ignore-vuln GHSA-rr9w-vmjp-9cg9` to both `pip-audit` commands, with a comment giving the reason and removal condition.
+
+Decision (DEBT, review date 2027-01-04): CVE-2026-137940 affects Pillow <= 13.0.0 and the advisory names 13.1.0, but 13.1.0 is not released on PyPI (latest is 13.0.0). Pillow is only a transitive dependency of `fastembed==0.10.0` (`pillow>=10.3.0,<14.0`); app code does not import PIL or call ImageMath, so the ImageMath divide/modulo crash path is not reachable from application code. Remove the ignore when Pillow 13.1.0 is published and installable under fastembed's `<14.0` bound.
+
+Checked: `pip-audit` on `requirements.txt` and `requirements-dev.txt` with the ignore list passes; `ci.yml` parses as YAML.
+
 ## 2026-12-20 — fix(dep-3): production config, keepalive, schema CI and deploy guide
 
 Built: `render.yaml` now sets `plan: free` (from DEP-2's measured 430.1 MiB peak), one gunicorn worker with `--workers 1 --timeout 120` (the 30 s default is below the measured ~35 s cold start on an empty model cache), and declares every env var in `.env.example` that Render needs: added `SLACK_BOT_TOKEN`, `SLACK_USER_MAP` and `RATE_LIMIT_ENABLED=true`. `PORT` is intentionally not declared because Render provides it and the start command binds `$PORT`. Added `.github/workflows/keepalive.yml`, scheduled `0 6 */2 * *` (every 2 days, 06:00 UTC) plus `workflow_dispatch`. It mints a 5-minute RS256 token from the `JWT_PRIVATE_KEY` GitHub secret and calls authenticated `POST /api/v1/query` with `What is PostgreSQL?`, which reads Neo4j BM25 and MongoDB Atlas embeddings. `.github/workflows/ci.yml` adds a `neo4j-schema` matrix job for `neo4j:4.4` and `neo4j:5`: it runs `apply_schema()` twice and verifies all three FULLTEXT indexes are ONLINE and queryable. Rewrote `docs/DEPLOY.md` with the exact provisioning order: Atlas (create `embeddings_vector_index` and wait for Active), Aura, Upstash, Render, Vercel, then Blueprint Part 6.1 demo steps 14–22.
