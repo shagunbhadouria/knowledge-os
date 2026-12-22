@@ -19,6 +19,7 @@ from typing import Any
 from app.retrieval.bm25 import bm25_search
 from app.retrieval.classifier import QueryType, classify_query_type, is_simple_query
 from app.retrieval.graph_expansion import expand_from_items
+from app.retrieval.node_properties import enrich_node_properties
 from app.retrieval.results import item_id
 from app.retrieval.rrf import fuse_rrf
 from app.retrieval.temporal_filter import filter_temporal, temporal_score_adjustment
@@ -152,6 +153,7 @@ async def retrieve_and_fuse(
         await vector_search(question, top_k=vector_top_k),
     )
     fused = fuse_rrf(bm25_results, vector_results, k=k_rrf)
+    fused = await enrich_node_properties(fused)
 
     date_from, date_to, source_type, filters_applied = _filter_values(filters)
     type_name = query_type_name(qtype)
