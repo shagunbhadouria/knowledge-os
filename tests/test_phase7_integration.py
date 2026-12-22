@@ -244,6 +244,10 @@ def _item(
     )
 
 
+async def _passthrough_enrich(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return items
+
+
 @pytest.mark.asyncio
 async def test_retrieve_and_fuse_returns_the_injected_results() -> None:
     """RRF over known search output: exact ids, in the expected order."""
@@ -259,6 +263,8 @@ async def test_retrieve_and_fuse_returns_the_injected_results() -> None:
         # Step 3 (v3-3): FACTUAL queries now expand from the graph, so stub
         # expansion in this DB-less unit test (mirrors the causal case below).
         patch("app.retrieval.expand_from_items", new=AsyncMock(return_value=[])),
+        # Node property enrichment reads Neo4j; this unit test has no DB.
+        patch("app.retrieval.enrich_node_properties", new=_passthrough_enrich),
     ):
         result = await retrieve_and_fuse("What is MongoDB?", now=datetime.now(UTC))
 
@@ -293,6 +299,7 @@ async def test_temporal_filter_drops_superseded_nodes_only_for_factual() -> None
         # A CAUSAL query expands from the graph. Expansion starts from a
         # Decision now, so it would reach Neo4j; this unit test has no DB.
         patch("app.retrieval.expand_from_items", new=AsyncMock(return_value=[])),
+        patch("app.retrieval.enrich_node_properties", new=_passthrough_enrich),
     ):
         factual = await retrieve_and_fuse("What is PostgreSQL?")
         causal = await retrieve_and_fuse("Why did we move to PostgreSQL?")
