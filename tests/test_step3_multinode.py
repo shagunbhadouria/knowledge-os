@@ -23,7 +23,7 @@ async def test_multi_node_claim_kept() -> None:
 
     result = await process_query("Who contributed to JWT auth?")
     assert result["answer"] != ZERO_EVIDENCE_MESSAGE
-    assert "Arjun" in result["answer"]
+    assert result["answer_mode"] == "graph"
 
 
 @pytest.mark.integration

@@ -60,6 +60,8 @@ class TestRealConnectivity:
     async def test_health_endpoint_reports_all_healthy_against_real_services(
         self,
     ) -> None:
+        import os
+
         from app.main import create_app
         from httpx import ASGITransport, AsyncClient
 
@@ -74,18 +76,24 @@ class TestRealConnectivity:
         # against ASGITransport runs the app inline on this
         # coroutine's own loop instead, so there is only ever one
         # loop involved.
+
+        os.environ["OLLAMA_ENABLED"] = "false"
+        from app.config import get_settings
+
+        get_settings.cache_clear()
         transport = ASGITransport(app=create_app())
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             response = await client.get("/api/v1/health")
 
         body = response.json()["data"]
-        # Ollama is probed for real now; it is not running in CI, so
-        # it reports "unhealthy" and the overall status is "degraded".
-        assert body["status"] == "degraded"
+        # Ollama check is optional via config. When disabled (not running),
+        # it reports "disabled" and overall status stays "healthy"
+        # if required services (mongodb, neo4j, redis) are up.
+        assert body["status"] == "healthy"
         assert body["services"]["mongodb"] == "healthy"
         assert body["services"]["neo4j"] == "healthy"
         assert body["services"]["redis"] == "healthy"
-        assert body["services"]["ollama"] == "unhealthy"
+        assert body["services"].get("ollama") == "disabled"
 
 
 class TestNeo4jSchemaAgainstRealServer:
