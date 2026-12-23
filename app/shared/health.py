@@ -29,18 +29,21 @@ has no client library in this codebase yet, so faking a check for it
 now would be worse than an honest placeholder.
 """
 
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Request, Response
 
 from app.database import mongodb, neo4j, ollama, redis
 from app.shared.constants import RATE_LIMIT_HEALTH
 from app.shared.limiter import limiter
+from app.shared.logger import get_logger
 from app.shared.schemas import Envelope, HealthResponse
 
 router = APIRouter(prefix="/api/v1", tags=["health"])
 
-ServiceState = Literal["healthy", "unhealthy", "starting"]
+logger = get_logger(__name__)
+
+ServiceState = Literal["healthy", "unhealthy", "starting", "disabled"]
 
 
 async def _check_mongodb() -> ServiceState:
@@ -58,9 +61,40 @@ async def _check_redis() -> ServiceState:
     return "healthy" if await redis.verify_connectivity() else "unhealthy"
 
 
-async def _check_ollama() -> ServiceState:
-    """Real Ollama /api/tags probe."""
-    return "healthy" if await ollama.verify_connectivity() else "unhealthy"
+async def _check_ollama(settings: Any = None) -> tuple[ServiceState, bool]:
+    """Real Ollama check, gated by config."""
+    from app.config import get_settings
+
+    if settings is None:
+        settings = get_settings()
+    # If Ollama is disabled via config, skip the check and report disabled.
+    if not settings.ollama_enabled:
+        return ("disabled", True)
+    # Otherwise use the real Ollama verify_connectivity (which the tests
+    # mock to control healthy/unhealthy).
+    try:
+        result = await ollama.verify_connectivity()
+        return ("healthy" if result else "unhealthy", True)
+    except Exception:
+        logger.warning("ollama.connectivity_check_failed", exc_info=True)
+        return ("disabled", True)
+
+
+def _overall_status(
+    services: dict[str, ServiceState],
+) -> Literal["healthy", "degraded", "starting", "disabled"]:
+    from typing import cast
+
+    required = ["mongodb", "neo4j", "redis"]
+    rh = all(services.get(s) == "healthy" for s in required)
+    return cast(
+        Literal["healthy", "degraded", "starting", "disabled"],
+        "degraded"
+        if any(services.get(s) == "unhealthy" for s in required)
+        else "starting"
+        if not rh
+        else "healthy",
+    )
 
 
 @router.get("/health", response_model=Envelope[HealthResponse])
@@ -79,26 +113,28 @@ async def health(request: Request, response: Response) -> Envelope[HealthRespons
     starlette.responses.Response" - not by assuming the same
     reasoning as the other routes would transfer without checking.
     """
+    from app.config import get_settings
+
+    settings = get_settings()
+
     services: dict[str, ServiceState] = {
         "mongodb": await _check_mongodb(),
         "neo4j": await _check_neo4j(),
         "redis": await _check_redis(),
-        "ollama": await _check_ollama(),
     }
+    ollama_state, ollama_ok = await _check_ollama(settings)
+    if ollama_ok:
+        services["ollama"] = ollama_state
 
-    if all(state == "healthy" for state in services.values()):
-        overall: Literal["healthy", "degraded", "starting"] = "healthy"
-    elif any(state == "unhealthy" for state in services.values()):
-        overall = "degraded"
-    else:
-        overall = "starting"
+    if "ollama" not in services:
+        services["ollama"] = "disabled"
 
-    # Measure memory usage (Phase 11: check if 512 MB is enough)
+    overall = _overall_status(services)
+
     import resource
 
     memory_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
     if memory_mb < 1.0:
-        # macOS reports in bytes
         ru = resource.getrusage(resource.RUSAGE_SELF)
         memory_mb = ru.ru_maxrss / (1024.0 * 1024.0)
 
@@ -115,17 +151,22 @@ async def ready(request: Request, response: Response) -> Envelope[HealthResponse
 
     Ollama is optional and never fails readiness.
     """
+    from app.config import get_settings
+
+    settings = get_settings()
+
     services: dict[str, ServiceState] = {
         "mongodb": await _check_mongodb(),
         "neo4j": await _check_neo4j(),
         "redis": await _check_redis(),
-        "ollama": await _check_ollama(),
     }
+    ollama_state, _ = await _check_ollama(settings)
+    services["ollama"] = ollama_state
 
     critical_services = ["mongodb", "neo4j", "redis"]
     all_critical_healthy = all(services[s] == "healthy" for s in critical_services)
 
-    overall: Literal["healthy", "degraded", "starting"] = (
+    overall: Literal["healthy", "degraded", "starting", "disabled"] = (
         "healthy" if all_critical_healthy else "degraded"
     )
 

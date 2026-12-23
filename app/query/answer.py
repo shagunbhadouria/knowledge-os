@@ -107,12 +107,30 @@ def _evidence_citations(
 
 
 def _extractive_answer(fused: list[dict[str, Any]]) -> str:
-    """Deterministic answer: one bullet per retrieved node, in rank order."""
+    """Deterministic answer: quote the best-matching source text.
 
-    lines = [f"- {text}" for item in fused if (text := item_text(item))]
-    if not lines:
+    Never a bare list of node names. Picks the single best (highest-scoring,
+    or first Source node) item's text and quotes it.
+    """
+
+    if not fused:
         return ""
-    return "Based on the knowledge graph:\n" + "\n".join(lines)
+    # Prefer Source nodes (they carry full sentences) over Concept names.
+    best = None
+    for item in fused:
+        text = item_text(item)
+        if not text:
+            continue
+        node_type = item.get("node_type", "")
+        if node_type == "Source" or node_type == "Decision":
+            best = item
+            break
+    if best is None:
+        best = fused[0]
+    text = item_text(best)
+    if not text:
+        return ""
+    return "Based on the knowledge graph:\n" + text
 
 
 def _guarded_answer(

@@ -10,16 +10,18 @@ Idempotent.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-# Seed timestamps spread over 6 months: Jan 2025 through Jun 2025
+# Seed timestamps spread over the previous 6 months relative to the seed run
+# date. The reversal point is about 3 months back.
 # fmt: off
-_T0 = datetime(2025, 1, 15, tzinfo=UTC)  # Start of 6-month window
-_T1 = datetime(2025, 3, 1, tzinfo=UTC)  # 2 months in
-_T2 = datetime(2025, 4, 15, tzinfo=UTC)  # 3 months in - reversal date
-_T3 = datetime(2025, 5, 1, tzinfo=UTC)  # 4 months in
-_T4 = datetime(2025, 6, 1, tzinfo=UTC)  # 5 months in - end of window
+_now = datetime.now(UTC)
+_T0 = (_now - timedelta(days=180)).replace(day=15, hour=0, minute=0, second=0, microsecond=0)
+_T1 = (_now - timedelta(days=120)).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+_T2 = (_now - timedelta(days=90)).replace(day=15, hour=0, minute=0, second=0, microsecond=0)
+_T3 = (_now - timedelta(days=60)).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+_T4 = (_now - timedelta(days=30)).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 # fmt: on
 # ruff: noqa: E501
 

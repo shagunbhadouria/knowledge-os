@@ -12,6 +12,13 @@ _CONNECTIVE = frozenset(
     "furthermore".split()
 )
 
+_STOPWORDS = frozenset(
+    "the and for with that this from will was were are has have had not but "
+    "into about when what why how they their there then than also been being "
+    "used our you its can could would should may might must does did do is of "
+    "to in on at by as an a it be or if so we i based".split()
+)
+
 
 def _verify_sentence(
     sentence: str,
@@ -20,17 +27,40 @@ def _verify_sentence(
     token_boundary: re.Pattern[str],
     marker_re: re.Pattern[str],
 ) -> bool:
-    """True when every word in the sentence is in the cited evidence."""
+    """When key entities/substantive words in the sentence are in the cited evidence."""
 
     clean = marker_re.sub("", sentence).strip()
     words = set(token_boundary.findall(clean.lower()))
-    # Support is checked against the union of ONLY the cited items.
+
+    # Extract key entities from the original (non-lowercased) sentence: proper nouns
+    # (cap initial, not all-caps), ALL-CAPS tokens, and tokens with digits. Skip the
+    # first token unless it's all-caps or has a digit (English capitalises it anyway).
+    entities: list[str] = []
+    original_tokens = token_boundary.findall(clean)
+    for idx, token in enumerate(original_tokens):
+        proper = token[0].isupper() and not token.isupper() and len(token) >= 2
+        shouted = token.isupper() and len(token) >= 2
+        numeric = any(char.isdigit() for char in token)
+        if not (proper or shouted or numeric):
+            continue
+        if idx == 0 and proper and not numeric:
+            continue
+        entities.append(token.lower())
+
+    # Cited evidence words (lowercased).
     cited_words: set[str] = set()
     for eid in markers:
         cited_words |= set(token_boundary.findall(evidence_map.get(eid, "")))
-    if not words:
+
+    # If sentence has entities, require all entities in cited evidence.
+    if entities:
+        return all(ent in cited_words for ent in entities)
+
+    # No entities: check substantive words against cited evidence.
+    substantives = {w for w in words if len(w) >= 4 and w not in _STOPWORDS}
+    if not substantives:
         return True
-    return words.issubset(cited_words)
+    return substantives.issubset(cited_words)
 
 
 def parse_evidence_markers(answer: str, fused: list[dict[str, Any]]) -> tuple[str, int]:

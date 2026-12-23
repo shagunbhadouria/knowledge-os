@@ -2,18 +2,10 @@ name: Keepalive
 
 # Keeps Neo4j Aura Free and MongoDB Atlas from going idle.
 #
-# Every 2 days this mints a short-lived RS256 access token from the same
-# JWT_PRIVATE_KEY as the API, then calls the authenticated query endpoint with
-# a seeded question. Retrieval reads Neo4j (BM25 FULLTEXT) and MongoDB Atlas
-# (stored embeddings), so both free databases receive activity.
-#
-# Redis usage: each run does about 2 Redis commands (query-cache GET, then
-# SET on the miss). At one run every 2 days that is about 60 commands/month,
-# far below the Upstash free 500K/month limit and on top of the ~173K/month
-# idle ingestion polling budget recorded in docs/DEPLOY_MEMORY.md.
+# Every 2 days this calls the deployed unauthenticated /health endpoint,
+# which queries Neo4j and Mongo. No signing key required.
 #
 # Required GitHub configuration:
-#   secret  JWT_PRIVATE_KEY  same PEM private key as Render's JWT_PRIVATE_KEY
 #   variable API_BASE_URL    deployed API origin, e.g. https://omnirag-api.onrender.com
 
 on:
@@ -35,14 +27,9 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install JWT signer
-        run: pip install "pyjwt[crypto]==2.15.0"
-
-      - name: Mint token and run authenticated read query
+      - name: Call deployed /health
         env:
           API_BASE_URL: ${{ vars.API_BASE_URL || 'https://omnirag-api.onrender.com' }}
-          JWT_PRIVATE_KEY: ${{ secrets.JWT_PRIVATE_KEY }}
-          KEEPALIVE_QUESTION: "What is PostgreSQL?"
         run: |
           python - <<'PY'
           import json
@@ -51,64 +38,29 @@ jobs:
           import time
           import urllib.error
           import urllib.request
-          import uuid
 
-          import jwt
+          base_url = os.environ.get("API_BASE_URL", "").strip().rstrip("/")
+          if not base_url:
+              sys.exit("Missing API_BASE_URL repository variable.")
 
-          private_key = os.environ.get("JWT_PRIVATE_KEY", "").strip()
-          if not private_key:
-              sys.exit("Missing JWT_PRIVATE_KEY repository secret.")
-          if "\\n" in private_key:
-              private_key = private_key.replace("\\n", "\n")
-
-          now = int(time.time())
-          token = jwt.encode(
-              {
-                  "sub": "github-keepalive",
-                  "workspace_id": "default",
-                  "email": "keepalive@omnirag.local",
-                  "iss": "omnirag",
-                  "jti": str(uuid.uuid4()),
-                  "iat": now,
-                  "exp": now + 300,
-              },
-              private_key,
-              algorithm="RS256",
-          )
-
-          base_url = os.environ["API_BASE_URL"].rstrip("/")
-          body = json.dumps(
-              {"question": os.environ.get("KEEPALIVE_QUESTION", "What is PostgreSQL?")}
-          ).encode("utf-8")
-          request = urllib.request.Request(
-              f"{base_url}/api/v1/query",
-              data=body,
-              headers={
-                  "Authorization": f"Bearer {token}",
-                  "Content-Type": "application/json",
-                  "Accept": "application/json",
-              },
-              method="POST",
-          )
+          url = f"{base_url}/api/v1/health"
 
           last_error = "no attempt ran"
           for attempt in range(1, 4):
               try:
-                  with urllib.request.urlopen(request, timeout=120) as response:
+                  with urllib.request.urlopen(url, timeout=120) as response:
                       raw = response.read().decode("utf-8")
                       payload = json.loads(raw)
                       if response.status != 200 or not payload.get("success"):
                           sys.exit(
-                              f"Keepalive query failed: HTTP {response.status} {raw[:300]}"
+                              f"Keepalive health check failed: HTTP {response.status} {raw[:300]}"
                           )
                       data = payload.get("data") or {}
                       print(
                           json.dumps(
                               {
-                                  "status": response.status,
-                                  "query_type": data.get("query_type"),
-                                  "answer_mode": data.get("answer_mode"),
-                                  "citations": len(data.get("citations") or []),
+                                  "status": data.get("status"),
+                                  "services": data.get("services"),
                               }
                           )
                       )

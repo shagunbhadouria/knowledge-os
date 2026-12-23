@@ -58,7 +58,8 @@ class QueryResult:
     answer: str
     guard_rejected: int  # number of claims rejected by guard
     guard_total: int  # total claims checked by guard
-    latency_ms: float
+    latency_ms: float  # end-to-end latency
+    retrieval_latency_ms: float = 0.0  # retrieval-only latency
     answer_mode: str = "graph"
 
 
@@ -70,6 +71,9 @@ class EvalReport:
     abstention_rate: float  # fraction of unanswerable with ZERO_EVIDENCE
     guard_strip_rate: float  # total rejected / total claims (grounded only)
     p95_latency_ms: float
+    p50_latency_ms: float = 0.0  # end-to-end p50
+    p50_retrieval_latency_ms: float = 0.0  # retrieval p50
+    p95_retrieval_latency_ms: float = 0.0  # retrieval p95
     n_web_fallback: int = 0  # separate bucket, excluded from grounded metrics
     per_query: list[QueryResult] = field(default_factory=list)
 
@@ -117,6 +121,9 @@ async def _run_one(
     guard = payload.get("guard", {})
     guard_rejected = guard.get("claims_rejected", 0) if isinstance(guard, dict) else 0
     guard_total = guard.get("claims_checked", 0) if isinstance(guard, dict) else 0
+    retrieval_latency_ms = payload.get("retrieval_latency_ms", 0.0) or 0.0
+    if not isinstance(retrieval_latency_ms, int | float):
+        retrieval_latency_ms = 0.0
 
     return QueryResult(
         query=query,
@@ -125,6 +132,7 @@ async def _run_one(
         guard_rejected=guard_rejected,
         guard_total=guard_total,
         latency_ms=latency,
+        retrieval_latency_ms=float(retrieval_latency_ms),
         answer_mode=str(payload.get("answer_mode", "graph")),
     )
 
@@ -143,6 +151,10 @@ async def run_eval(
     results: list[QueryResult] = []
     answerable_results: list[QueryResult] = []
     unanswerable_results: list[QueryResult] = []
+
+    # Warm-up query before measuring (not counted in metrics).
+    if eval_set:
+        await _run_one(eval_set[0], retriever)
 
     for q in eval_set:
         r = await _run_one(q, retriever)
@@ -185,15 +197,26 @@ async def run_eval(
     total_checked = sum(r.guard_total for r in grounded)
     guard_strip_rate = total_rejected / total_checked if total_checked else 0.0
 
-    # p95 latency: nearest-rank approximation
+    # p50/p95 latency: nearest-rank approximation
     latencies = sorted(r.latency_ms for r in results)
+    retrieval_latencies = sorted(r.retrieval_latency_ms for r in results)
     n = len(latencies)
     if n == 0:
+        p50 = 0.0
         p95 = 0.0
+        p50_ret = 0.0
+        p95_ret = 0.0
     else:
-        rank = math.ceil(0.95 * n)  # nearest-rank p95
-        rank = max(1, min(rank, n))
-        p95 = latencies[rank - 1]
+
+        def _nearest_rank(vals: list[float], pct: float) -> float:
+            idx = math.ceil(pct * n)
+            idx = max(1, min(idx, n))
+            return vals[idx - 1]
+
+        p50 = _nearest_rank(latencies, 0.50)
+        p95 = _nearest_rank(latencies, 0.95)
+        p50_ret = _nearest_rank(retrieval_latencies, 0.50)
+        p95_ret = _nearest_rank(retrieval_latencies, 0.95)
 
     report = EvalReport(
         n_answerable=n_answerable,
@@ -202,6 +225,9 @@ async def run_eval(
         abstention_rate=round(abstention_rate, 4),
         guard_strip_rate=round(guard_strip_rate, 4),
         p95_latency_ms=round(p95, 2),
+        p50_latency_ms=round(p50, 2),
+        p50_retrieval_latency_ms=round(p50_ret, 2),
+        p95_retrieval_latency_ms=round(p95_ret, 2),
         n_web_fallback=len(web_results),
         per_query=results,
     )
@@ -241,7 +267,8 @@ def _print_report(report: EvalReport) -> None:
         lines.append(
             f"- **{r.query.question}** ({r.query.group}, {r.answer_mode}) "
             f"→ P@3 hits={hits}/{expected_count if expected_count else 0}"
-            f"latency={r.latency_ms:.1f}ms, answer={ans}",
+            f"latency={r.latency_ms:.1f}ms rlat={r.retrieval_latency_ms:.1f}ms"
+            f"answer={ans}",
         )
     lines.append("")
     lines.append("---")
@@ -274,11 +301,21 @@ def _write_baseline(
         "",
         "## Metrics",
         "",
-        f"- **Precision@3 (grounded answerable only):** {report.precision_at_3}",
+        f"- **Precision@3:** {report.precision_at_3:.4f}",
         f"- **Abstention rate (grounded unanswerable):** {report.abstention_rate}",
         f"- **Guard strip rate (grounded only):** {report.guard_strip_rate}",
         f"- **p95 retrieval latency:** {report.p95_latency_ms} ms",
+        f"- **p50 latency:** {report.p50_latency_ms} ms",
+        f"- **p50 retrieval latency:** {report.p50_retrieval_latency_ms} ms",
+        f"- **p95 retrieval latency:** {report.p95_retrieval_latency_ms} ms",
         f"- **Web fallback answers (separate bucket):** {report.n_web_fallback}",
+        "",
+        "## Precision@3 explanation",
+        "",
+        "Precision@3 measures the fraction of top-3 retrieved nodes that match",
+        "the expected answer node IDs. A result with 'hits=1/2' means 1 of",
+        "3 retrieved nodes matched 1 of 2 expected answer nodes. A hit occurs",
+        "when a retrieved node ID is in the query's expected_node_ids list.",
         "",
         "## Per-query detail",
         "",
@@ -344,7 +381,7 @@ def main() -> None:
     parser.add_argument(
         "--baseline",
         metavar="PATH",
-        default=None,
+        default="docs/EVAL_BASELINE_2026-12-23.md",
         help="Path to write baseline markdown. Omit for dry run.",
     )
     parser.add_argument(

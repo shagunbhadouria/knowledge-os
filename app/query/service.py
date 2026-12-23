@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from datetime import datetime
 from typing import Any
 
@@ -115,7 +116,9 @@ async def process_query_agent_pipeline(
     filters: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
     """Run the agent pipeline over real retrieval and return the payload."""
+    _retrieval_start = time.perf_counter()
     retrieval = await retrieve_and_fuse(question, filters=filters)
+    _retrieval_latency_ms = (time.perf_counter() - _retrieval_start) * 1000.0
     fused = list(retrieval.get("fused_results") or [])
     qtype = query_type or str(retrieval.get("query_type") or "FACTUAL")
     try:
@@ -150,6 +153,7 @@ async def process_query_agent_pipeline(
         "retrieved_context": fused,
         "formatted_output": payload,
         "state": state,
+        "retrieval_latency_ms": round(_retrieval_latency_ms, 2),
     }
     return result
 
@@ -168,6 +172,7 @@ async def process_query_hybrid(
 ) -> dict[str, Any]:
     """Hybrid retrieval plus the shared answer payload."""
 
+    _retrieval_start = time.perf_counter()
     retrieval = await retrieve_and_fuse(
         question,
         bm25_top_k=bm25_top_k,
@@ -177,6 +182,7 @@ async def process_query_hybrid(
         now=now,
         filters=filters,
     )
+    _retrieval_latency_ms = (time.perf_counter() - _retrieval_start) * 1000.0
     fused = list(retrieval.get("fused_results") or [])
     qtype = str(retrieval.get("query_type") or "FACTUAL")
     payload = build_answer(
@@ -190,6 +196,7 @@ async def process_query_hybrid(
         **payload,
         "fused_results": fused,
         "retrieved_context": fused,
+        "retrieval_latency_ms": round(_retrieval_latency_ms, 2),
     }
 
 

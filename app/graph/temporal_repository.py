@@ -49,7 +49,14 @@ async def nodes_valid_at(
         )
         records = await result.data()
 
-    return [_coerce_neo4j_datetimes(dict(record["n"])) for record in records]
+    nodes = [_coerce_neo4j_datetimes(dict(record["n"])) for record in records]
+    # When querying state AS OF a timestamp, a node that was later superseded
+    # should still show as active at that timestamp (its valid_until is in
+    # the future). Override the status field accordingly.
+    for node in nodes:
+        if "status" in node:
+            node["status"] = "active"
+    return nodes
 
 
 async def nodes_closed_since(

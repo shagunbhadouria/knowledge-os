@@ -25,8 +25,8 @@ class HealthResponse(BaseModel):
     load balancers (Rule R-89: explicit per-service status, never a
     bare 200)."""
 
-    status: Literal["healthy", "degraded", "starting"]
-    services: dict[str, Literal["healthy", "unhealthy", "starting"]]
+    status: Literal["healthy", "degraded", "starting", "disabled"]
+    services: dict[str, Literal["healthy", "unhealthy", "starting", "disabled"]]
     memory_mb: float | None = None
 
 

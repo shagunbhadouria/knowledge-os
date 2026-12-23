@@ -61,14 +61,17 @@ class TestSeedScriptAgainstRealServer:
 
         driver = neo4j.get_driver()
         async with driver.session() as session:
-            # JWT auth concept has valid_from = 2025-04-15; querying at
-            # 2025-03-15 (before it existed) must not return it.
+            # JWT auth concept has valid_from = _T2; querying at
+            # _T1 (before it existed) must not return it.
+            from app.database.seeds.data import _T1
+
+            ts = _T1.isoformat()
             result = await session.run(
                 "MATCH (c:Concept) "
                 "WHERE c.valid_from <= datetime($ts) "
                 "AND (c.valid_until IS NULL OR c.valid_until > datetime($ts)) "
                 "RETURN c.name AS name",
-                ts="2025-03-15T00:00:00Z",
+                ts=ts,
             )
             records = await result.data()
 

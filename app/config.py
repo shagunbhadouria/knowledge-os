@@ -73,6 +73,7 @@ class Settings(BaseSettings):
     nvidia_model_fast: str = Field(alias="NVIDIA_MODEL_FAST")
     nvidia_model_smart: str = Field(alias="NVIDIA_MODEL_SMART")
     ollama_base_url: str = Field(alias="OLLAMA_BASE_URL")
+    ollama_enabled: bool = Field(default=True, alias="OLLAMA_ENABLED")
     # When Ollama (the local privacy classifier) is down, external LLM
     # calls are skipped for the event by default: the keyword check ran,
     # but nothing local vetted the text. Setting this true keeps the
