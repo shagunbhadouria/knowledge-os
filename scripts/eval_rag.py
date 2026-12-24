@@ -343,7 +343,14 @@ def _write_baseline(
 
 
 async def _run(args: argparse.Namespace) -> int:
+    # Suppress knowledge-gap logging during eval to avoid mutating the corpus.
+    import app.retrieval as _retrieval_mod
     from app.database.neo4j import close_driver, get_driver
+
+    async def _noop_gap(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    _retrieval_mod._log_knowledge_gap = _noop_gap
 
     driver = get_driver()
     try:

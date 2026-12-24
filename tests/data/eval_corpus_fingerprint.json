@@ -4,7 +4,7 @@
     "Decision": 6,
     "Source": 14,
     "Entity": 4,
-    "Question": 3,
+    "Question": 2,
     "Contradiction": 2
   },
   "expected_node_ids": [

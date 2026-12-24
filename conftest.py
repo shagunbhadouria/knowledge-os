@@ -103,6 +103,12 @@ _TEST_ENV: dict[str, str] = {
 for _key, _value in _TEST_ENV.items():
     os.environ.setdefault(_key, _value)
 
+# Force the no-key path even when docker-compose or .env injects a real
+# NVIDIA_API_KEY into the container environment (setdefault is a no-op
+# for keys that already exist). Unit tests must never call the live
+# provider.
+os.environ["NVIDIA_API_KEY"] = ""
+
 # Rule R-51/R-36 note: docker-compose.yml injects real MONGODB_URI
 # into every omnirag-api container as an environment variable —
 # including when pytest runs inside that same container.
