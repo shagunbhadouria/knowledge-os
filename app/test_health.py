@@ -78,6 +78,50 @@ async def test_health_returns_healthy_status_when_all_real_services_are_up() -> 
     assert body["status"] == "healthy"
 
 
+async def test_health_healthy_in_production_when_ollama_unreachable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Production with Ollama unreachable must stay overall healthy."""
+
+    import app.config as config_mod
+
+    real_settings = config_mod.get_settings()
+
+    class _ProductionSettings:
+        def __init__(self, base: object) -> None:
+            self._base = base
+            self.node_env = "production"
+            self.ollama_enabled = True
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._base, name)
+
+    monkeypatch.setattr(
+        config_mod, "get_settings", lambda: _ProductionSettings(real_settings)
+    )
+
+    with (
+        patch.object(mongodb, "verify_connectivity", new=AsyncMock(return_value=True)),
+        patch.object(neo4j, "verify_connectivity", new=AsyncMock(return_value=True)),
+        patch.object(redis, "verify_connectivity", new=AsyncMock(return_value=True)),
+        patch.object(
+            ollama,
+            "verify_connectivity",
+            new=AsyncMock(side_effect=ConnectionError("ollama unreachable")),
+        ),
+    ):
+        async with api_client() as client:
+            response = await client.get("/api/v1/health")
+
+    assert response.status_code == 200
+    body = response.json()["data"]
+    assert body["status"] == "healthy"
+    assert body["services"]["mongodb"] == "healthy"
+    assert body["services"]["neo4j"] == "healthy"
+    assert body["services"]["redis"] == "healthy"
+    assert body["services"]["ollama"] in ("unhealthy", "disabled")
+
+
 async def test_response_carries_request_id_header() -> None:
     async with api_client() as client:
         response = await client.get("/api/v1/health")

@@ -5,6 +5,12 @@ ENV PYTHONUNBUFFERED=1
 
 WORKDIR /app
 
+# Pillow is built from the fixed upstream source archive until 13.1.0 is
+# published on PyPI (GHSA-rr9w-vmjp-9cg9 / CVE-2026-137940).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc zlib1g-dev libjpeg-dev \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
@@ -38,6 +44,10 @@ ENV FASTEMBED_CACHE_PATH=/opt/fastembed_cache
 ENV HF_HUB_OFFLINE=1
 
 WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libjpeg62-turbo zlib1g \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=model-cache /opt/fastembed_cache /opt/fastembed_cache

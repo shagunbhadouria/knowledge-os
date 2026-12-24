@@ -130,7 +130,7 @@ def _extractive_answer(fused: list[dict[str, Any]]) -> str:
     text = item_text(best)
     if not text:
         return ""
-    return "Based on the knowledge graph:\n" + text
+    return text
 
 
 def _guarded_answer(

@@ -10,7 +10,7 @@ routes that are still 501 stubs and this one is no longer one.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -60,6 +60,45 @@ async def test_history_requires_a_timestamp(
 
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+async def test_nodes_valid_at_reports_status_at_timestamp() -> None:
+    """A node superseded now must report active status when valid at T."""
+
+    class _Rows:
+        async def data(self) -> list[dict[str, Any]]:
+            return [
+                {
+                    "n": {
+                        "statement": "use PostgreSQL",
+                        "status": "superseded",
+                        "valid_from": "2026-01-01T00:00:00+00:00",
+                        "valid_until": "2026-02-01T00:00:00+00:00",
+                    }
+                }
+            ]
+
+    class _Session:
+        async def __aenter__(self) -> _Session:
+            return self
+
+        async def __aexit__(self, *args: Any) -> bool:
+            return False
+
+        async def run(self, *args: Any, **kwargs: Any) -> _Rows:
+            return _Rows()
+
+    class _Driver:
+        def session(self) -> _Session:
+            return _Session()
+
+    from app.graph import temporal_repository
+
+    nodes = await temporal_repository.nodes_valid_at(
+        "Decision", _AT, driver=cast(Any, _Driver())
+    )
+
+    assert nodes[0]["status"] == "active"
 
 
 async def test_history_returns_state_and_changes(

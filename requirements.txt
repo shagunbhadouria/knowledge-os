@@ -79,5 +79,10 @@ ollama==0.6.5
 # changing them is a corpus-wide re-embedding migration, not a pip bump.
 # The model is downloaded from Hugging Face on first use and cached; it
 # is not vendored.
+# Pillow: GHSA-rr9w-vmjp-9cg9 / CVE-2026-137940 affects <=13.0.0.
+# Upstream fix is commit f1d7ae1 (PR #10641); 13.1.0 is not yet on PyPI.
+# Pin the fixed source archive so the vulnerability is actually fixed
+# instead of ignored. fastembed requires pillow<14.0.
+pillow @ https://github.com/python-pillow/Pillow/archive/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08.tar.gz
 fastembed==0.10.0
 langgraph==1.2.25  # pinned per policy; updated from 0.1.0a0

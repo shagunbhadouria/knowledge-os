@@ -304,6 +304,34 @@ class TestTemporalReads:
         assert len(now) == 1
         assert now[0]["statement"]
 
+    async def test_history_status_at_past_timestamp_is_active_after_reversal(
+        self,
+    ) -> None:
+        """A decision active at T but reversed now must say active at T."""
+
+        await write_event(
+            _event(
+                content="We decided to move to MongoDB for analytics.",
+                external_id="slack:C1:ts1",
+            ),
+            classification=_decision(),
+        )
+        await write_event(
+            _event(
+                content="We are no longer using MongoDB for analytics.",
+                external_id="slack:C1:ts2",
+                occurred_at=_NOW + timedelta(days=10),
+            ),
+            classification=_decision(),
+        )
+
+        at_t = await temporal_repository.nodes_valid_at(
+            "Decision", _NOW + timedelta(days=1)
+        )
+
+        assert len(at_t) == 1
+        assert at_t[0]["status"] == "active"
+
     async def test_changes_since_lists_nodes_closed_after_the_timestamp(self) -> None:
         await write_event(_event(), classification=_decision())
         await write_event(
