@@ -11,7 +11,12 @@ import type { ForceGraphMethods } from "react-force-graph-2d";
 
 import { apiGet, formatApiError } from "../../apiClient";
 import { describeBreakdown, NODE_TYPES } from "../../evidence";
-import { formatIsoDate } from "../../format";
+import {
+  GRAPH_RANGE_DAYS,
+  formatIsoDate,
+  graphDateForSlider,
+  graphSliderValue,
+} from "../../format";
 import { colors, common, dot, graph, withAlpha } from "../../tokens";
 
 interface GraphNode {
@@ -137,7 +142,8 @@ export function KnowledgeGraph({ token, onOpenAsk }: KnowledgeGraphProps) {
   const [links, setLinks] = useState<{ source: string; target: string }[]>([]);
   const [total, setTotal] = useState(0);
   const [selected, setSelected] = useState<NodeDetailResponse | null>(null);
-  const [at, setAt] = useState(() => new Date().toISOString().slice(0, 10));
+  const [anchor] = useState(() => new Date().toISOString().slice(0, 10));
+  const [at, setAt] = useState(anchor);
   const [search, setSearch] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -279,15 +285,7 @@ export function KnowledgeGraph({ token, onOpenAsk }: KnowledgeGraphProps) {
   const matchesNode = (node: { name?: string }) =>
     !query || String(node.name ?? "").toLowerCase().includes(query);
 
-  const daysAgo = Math.max(
-    0,
-    Math.min(
-      365,
-      Math.round(
-        (Date.now() - new Date(`${at}T00:00:00Z`).getTime()) / 86400000
-      )
-    )
-  );
+  const sliderValue = graphSliderValue(anchor, at);
 
   return (
     <section className={graph.page}>
@@ -603,14 +601,11 @@ export function KnowledgeGraph({ token, onOpenAsk }: KnowledgeGraphProps) {
           id="graph-date"
           type="range"
           min={0}
-          max={365}
+          max={GRAPH_RANGE_DAYS}
           step={1}
-          value={daysAgo}
+          value={sliderValue}
           onChange={(event) => {
-            const nextDays = Number(event.target.value);
-            const date = new Date();
-            date.setUTCDate(date.getUTCDate() - nextDays);
-            setAt(date.toISOString().slice(0, 10));
+            setAt(graphDateForSlider(anchor, Number(event.target.value)));
           }}
           className={graph.scrubberInput}
         />

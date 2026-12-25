@@ -239,6 +239,22 @@ async def insert_generated_document(
     return str(result.inserted_id)
 
 
+def document_approval_rows(doc: dict[str, Any]) -> list[dict[str, Any]]:
+    """Approval rows, accepting the legacy `approvals` field on old seeds."""
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for key in ("verification_requests", "approvals"):
+        for item in doc.get(key) or []:
+            if not isinstance(item, dict):
+                continue
+            marker = str(item.get("user_id", "")) or f"{key}:{len(rows)}"
+            if marker in seen:
+                continue
+            seen.add(marker)
+            rows.append(item)
+    return rows
+
+
 async def list_generated_documents(
     *,
     doc_type: str | None = None,

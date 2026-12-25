@@ -16,7 +16,9 @@ FINGERPRINT_PATH = (
     / "eval_corpus_fingerprint.json"
 )
 
-_COUNT_QUERY = "MATCH (n) RETURN labels(n)[0] AS label, count(*) AS count"
+_COUNT_QUERY = (
+    "MATCH (n) WHERE NOT n:Keepalive " "RETURN labels(n)[0] AS label, count(*) AS count"
+)
 
 # One fixed Cypher query per id prefix; ids are a bound parameter (R-54).
 _EXISTENCE_QUERIES: dict[str, str] = {
@@ -60,6 +62,8 @@ async def live_node_counts(driver: AsyncDriver | None = None) -> dict[str, int]:
     for row in rows:
         label = row.get("label")
         count = row.get("count")
+        if label == "Keepalive":
+            continue
         if isinstance(label, str) and isinstance(count, int):
             counts[label] = count
     return counts

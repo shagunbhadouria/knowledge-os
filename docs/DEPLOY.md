@@ -78,8 +78,9 @@ the steps below.
    instance. The schema script was verified against Neo4j `4.4.48` and
    `5.26.35` (local runs below); CI now runs the same check in a matrix
    against `neo4j:4.4` and `neo4j:5`.
-4. Aura Free pauses after inactivity. The keepalive workflow in step 5 wakes
-   the graph every 2 days.
+4. Aura Free pauses after 3 days without writes. The keepalive workflow in
+   step 5 calls `/health` every day, and `/health` runs one idempotent Neo4j
+   write per day.
 
 ## 3. Upstash Redis
 
@@ -89,8 +90,8 @@ the steps below.
 3. This one Redis instance holds the ingestion stream, dead-letter stream,
    query cache, agent-status pub/sub channel, and refresh tokens.
 4. Free limit note: production polling uses about 173K commands/month
-   (DEP-1 measurement). The keepalive workflow adds about 2 Redis commands
-   every 2 days (about 60/month). Both stay below the 500K/month free limit.
+   (DEP-1 measurement). The keepalive workflow adds one Redis PING per day
+   (about 30/month). Both stay below the 500K/month free limit.
 
 ## 4. Render (API)
 
@@ -234,22 +235,18 @@ ephemeral filesystem is therefore not used for user uploads.
 
 ### GitHub keepalive setup
 
-Add these in the GitHub repository under **Settings → Secrets and variables
+Add this in the GitHub repository under **Settings → Secrets and variables
 → Actions**:
 
-- Secret `JWT_PRIVATE_KEY`: the same PEM private key as Render's
-  `JWT_PRIVATE_KEY` (the API verifies tokens with its matching public key).
-- Variable `API_BASE_URL`: `https://<render-service>.onrender.com` (optional;
-  the workflow falls back to `https://omnirag-api.onrender.com`).
+- Variable `API_BASE_URL`: `https://<render-service>.onrender.com` (required).
+  No signing key is needed because `/api/v1/health` is public.
 
-The workflow `.github/workflows/keepalive.yml` runs at 06:00 UTC every 2 days
-(`0 6 */2 * *`) and can be started with `workflow_dispatch`. Each run mints a
-5-minute RS256 token and sends an authenticated `POST /api/v1/query` with
-`What is PostgreSQL?`. That grounded question reads Neo4j BM25 indexes and
-MongoDB Atlas embeddings, keeping Aura Free and Atlas active. Redis cost is
-about 2 commands per run (query-cache `GET`, then `SET` on the miss), about
-60 commands/month. Enable the workflow on the default branch after this
-branch is merged.
+The workflow `.github/workflows/keepalive.yml` runs at 06:00 UTC every day
+(`0 6 * * *`) and can be started with `workflow_dispatch`. Each run calls
+`GET /api/v1/health`, which reads MongoDB, Neo4j and Redis and runs one
+idempotent Neo4j Keepalive write per day. That keeps Aura Free and Atlas
+active. Redis cost is one `PING` per day, about 30 commands/month. Enable
+the workflow on the default branch after this branch is merged.
 
 ## 5. Vercel (frontend)
 

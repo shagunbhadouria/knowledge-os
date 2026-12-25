@@ -17,6 +17,8 @@ lru_cache pattern already used for get_settings() in app/config.py.
 
 from __future__ import annotations
 
+from datetime import UTC, date, datetime
+
 from neo4j import AsyncDriver, AsyncGraphDatabase
 
 from app.config import get_settings
@@ -25,6 +27,7 @@ from app.shared.logger import get_logger
 logger = get_logger(__name__)
 
 _driver: AsyncDriver | None = None
+_KEEPALIVE_KEY = "neo4j-aura"
 
 
 def get_driver() -> AsyncDriver:
@@ -59,14 +62,44 @@ async def close_driver() -> None:
         logger.info("neo4j.driver_closed")
 
 
+async def run_keepalive_write(
+    *, day: date | None = None, driver: AsyncDriver | None = None
+) -> bool:
+    """Write one Keepalive marker per UTC day. Never raises."""
+    target_day = (day or datetime.now(UTC).date()).isoformat()
+    try:
+        active_driver = driver or get_driver()
+        async with active_driver.session() as session:
+            check = await session.run(
+                "MATCH (k:Keepalive {key: $key}) RETURN k.day AS day",
+                key=_KEEPALIVE_KEY,
+            )
+            record = await check.single()
+            if record is not None and record["day"] == target_day:
+                return True
+            await session.run(
+                "MERGE (k:Keepalive {key: $key}) "
+                "SET k.day = $day, k.updated_at = datetime($now)",
+                key=_KEEPALIVE_KEY,
+                day=target_day,
+                now=datetime.now(UTC).isoformat(),
+            )
+        return True
+    except Exception:
+        logger.warning("neo4j.keepalive_write_failed", exc_info=True)
+        return False
+
+
 async def verify_connectivity() -> bool:
     """Return True if Neo4j actually answers a query right now.
 
     Used by GET /api/v1/health (Rule R-89: a health check must verify
-    real connectivity, not just that a driver object exists). Any
-    connection error is caught and logged rather than propagated —
-    an unreachable Neo4j must surface as "unhealthy" in the response
-    body, never as a 500 that takes down the health endpoint itself.
+    real connectivity, not just that a driver object exists). It also
+    runs one idempotent Keepalive write per day so Neo4j Aura Free does
+    not pause. A failed write is logged but never changes the health
+    result. Any connection error is caught and logged rather than
+    propagated — an unreachable Neo4j must surface as "unhealthy" in
+    the response body, never as a 500 that takes down /health itself.
     """
 
     try:
@@ -74,7 +107,10 @@ async def verify_connectivity() -> bool:
         async with driver.session() as session:
             result = await session.run("RETURN 1 AS ok")
             record = await result.single()
-            return record is not None and record["ok"] == 1
+            if record is None or record["ok"] != 1:
+                return False
+        await run_keepalive_write(driver=driver)
+        return True
     except Exception:
         logger.warning("neo4j.connectivity_check_failed", exc_info=True)
         return False

@@ -400,9 +400,12 @@ export function TeamHealth({ token, onOpenAsk }: TeamHealthProps) {
           </div>
 
           <p className={team.sectionNote}>
-            Each score runs from 0 to 100. A decision adds 1.0 point. A
-            solution adds 0.8. Context adds 0.4. A question adds 0.2. Noise
-            adds 0. The score stops at 100.
+            Each score is stored for one person and one concept on a 0–100
+            scale. It starts at 0. Each new source that mentions the concept
+            adds points to its author by message type: a decision adds 1.0, a
+            solution 0.8, context 0.4, a question 0.2, and noise adds 0. The
+            score stops at 100. Preloaded workspace data can also set a score
+            directly on this scale.
           </p>
 
           {people.length > 0 ? (

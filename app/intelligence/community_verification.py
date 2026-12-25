@@ -18,7 +18,10 @@ from fastapi import APIRouter, Depends, Request, Response
 from app.auth.dependencies import require_auth
 from app.auth.jwt_service import AccessTokenClaims
 from app.auth.repository import find_user_name_by_google_sub
-from app.database.mongo_repository import list_generated_documents
+from app.database.mongo_repository import (
+    document_approval_rows,
+    list_generated_documents,
+)
 from app.database.mongodb import get_generated_documents_collection
 from app.shared.constants import KTD_APPROVALS_REQUIRED
 from app.shared.errors import (
@@ -49,13 +52,14 @@ _DOCUMENTS_LIMIT = 50
 
 
 def _document_out(doc: dict[str, Any]) -> GeneratedDocument:
-    """Map one `generated_documents` Mongo row to its response model.
-    `_id` is the only identity a generated document has (it is not a graph
-    node), and `verified_at` is only set once the KTD is promoted - hence
-    the None pass-through rather than an empty string.
-    """
+    """Map one generated_documents row to its response model."""
     verified_at = doc.get("verified_at")
     subject_entity_id = doc.get("subject_entity_id")
+    approval_rows = document_approval_rows(doc)
+    has_list = "verification_requests" in doc or "approvals" in doc
+    approvals_received = (
+        len(approval_rows) if has_list else int(doc.get("approvals_received", 0))
+    )
     return GeneratedDocument(
         id=str(doc.get("_id", "")),
         doc_type=str(doc.get("doc_type", "")),
@@ -63,7 +67,7 @@ def _document_out(doc: dict[str, Any]) -> GeneratedDocument:
         subject_entity_id=(
             None if subject_entity_id is None else str(subject_entity_id)
         ),
-        approvals_received=int(doc.get("approvals_received", 0)),
+        approvals_received=approvals_received,
         verified_at=None if verified_at is None else str(verified_at),
     )
 
@@ -121,9 +125,7 @@ async def get_document(
     doc = await collection.find_one({"_id": _parse_document_id(document_id)})
     if doc is None:
         raise NotFoundError("Document not found")
-    approvals = [
-        await _approval_out(item) for item in doc.get("verification_requests") or []
-    ]
+    approvals = [await _approval_out(item) for item in document_approval_rows(doc)]
     data = DocumentDetailResponse(
         document=_document_out(doc),
         content=str(doc.get("content", "")),
@@ -149,7 +151,7 @@ async def _reject_duplicate(doc: dict[str, Any], claims: Any) -> None:
 
     candidates = await _claim_candidates(claims)
     current_user_id = str(getattr(claims, "user_id", ""))
-    for approval in doc.get("verification_requests") or []:
+    for approval in document_approval_rows(doc):
         existing_user_id = str(approval.get("user_id", ""))
         if existing_user_id == current_user_id:
             raise AlreadyApprovedError("User has already approved this document")

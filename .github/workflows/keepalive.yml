@@ -2,16 +2,17 @@ name: Keepalive
 
 # Keeps Neo4j Aura Free and MongoDB Atlas from going idle.
 #
-# Every 2 days this calls the deployed unauthenticated /health endpoint,
-# which queries Neo4j and Mongo. No signing key required.
+# Every day this calls the deployed unauthenticated /health endpoint,
+# which queries Neo4j and Mongo and runs one idempotent Neo4j write.
+# No signing key required.
 #
 # Required GitHub configuration:
 #   variable API_BASE_URL    deployed API origin, e.g. https://omnirag-api.onrender.com
 
 on:
   schedule:
-    # 06:00 UTC on odd days: approximately every 2 days.
-    - cron: "0 6 */2 * *"
+    # 06:00 UTC every day.
+    - cron: "0 6 * * *"
   workflow_dispatch:
 
 permissions:

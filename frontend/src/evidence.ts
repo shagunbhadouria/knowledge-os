@@ -45,6 +45,26 @@ function stringValue(value: unknown): string | null {
 }
 
 const SLACK_USER_ID = /^[UW][A-Z0-9]{6,}$/;
+const PLACEHOLDER_URL = /^https?:\/\/(?:www\.)?github\.com\/example(?:\/|$)/i;
+
+/** Placeholder seed URLs do not open a real page, so never link them. */
+function usableUrl(value: string | null): string | null {
+  if (!value || !/^https?:\/\//i.test(value)) return null;
+  if (PLACEHOLDER_URL.test(value)) return null;
+  return value;
+}
+
+function githubLabel(text: string, link: string): string {
+  const target = `${text} ${link}`.toLowerCase();
+  if (
+    target.includes("/pull/") ||
+    target.includes(":pr:") ||
+    target.includes("-pr-")
+  ) {
+    return "GitHub pull request";
+  }
+  return "GitHub commit";
+}
 
 /** A Slack user id is not a person's name. Prefer a resolved name. */
 function readableAuthor(value: unknown): string | null {
@@ -84,7 +104,7 @@ export function citationTypeLabel(
     sourcePart.includes("pr-") ||
     link.includes("github.com")
   ) {
-    return { type: "Source", label: "GitHub commit" };
+    return { type: "Source", label: githubLabel(sourcePart, link) };
   }
   if (sourcePart.includes("file") || link.includes("/file/")) {
     return { type: "Source", label: "File" };
@@ -116,8 +136,8 @@ export function toEvidenceBase(citation: unknown, index: number): EvidenceBase {
       stringValue(record.id) ??
       "";
     const rawUrl = stringValue(record.url);
-    const url = rawUrl && /^https?:\/\//i.test(rawUrl) ? rawUrl : null;
-    const typeLabel = citationTypeLabel(rawId, url);
+    const url = usableUrl(rawUrl);
+    const typeLabel = citationTypeLabel(rawId, rawUrl);
     const excerpt =
       stringValue(record.excerpt) ??
       stringValue(record.snippet) ??
@@ -182,7 +202,11 @@ function sourceTypeLabel(props: Record<string, unknown>): string | null {
   const sourceType = stringValue(props.source_type)?.toLowerCase();
   if (!sourceType) return null;
   if (sourceType === "slack") return "Slack message";
-  if (sourceType === "github") return "GitHub commit";
+  if (sourceType === "github") {
+    const id = stringValue(props.external_id) ?? "";
+    const link = stringValue(props.url) ?? "";
+    return githubLabel(id, link);
+  }
   if (sourceType === "file") return "File";
   return null;
 }
@@ -209,8 +233,8 @@ export function toEvidenceItem(
       if (base.type === "Source") {
         type = "Source";
         label = sourceTypeLabel(props) ?? base.label;
-        const propUrl = stringValue(props.url);
-        if (!url && propUrl && /^https?:\/\//i.test(propUrl)) url = propUrl;
+        const propUrl = usableUrl(stringValue(props.url));
+        if (!url && propUrl) url = propUrl;
       } else if (base.type === "Decision") {
         type = "Decision";
         label = "Decision";
@@ -254,7 +278,8 @@ function humanizeKey(key: string): string {
 
 export function describeBreakdown(
   breakdown: unknown,
-  subject: "answer" | "node" = "answer"
+  subject: "answer" | "node" = "answer",
+  citedCount?: number
 ): string[] {
   if (Array.isArray(breakdown)) {
     return breakdown.map((line) => String(line)).filter(Boolean);
@@ -273,12 +298,18 @@ export function describeBreakdown(
   if (sourceCount !== null) {
     const verb = subject === "node" ? "support" : "back";
     const singularVerb = subject === "node" ? "supports" : "backs";
+    const cited =
+      citedCount !== undefined && citedCount > sourceCount ? citedCount : null;
     lines.push(
       sourceCount === 0
         ? `No sources ${verb} this ${subject}.`
-        : sourceCount === 1
-          ? `1 source ${singularVerb} this ${subject}.`
-          : `${sourceCount} sources ${verb} this ${subject}.`
+        : cited !== null
+          ? sourceCount === 1
+            ? `Only 1 of the ${cited} cited sources ${singularVerb} this ${subject}.`
+            : `${sourceCount} of the ${cited} cited sources ${verb} this ${subject}.`
+          : sourceCount === 1
+            ? `1 source ${singularVerb} this ${subject}.`
+            : `${sourceCount} sources ${verb} this ${subject}.`
     );
   }
 

@@ -354,7 +354,9 @@ export function QueryInterface({ token }: QueryInterfaceProps) {
       ? confidenceSummary(confidence, breakdown)
       : null;
   const factors =
-    confidence !== null && completed ? describeBreakdown(breakdown) : [];
+    confidence !== null && completed
+      ? describeBreakdown(breakdown, "answer", evidence.length)
+      : [];
   const uploadIsError =
     Boolean(upload?.error) ||
     upload?.status === "failed" ||
@@ -534,6 +536,7 @@ export function QueryInterface({ token }: QueryInterfaceProps) {
             {evidence.length > 0 && (
               <span className={ask.evidenceCount}>
                 {evidence.length} source{evidence.length === 1 ? "" : "s"}
+                {" "}cited
               </span>
             )}
           </div>
