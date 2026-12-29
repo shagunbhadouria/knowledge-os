@@ -54,7 +54,7 @@ EVENTS: list[CorpusEvent] = [
         ),
         author="Arjun Mehta",
         occurred_at=datetime(2026, 12, 1, 11, 0, tzinfo=UTC),
-        url="https://github.com/example/omnirag/commit/a1b2c3d4",
+        url="https://github.com/shagunbhadouria/knowledge-os/commit/a1b2c3d4",
         metadata={"concepts": ["JWT"]},
     ),
     CorpusEvent(

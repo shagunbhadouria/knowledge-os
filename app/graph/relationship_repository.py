@@ -34,10 +34,12 @@ async def list_experts_for_concept(
 
         result = await session.run(
             "MATCH (e:Entity)-[r:EXPERTISE_IN]->(c:Concept {name: $name}) "
-            "RETURN e.canonical_name AS entity_name, "
-            "       r.contribution_score AS contribution_score, "
-            "       r.contribution_count AS contribution_count "
-            "ORDER BY r.contribution_score DESC",
+            "MATCH (e)-[:ALIAS_OF*0..5]->(root:Entity) "
+            "WHERE NOT (root)-[:ALIAS_OF]->() "
+            "RETURN root.canonical_name AS entity_name, "
+            "       sum(r.contribution_score) AS contribution_score, "
+            "       sum(coalesce(r.contribution_count, 0)) AS contribution_count "
+            "ORDER BY contribution_score DESC",
             name=concept,
         )
         rows: list[dict[str, Any]] = await result.data()
@@ -160,8 +162,14 @@ async def list_all_relationships(
             "ORDER BY source, target, type"
         )
         records = await result.data()
+        alias_result = await session.run(
+            "MATCH (alias:Entity)-[:ALIAS_OF*1..5]->(root:Entity) "
+            "WHERE NOT (root)-[:ALIAS_OF]->() "
+            "RETURN alias.canonical_name AS alias, root.canonical_name AS root"
+        )
+        alias_rows = await alias_result.data()
 
-    return [
+    relationships = [
         {
             "source": str(r["source"]),
             "target": str(r["target"]),
@@ -169,6 +177,28 @@ async def list_all_relationships(
         }
         for r in records
     ]
+    alias_map = {str(r["alias"]): str(r["root"]) for r in alias_rows}
+    return collapse_alias_relationships(relationships, alias_map)
+
+
+def collapse_alias_relationships(
+    relationships: list[dict[str, Any]], alias_map: dict[str, str]
+) -> list[dict[str, Any]]:
+    """Attach alias edges to the canonical Entity and drop alias-only edges."""
+    collapsed: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for rel in relationships:
+        source = alias_map.get(str(rel["source"]), str(rel["source"]))
+        target = alias_map.get(str(rel["target"]), str(rel["target"]))
+        rel_type = str(rel["type"])
+        if source == target and rel_type == "ALIAS_OF":
+            continue
+        key = (source, target, rel_type)
+        if key in seen:
+            continue
+        seen.add(key)
+        collapsed.append({**rel, "source": source, "target": target})
+    return collapsed
 
 
 async def list_unanswered_questions(

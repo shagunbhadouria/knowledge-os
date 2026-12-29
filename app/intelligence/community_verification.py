@@ -1,13 +1,3 @@
-"""Community verification workflow for generated documents.
-Blueprint 2.3 / Phase 9: community members approve/reject AI-generated
-KTDs. Two of three approvals promotes trust_tier from ai_draft to verified.
-Each user can only approve once per document (ALREADY_APPROVED on repeat).
-API endpoints:
-  GET    /documents?type=knowledge_transfer&status=ai_draft
-  GET    /documents/{document_id}
-  POST   /documents/{document_id}/approve
-"""
-
 from __future__ import annotations
 
 from datetime import UTC, datetime
@@ -17,12 +7,16 @@ from fastapi import APIRouter, Depends, Request, Response
 
 from app.auth.dependencies import require_auth
 from app.auth.jwt_service import AccessTokenClaims
-from app.auth.repository import find_user_name_by_google_sub
+from app.auth.repository import (
+    find_linked_entity_by_google_sub,
+    find_user_name_by_google_sub,
+)
 from app.database.mongo_repository import (
     document_approval_rows,
     list_generated_documents,
 )
 from app.database.mongodb import get_generated_documents_collection
+from app.intelligence.approval_identity import entity_keys, identity_keys
 from app.shared.constants import KTD_APPROVALS_REQUIRED
 from app.shared.errors import (
     NotFoundError,
@@ -46,13 +40,10 @@ router = APIRouter(prefix="/api/v1", tags=["intelligence"])
 _Claims = Annotated[AccessTokenClaims, Depends(require_auth)]
 logger = get_logger(__name__)
 
-#: Upper bound on documents returned by GET /documents (Blueprint 2.4
-#: paginates this endpoint; no query param for it yet).
 _DOCUMENTS_LIMIT = 50
 
 
 def _document_out(doc: dict[str, Any]) -> GeneratedDocument:
-    """Map one generated_documents row to its response model."""
     verified_at = doc.get("verified_at")
     subject_entity_id = doc.get("subject_entity_id")
     approval_rows = document_approval_rows(doc)
@@ -105,7 +96,6 @@ async def list_documents(
 
 
 async def _approval_out(approval: dict[str, Any]) -> DocumentApproval:
-    """One approval row with the stored person name when one exists."""
     user_id = str(approval.get("user_id", ""))
     name = approval.get("approver_name") or await find_user_name_by_google_sub(user_id)
     return DocumentApproval(
@@ -136,7 +126,6 @@ async def get_document(
 
 
 def _parse_document_id(document_id: str) -> Any:
-    """Parse an ObjectId or raise the standard ValidationError."""
     from bson import ObjectId
     from bson.errors import InvalidId
 
@@ -163,22 +152,24 @@ async def _reject_duplicate(doc: dict[str, Any], claims: Any) -> None:
 
 
 async def _claim_candidates(claims: Any) -> set[str]:
-    """Identities that may match a contributor, including the stored user name."""
+    """Identities that may match a contributor, including stored name/link."""
+    user_id = str(getattr(claims, "user_id", ""))
     candidates = {
         str(value)
         for value in (
-            getattr(claims, "user_id", ""),
+            user_id,
             getattr(claims, "email", ""),
             getattr(claims, "name", ""),
         )
         if value
     }
     if not getattr(claims, "name", ""):
-        user_name = await find_user_name_by_google_sub(
-            str(getattr(claims, "user_id", ""))
-        )
-        if user_name:
-            candidates.add(user_name)
+        for stored in (
+            await find_user_name_by_google_sub(user_id),
+            await find_linked_entity_by_google_sub(user_id),
+        ):
+            if stored:
+                candidates.add(stored)
     return candidates
 
 
@@ -202,7 +193,11 @@ async def _enforce_top3(doc: dict[str, Any], claims: Any) -> None:
             "MATCH (subject:Entity {canonical_name: $name})-"
             "[:EXPERTISE_IN]->(c:Concept) "
             "MATCH (e:Entity)-[r:EXPERTISE_IN]->(c) "
-            "RETURN e.canonical_name AS entity, "
+            "MATCH (e)-[:ALIAS_OF*0..5]->(root:Entity) "
+            "WHERE NOT (root)-[:ALIAS_OF]->() "
+            "WITH root, r "
+            "RETURN root.canonical_name AS entity, "
+            "root.known_aliases AS aliases, "
             "sum(r.contribution_score) AS score "
             "ORDER BY score DESC LIMIT 3",
             name=subject_entity_id,
@@ -212,11 +207,12 @@ async def _enforce_top3(doc: dict[str, Any], claims: Any) -> None:
         raise UnauthorizedError(
             "Top-3 contributors cannot be determined for this document."
         )
-    top_entities = {str(row.get("entity", "")) for row in top3_rows}
-    if not (candidates & top_entities):
-        raise UnauthorizedError(
-            "Only the top-3 contributors may approve this document."
-        )
+    wanted = identity_keys(candidates)
+    for row in top3_rows:
+        allowed = entity_keys(str(row.get("entity", "")), row.get("aliases") or [])
+        if wanted & allowed:
+            return
+    raise UnauthorizedError("Only the top-3 contributors may approve this document.")
 
 
 async def _apply_approval(

@@ -125,7 +125,7 @@ async def test_causal_answer_states_schema_flexibility_from_pr_147() -> None:
                 "uid": "uid-pg",
                 "statement": pg_statement,
                 "decided_by": "Priya Sharma",
-                "source_url": "https://github.com/example/omnirag/pull/147",
+                "source_url": "https://github.com/shagunbhadouria/knowledge-os/pull/147",
                 "status": "active",
                 "superseded_by": None,
             }
@@ -140,7 +140,7 @@ async def test_causal_answer_states_schema_flexibility_from_pr_147() -> None:
             {
                 "statement": pg_statement,
                 "decided_by": "Priya Sharma",
-                "source_url": "https://github.com/example/omnirag/pull/147",
+                "source_url": "https://github.com/shagunbhadouria/knowledge-os/pull/147",
             },
         ),
         _fused_node(
@@ -149,7 +149,7 @@ async def test_causal_answer_states_schema_flexibility_from_pr_147() -> None:
             source_text,
             {
                 "content_preview": source_text,
-                "url": "https://github.com/example/omnirag/pull/147",
+                "url": "https://github.com/shagunbhadouria/knowledge-os/pull/147",
             },
         ),
     ]
@@ -189,7 +189,7 @@ async def test_causal_answer_mentions_later_supersedes_reversal() -> None:
                 "uid": "uid-jwt",
                 "statement": old_statement,
                 "decided_by": "Arjun Mehta",
-                "source_url": "https://github.com/example/omnirag/pull/12",
+                "source_url": "https://github.com/shagunbhadouria/knowledge-os/pull/12",
                 "status": "superseded",
                 "superseded_by": new_statement,
             },

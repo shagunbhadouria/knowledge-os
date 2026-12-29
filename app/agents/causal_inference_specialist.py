@@ -26,6 +26,15 @@ def decision_keywords_found(query_lower: str) -> bool:
 
 
 _WORD = re.compile(r"[a-z0-9]+")
+_PLACEHOLDER_URL = re.compile(
+    r"^https?://(?:www\.)?github\.com/example(?:/|$)", re.IGNORECASE
+)
+
+
+def _usable_source_url(value: str) -> str:
+    return "" if _PLACEHOLDER_URL.search(value.strip()) else value.strip()
+
+
 _QUERY_STOPWORDS = frozenset(
     "why did do does we our you your the and for with that this from move "
     "moved moving away to in on at by as an a it is are was were be or if "
@@ -214,9 +223,10 @@ def _compose_causal_answer(
     source = _find_reason_source(decision, fused)
     if source is not None:
         source_item, source_text, source_url = source
-        if source_url:
+        usable_url = _usable_source_url(source_url)
+        if usable_url:
             sentences.append(
-                _sentence(f"The cited source {source_url} states: {source_text}")
+                _sentence(f"The cited source {usable_url} states: {source_text}")
             )
         else:
             sentences.append(_sentence(f"The cited source states: {source_text}"))

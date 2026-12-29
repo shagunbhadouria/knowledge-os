@@ -41,6 +41,22 @@ from app.shared.logger import get_logger
 logger = get_logger(__name__)
 
 
+def _utc(value: Any) -> datetime:
+    if isinstance(value, str):
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    elif isinstance(value, datetime):
+        parsed = value
+    else:
+        raise TypeError(f"unsupported timestamp: {value!r}")
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _utc_opt(value: Any) -> datetime | None:
+    return None if value is None else _utc(value)
+
+
 @dataclass(frozen=True)
 class ReviewItem:
     """One queued candidate pair."""
@@ -75,8 +91,8 @@ class ReviewItem:
             graph=float(document["graph"]),
             deciding_stage=str(document["deciding_stage"]),
             status=str(document["status"]),
-            created_at=document["created_at"],
-            resolved_at=document.get("resolved_at"),
+            created_at=_utc(document["created_at"]),
+            resolved_at=_utc_opt(document.get("resolved_at")),
             resolution_note=document.get("resolution_note"),
             merge_id=document.get("merge_id"),
         )

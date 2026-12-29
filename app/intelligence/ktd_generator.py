@@ -20,6 +20,10 @@ from typing import Any
 
 from app.config import get_settings
 from app.database.mongodb import get_generated_documents_collection
+from app.intelligence.entity_activity import _time_key
+from app.intelligence.entity_activity import (
+    merge_entity_activity as _merge_entity_activity,
+)
 from app.shared.logger import get_logger
 
 logger = get_logger(__name__)
@@ -43,19 +47,24 @@ async def _find_stale_entities(driver: Any) -> list[dict[str, Any]]:
     async with driver.session() as session:
         result = await session.run(
             "MATCH (e:Entity) "
-            "WHERE e.last_active_at < datetime($cutoff) "
             "RETURN e.canonical_name AS canonical_name, "
-            "       e.last_active_at AS last_active_at "
-            "ORDER BY e.last_active_at ASC",
-            cutoff=cutoff.isoformat(),
+            "       e.last_active_at AS last_active_at"
         )
         records = await result.data()
-
+        alias_result = await session.run(
+            "MATCH (alias:Entity)-[:ALIAS_OF*1..5]->(root:Entity) "
+            "WHERE NOT (root)-[:ALIAS_OF]->() "
+            "RETURN alias.canonical_name AS alias, root.canonical_name AS root"
+        )
+        alias_rows = await alias_result.data()
+    alias_map = {str(r["alias"]): str(r["root"]) for r in alias_rows}
     entities = []
-    for r in records:
+    for r in _merge_entity_activity(records, alias_map):
+        last_active_key = _time_key(r["last_active_at"])
+        if last_active_key is None or last_active_key >= cutoff:
+            continue
         entity_name = r["canonical_name"]
         concepts, decisions = await _fetch_contribution_history(driver, entity_name)
-
         entities.append(
             {
                 "canonical_name": entity_name,
@@ -64,7 +73,7 @@ async def _find_stale_entities(driver: Any) -> list[dict[str, Any]]:
                 "decisions": decisions,
             }
         )
-
+    entities.sort(key=lambda item: str(item["last_active_at"]))
     return entities
 
 
@@ -76,19 +85,22 @@ async def _fetch_contribution_history(
     decisions: list[str] = []
     async with driver.session() as session:
         concept_result = await session.run(
-            "MATCH (e:Entity {canonical_name: $name})-"
-            "[r:EXPERTISE_IN]->(c:Concept) "
-            "RETURN c.name AS name, r.contribution_score AS score "
-            "ORDER BY r.contribution_score DESC",
+            "MATCH (root:Entity {canonical_name: $name}) "
+            "MATCH (e:Entity)-[:ALIAS_OF*0..5]->(root) "
+            "MATCH (e)-[r:EXPERTISE_IN]->(c:Concept) "
+            "RETURN c.name AS name, max(r.contribution_score) AS score "
+            "ORDER BY score DESC",
             name=entity_name,
         )
         concept_rows = await concept_result.data()
         concepts = [row["name"] for row in concept_rows]
 
         decision_result = await session.run(
-            "MATCH (e:Entity {canonical_name: $name})-[r:DECIDED]->(d:Decision) "
-            "RETURN d.statement AS statement "
-            "ORDER BY d.decided_at DESC",
+            "MATCH (root:Entity {canonical_name: $name}) "
+            "MATCH (e:Entity)-[:ALIAS_OF*0..5]->(root) "
+            "MATCH (e)-[:DECIDED]->(d:Decision) "
+            "RETURN DISTINCT d.statement AS statement, d.decided_at AS decided_at "
+            "ORDER BY decided_at DESC",
             name=entity_name,
         )
         decision_rows = await decision_result.data()

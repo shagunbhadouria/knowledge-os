@@ -31,7 +31,14 @@ async def get_node_counts_by_label(
         for label in _COUNTABLE_LABELS:
             # Label is drawn only from _COUNTABLE_LABELS above, never
             # from caller input - see module docstring.
-            result = await session.run(f"MATCH (n:{label}) RETURN count(n) AS c")
+            if label == "Entity":
+                query = (
+                    "MATCH (n:Entity) WHERE NOT (n)-[:ALIAS_OF]->() "
+                    "RETURN count(n) AS c"
+                )
+            else:
+                query = f"MATCH (n:{label}) RETURN count(n) AS c"
+            result = await session.run(query)
             record = await result.single()
             counts[label] = record["c"] if record else 0
     return counts
@@ -96,17 +103,20 @@ async def list_nodes_by_label(
     """
 
     driver = driver or get_driver()
+    if label == "Entity":
+        match = "MATCH (n:Entity) WHERE NOT (n)-[:ALIAS_OF]->() "
+    else:
+        match = f"MATCH (n:{label}) "
     async with driver.session() as session:
         result = await session.run(
-            f"MATCH (n:{label}) RETURN n ORDER BY n.valid_from "
-            "SKIP $offset LIMIT $limit",
+            match + "RETURN n ORDER BY n.valid_from SKIP $offset LIMIT $limit",
             offset=offset,
             limit=limit,
         )
         records = await result.data()
         nodes = [_coerce_neo4j_datetimes(_record_properties(r, "n")) for r in records]
 
-        count_result = await session.run(f"MATCH (n:{label}) RETURN count(n) AS c")
+        count_result = await session.run(match + "RETURN count(n) AS c")
         count_record = await count_result.single()
         total = count_record["c"] if count_record else 0
 

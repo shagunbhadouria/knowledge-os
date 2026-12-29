@@ -83,6 +83,19 @@ async def find_user_name_by_google_sub(google_sub: str) -> str:
     return str(existing.get("name") or "")
 
 
+async def find_linked_entity_by_google_sub(google_sub: str) -> str:
+    """Return the graph Entity canonical name linked to a Google user, or ""."""
+
+    if not google_sub:
+        return ""
+    existing = await get_users_collection().find_one(
+        {"google_sub": google_sub}, {"entity_canonical_name": 1}
+    )
+    if not existing:
+        return ""
+    return str(existing.get("entity_canonical_name") or "")
+
+
 async def ensure_indexes() -> None:
     """Unique index on google_sub - prevents two user documents ever
     representing the same Google account (e.g. under a race between

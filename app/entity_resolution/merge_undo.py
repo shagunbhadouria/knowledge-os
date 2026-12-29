@@ -42,6 +42,22 @@ from app.shared.logger import get_logger
 logger = get_logger(__name__)
 
 
+def _utc(value: Any) -> datetime:
+    if isinstance(value, str):
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    elif isinstance(value, datetime):
+        parsed = value
+    else:
+        raise TypeError(f"unsupported timestamp: {value!r}")
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _utc_opt(value: Any) -> datetime | None:
+    return None if value is None else _utc(value)
+
+
 @dataclass(frozen=True)
 class MergeEvent:
     """One recorded merge, as stored in MongoDB."""
@@ -67,10 +83,10 @@ class MergeEvent:
             merged_canonical_name=str(document["merged_canonical_name"]),
             merge_confidence=float(document["merge_confidence"]),
             resolution_stage=str(document["resolution_stage"]),
-            merged_at=document["merged_at"],
+            merged_at=_utc(document["merged_at"]),
             kept_aliases_before=list(document["kept_aliases_before"]),
             merged_aliases_before=list(document["merged_aliases_before"]),
-            undone_at=document.get("undone_at"),
+            undone_at=_utc_opt(document.get("undone_at")),
         )
 
 

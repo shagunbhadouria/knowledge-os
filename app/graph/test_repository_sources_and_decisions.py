@@ -42,7 +42,7 @@ class TestGetSourceByExternalId:
                 "n": {
                     "source_type": "github",
                     "external_id": "seed-pr-147",
-                    "url": "https://github.com/example/pr/147",
+                    "url": "https://github.com/shagunbhadouria/knowledge-os/pull/147",
                     "author_id": "Priya Sharma",
                     "content_preview": "preview",
                     "ingested_at": neo4j_dt,

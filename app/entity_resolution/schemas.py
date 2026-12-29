@@ -2,9 +2,19 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
+from typing import Annotated
 
-from pydantic import BaseModel
+from pydantic import AfterValidator, BaseModel
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+UtcDatetime = Annotated[datetime, AfterValidator(_as_utc)]
 
 
 class ReviewActionRequest(BaseModel):
@@ -21,8 +31,8 @@ class ReviewItemOut(BaseModel):
     graph: float
     deciding_stage: str
     status: str
-    created_at: datetime
-    resolved_at: datetime | None = None
+    created_at: UtcDatetime
+    resolved_at: UtcDatetime | None = None
     resolution_note: str | None = None
     merge_id: str | None = None
 
@@ -48,8 +58,8 @@ class MergeEventOut(BaseModel):
     merged_canonical_name: str
     merge_confidence: float
     resolution_stage: str
-    merged_at: datetime
-    undone_at: datetime | None = None
+    merged_at: UtcDatetime
+    undone_at: UtcDatetime | None = None
 
 
 class MergeListResponse(BaseModel):

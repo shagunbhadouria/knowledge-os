@@ -101,10 +101,13 @@ async def _experts_from_neo4j(concept_name: str, driver: Any) -> list[dict[str, 
             result = await session.run(
                 "MATCH (e:Entity)-[r:EXPERTISE_IN]->"
                 "(c:Concept {name: $name}) "
-                "RETURN e.canonical_name AS entity_name, "
-                "       r.contribution_score AS contribution_score, "
-                "       r.contribution_count AS contribution_count "
-                "ORDER BY r.contribution_score DESC",
+                "MATCH (e)-[:ALIAS_OF*0..5]->(root:Entity) "
+                "WHERE NOT (root)-[:ALIAS_OF]->() "
+                "RETURN root.canonical_name AS entity_name, "
+                "       sum(r.contribution_score) AS contribution_score, "
+                "       sum(coalesce(r.contribution_count, 0)) "
+                "           AS contribution_count "
+                "ORDER BY contribution_score DESC",
                 name=concept_name,
             )
             rows = await result.data()

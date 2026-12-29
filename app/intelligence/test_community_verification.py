@@ -77,6 +77,11 @@ async def test_claim_without_name_uses_stored_user_name() -> None:
             "find_user_name_by_google_sub",
             new=AsyncMock(return_value="Priya Sharma"),
         ),
+        patch.object(
+            community_verification,
+            "find_linked_entity_by_google_sub",
+            new=AsyncMock(return_value=""),
+        ),
     ):
         await community_verification._enforce_top3(doc, claims)
 
