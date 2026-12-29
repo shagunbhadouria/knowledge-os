@@ -25,6 +25,7 @@ from app.shared.constants import (
 from app.shared.llm_client import LLMUnavailableError
 from app.shared.llm_client import chat_completion as chat_completion
 from app.shared.logger import get_logger
+from app.shared.timestamps import utc_iso
 from app.websearch.provider import WebResult, WebSearchProvider, get_provider
 
 logger = get_logger(__name__)
@@ -46,7 +47,7 @@ def _evidence_items(results: list[WebResult]) -> list[dict[str, Any]]:
                 "url": result.url,
                 "domain": result.domain,
                 "snippet": result.snippet,
-                "retrieved_at": result.retrieved_at.isoformat(),
+                "retrieved_at": utc_iso(result.retrieved_at),
             },
         }
         for index, result in enumerate(results, start=1)
@@ -125,7 +126,7 @@ def _payload(
             "title": result.title,
             "url": result.url,
             "domain": result.domain,
-            "retrieved_at": result.retrieved_at.isoformat(),
+            "retrieved_at": utc_iso(result.retrieved_at),
         }
         for result in results
     ]

@@ -2189,7 +2189,7 @@ believed at any point in the past, not just today.
 | NVIDIA_API_KEY         | NVIDIA API key from build.nvidia.com — **optional**; unset means the rule-based classifier fallback (8.1, R-95) | nvapi\_...          | Optional     |
 | NVIDIA_BASE_URL        | OpenAI-compatible base URL for NVIDIA Nemotron             | https://integrate.api.nvidia.com/v1                | Required     |
 | NVIDIA_MODEL_FAST      | Nemotron model id for classification tasks                 | nvidia/nemotron-3.5-lightning-30b-a3b                     | Required     |
-| NVIDIA_MODEL_SMART     | Nemotron model id for reasoning and generation             | nvidia/nemotron-3-ultra-550b-a55b             | Required     |
+| NVIDIA_MODEL_SMART     | Nemotron model id for reasoning and generation             | nvidia/nemotron-3.5-lightning-30b-a3b             | Required     |
 | OLLAMA_BASE_URL        | Ollama local server — used for privacy classifier           | http://localhost:11434                              | Required     |
 | ALLOW_EXTERNAL_LLM_WITHOUT_OLLAMA | Keep external (NVIDIA) calls when Ollama is down, for content the keyword check did not mark sensitive or HR | false | Optional |
 | WEB_FALLBACK_ENABLED   | Enable web-search fallback when grounded retrieval abstains   | false                                                | Optional     |
@@ -2345,9 +2345,9 @@ Total setup time: approximately 15 minutes first run (model downloads),
 |-------------------------------------------------------|-------------------------|--------------|-------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------|
 | Message type classification (high frequency)          | NVIDIA_MODEL_FAST (env) | NVIDIA       | Fast enough for 5-class classification. Runs on every ingested message. Model id is env-only, never in code.   | Rule-based classifier — decision keywords, question markers (the DEFAULT while NVIDIA_API_KEY is unset) |
 | Query type classification                             | nvidia/nemotron-3.5-lightning-30b-a3b | NVIDIA NIM | Same — simple classification, speed matters                                                                 | Rule-based classifier                                       |
-| Agent reasoning — all three specialists + coordinator | nvidia/nemotron-3-ultra-550b-a55b     | NVIDIA NIM | Complex causal reasoning and synthesis needs the larger smart model for multi-step reasoning. | Ollama llama3 local                                         |
+| Agent reasoning — all three specialists + coordinator | nvidia/nemotron-3.5-lightning-30b-a3b     | NVIDIA NIM | Complex causal reasoning and synthesis needs the larger smart model for multi-step reasoning. | Ollama llama3 local                                         |
 | Self-reflection step                                  | nvidia/nemotron-3.5-lightning-30b-a3b | NVIDIA NIM | Self-reflection is a classification — complete or incomplete. The fast model is enough.                    | Return complete: true — skip reflection                     |
-| KTD and drift narration generation                    | nvidia/nemotron-3-ultra-550b-a55b     | NVIDIA NIM | Narrative generation needs coherent long-form output. The smart model gives the best quality.                                   | Ollama llama3 local                                         |
+| KTD and drift narration generation                    | nvidia/nemotron-3.5-lightning-30b-a3b     | NVIDIA NIM | Narrative generation needs coherent long-form output. The smart model gives the best quality.                                   | Ollama llama3 local                                         |
 | Privacy classification                                | llama3 via Ollama       | Local        | Sensitive content MUST NOT leave the machine. Local Ollama is non-negotiable for this task.                 | Keyword matching fallback                                   |
 
 > **8.2 — RAG Architecture**

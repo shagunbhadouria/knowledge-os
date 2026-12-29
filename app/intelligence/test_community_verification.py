@@ -49,13 +49,24 @@ def _claims(name: str, email: str) -> SimpleNamespace:
 
 async def test_top_three_contributor_may_approve() -> None:
     rows = [
-        {"entity": "Priya Sharma", "score": 0.9},
+        {
+            "entity": "Priya Sharma",
+            "aliases": ["priya@example.com"],
+            "score": 0.9,
+        },
         {"entity": "Arjun Mehta", "score": 0.7},
         {"entity": "Sam Wilson", "score": 0.5},
     ]
     doc = {"subject_entity_id": "MongoDB"}
 
-    with patch("app.database.neo4j.get_driver", return_value=_Driver(rows)):
+    with (
+        patch("app.database.neo4j.get_driver", return_value=_Driver(rows)),
+        patch.object(
+            community_verification,
+            "find_linked_entity_by_google_sub",
+            new=AsyncMock(return_value=""),
+        ),
+    ):
         await community_verification._enforce_top3(
             doc, _claims("Priya Sharma", "priya@example.com")
         )
@@ -82,6 +93,7 @@ async def test_claim_without_name_uses_stored_user_name() -> None:
             "find_linked_entity_by_google_sub",
             new=AsyncMock(return_value=""),
         ),
+        pytest.raises(UnauthorizedError),
     ):
         await community_verification._enforce_top3(doc, claims)
 
@@ -96,6 +108,11 @@ async def test_other_user_is_rejected() -> None:
 
     with (
         patch("app.database.neo4j.get_driver", return_value=_Driver(rows)),
+        patch.object(
+            community_verification,
+            "find_linked_entity_by_google_sub",
+            new=AsyncMock(return_value=""),
+        ),
         pytest.raises(UnauthorizedError) as exc,
     ):
         await community_verification._enforce_top3(
@@ -187,8 +204,16 @@ def _document(approvals: list[dict[str, Any]] | None = None) -> dict[str, Any]:
 
 
 _TOP_ROWS = [
-    {"entity": "Priya Sharma", "score": 220.0},
-    {"entity": "Divya Rao", "score": 40.0},
+    {
+        "entity": "Priya Sharma",
+        "aliases": ["priya@omnirag.local", "priya@example.com"],
+        "score": 220.0,
+    },
+    {
+        "entity": "Divya Rao",
+        "aliases": ["divya@omnirag.local", "divya@example.com"],
+        "score": 40.0,
+    },
 ]
 
 
@@ -212,6 +237,11 @@ async def _approve(
             return_value=collection,
         ),
         patch("app.database.neo4j.get_driver", return_value=_Driver(_TOP_ROWS)),
+        patch.object(
+            community_verification,
+            "find_linked_entity_by_google_sub",
+            new=AsyncMock(return_value=""),
+        ),
     ):
         route = community_verification.approve_document.__wrapped__
         return await route(_request(), SimpleNamespace(), claims, doc_id)
@@ -355,7 +385,14 @@ class _QueryRecorder:
 
 async def test_top_three_query_ranks_all_contributors_to_subject_concepts() -> None:
     recorder = _QueryRecorder()
-    with patch("app.database.neo4j.get_driver", return_value=recorder):
+    with (
+        patch("app.database.neo4j.get_driver", return_value=recorder),
+        patch.object(
+            community_verification,
+            "find_linked_entity_by_google_sub",
+            new=AsyncMock(return_value=""),
+        ),
+    ):
         await community_verification._enforce_top3(
             {"subject_entity_id": "Priya Sharma"},
             _claims("Divya Rao", "divya@example.com"),

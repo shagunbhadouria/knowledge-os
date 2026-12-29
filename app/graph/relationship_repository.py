@@ -9,6 +9,7 @@ from neo4j import AsyncDriver
 from app.database.neo4j import get_driver
 from app.graph.label_registry import NodeLabel
 from app.shared.constants import GAP_ASK_COUNT_THRESHOLD
+from app.shared.timestamps import utc_iso
 
 
 async def list_experts_for_concept(
@@ -227,11 +228,7 @@ async def list_unanswered_questions(
         {
             "text": r["text"],
             "asked_by": r["asked_by"],
-            "asked_at": (
-                r["asked_at"].isoformat()
-                if hasattr(r["asked_at"], "isoformat")
-                else str(r["asked_at"])
-            ),
+            "asked_at": utc_iso(r["asked_at"]),
             "ask_count": r["ask_count"],
         }
         for r in records

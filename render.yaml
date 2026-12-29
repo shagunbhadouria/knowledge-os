@@ -33,7 +33,7 @@ services:
       - key: NVIDIA_MODEL_FAST
         value: nvidia/nemotron-3.5-lightning-30b-a3b
       - key: NVIDIA_MODEL_SMART
-        value: nvidia/nemotron-3-ultra-550b-a55b
+        value: nvidia/nemotron-3.5-lightning-30b-a3b
       # Ollama is not deployed in production. Set this to a reachable
       # placeholder; with ALLOW_EXTERNAL_LLM_WITHOUT_OLLAMA=false, ingestion
       # skips external NVIDIA calls when Ollama is unavailable.

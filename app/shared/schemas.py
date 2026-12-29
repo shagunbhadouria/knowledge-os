@@ -1,9 +1,4 @@
-"""Shared Pydantic models and API schema contracts.
-
-Rule R-33: every shape shared across more than one module lives here,
-once. Nothing here contains business logic (Rule R-48 layer 5) — pure
-data contracts only.
-"""
+"""Shared Pydantic models and pure API schema contracts (Rule R-33)."""
 
 from __future__ import annotations
 
@@ -11,19 +6,33 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, TypeVar
 from uuid import uuid4
 
-from pydantic import AfterValidator, BaseModel, Field
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field
 
 from app.shared.constants import API_VERSION
 from app.shared.errors import _validate_date_str
+from app.shared.timestamps import (
+    normalize_timestamp_fields,
+    utc_iso,
+    utc_iso_opt,
+)
 
 DataT = TypeVar("DataT")
+UtcIsoString = Annotated[str, BeforeValidator(utc_iso)]
+UtcIsoStringOptional = Annotated[str | None, BeforeValidator(utc_iso_opt)]
+NormalizedDict = Annotated[dict[str, Any], AfterValidator(normalize_timestamp_fields)]
+NormalizedDictOptional = Annotated[
+    dict[str, Any] | None, AfterValidator(normalize_timestamp_fields)
+]
+NormalizedDictList = Annotated[
+    list[dict[str, Any]], AfterValidator(normalize_timestamp_fields)
+]
+NormalizedWebSources = Annotated[
+    list[dict[str, str]], AfterValidator(normalize_timestamp_fields)
+]
 
 
 class HealthResponse(BaseModel):
-    """GET /health response — not wrapped in the standard envelope,
-    since it must stay trivially parseable by uptime monitors and
-    load balancers (Rule R-89: explicit per-service status, never a
-    bare 200)."""
+    """GET /health response (Rule R-89: explicit per-service status)."""
 
     status: Literal["healthy", "degraded", "starting", "disabled"]
     services: dict[str, Literal["healthy", "unhealthy", "starting", "disabled"]]
@@ -44,21 +53,11 @@ class Meta(BaseModel):
 
     version: str = API_VERSION
     request_id: str = Field(default_factory=lambda: str(uuid4()))
-    timestamp: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
+    timestamp: UtcIsoString = Field(default_factory=lambda: utc_iso(datetime.now(UTC)))
 
 
 class Envelope[DataT](BaseModel):
-    """Standard API response envelope (Blueprint 2.4, Rule R-28).
-
-    Every endpoint returns exactly this shape:
-
-        { "success": true,  "data": {...}, "error": null,  "meta": {...} }
-        { "success": false, "data": null,  "error": {...}, "meta": {...} }
-
-    Construct via Envelope.ok(...) or Envelope.fail(...) rather than
-    the constructor directly, so success/data/error can never be set
-    inconsistently with each other.
-    """
+    """Standard API response envelope (Blueprint 2.4, Rule R-28)."""
 
     success: bool
     data: DataT | None = None
@@ -160,20 +159,20 @@ class QueryResponse(BaseModel):
     agents_used: list[str]
     support_ratio: float = 1.0
     answer_mode: str = "graph"
-    web_sources: list[dict[str, str]] = []
+    web_sources: NormalizedWebSources = []
 
 
 class GraphNode(BaseModel):
     id: str
     type: str
-    properties: dict[str, Any]
+    properties: NormalizedDict
 
 
 class GraphNodesResponse(BaseModel):
     nodes: list[GraphNode]
     total: int
-    links: list[dict[str, Any]] = []
-    relationships: list[dict[str, Any]] = []
+    links: NormalizedDictList = []
+    relationships: NormalizedDictList = []
 
 
 class NodeDetailResponse(BaseModel):
@@ -184,21 +183,21 @@ class NodeDetailResponse(BaseModel):
 
 
 class GraphHistoryResponse(BaseModel):
-    node_state_at_timestamp: dict[str, Any] | None
-    changes_since: list[dict[str, Any]]
+    node_state_at_timestamp: NormalizedDictOptional
+    changes_since: NormalizedDictList
 
 
 class DriftChange(BaseModel):
     property: str
     old_value: str
     new_value: str
-    changed_at: str
+    changed_at: UtcIsoString
 
 
 class DriftResponse(BaseModel):
     drift_detected: bool
     summary: str
-    changes: list[dict[str, Any]]
+    changes: NormalizedDictList
 
 
 class Expert(BaseModel):
@@ -221,7 +220,7 @@ class QuestionOut(BaseModel):
 class Gap(BaseModel):
     text: str
     asked_by: str
-    asked_at: str
+    asked_at: UtcIsoString
     ask_count: int
 
 
@@ -249,7 +248,7 @@ class GeneratedDocument(BaseModel):
     approvals_received: int
     # Set only once a KTD is promoted at KTD_APPROVALS_REQUIRED approvals
     # (Blueprint 2.3's generated_documents.verified_at column).
-    verified_at: str | None = None
+    verified_at: UtcIsoStringOptional = None
 
 
 class DocumentsResponse(BaseModel):
@@ -265,7 +264,7 @@ class DocumentApprovalResponse(BaseModel):
 class DocumentApproval(BaseModel):
     user_id: str
     approver_name: str
-    approved_at: str
+    approved_at: UtcIsoString
 
 
 class DocumentDetailResponse(BaseModel):
@@ -280,7 +279,7 @@ class WorkspaceStatusResponse(BaseModel):
     decision_count: int
     source_count: int
     gap_count: int
-    last_ingested_at: str | None
+    last_ingested_at: UtcIsoStringOptional
 
 
 class IngestAcceptedResponse(BaseModel):

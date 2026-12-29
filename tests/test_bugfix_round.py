@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from app.agents.causal_inference_specialist import _compose_causal_answer
 from app.database.seeds.data import DECISIONS, SOURCES
 from app.entity_resolution.merge_undo import MergeEvent
@@ -15,6 +16,7 @@ from app.entity_resolution.routes import _item_out, _merge_out
 from app.graph import repository
 from app.graph.relationship_repository import list_experts_for_concept
 from app.intelligence import community_verification
+from app.shared.errors import UnauthorizedError
 
 from tests.data.eval_corpus import EVENTS
 
@@ -244,7 +246,7 @@ async def test_approval_top3_collapses_aliases_and_accepts_linked_entity() -> No
     assert "sum(r.contribution_score)" in query
 
 
-async def test_approval_matches_email_local_part_to_entity_alias() -> None:
+async def test_approval_rejects_email_local_part_alias_alone() -> None:
     driver = _Driver(
         [
             [
@@ -273,6 +275,7 @@ async def test_approval_matches_email_local_part_to_entity_alias() -> None:
             "find_linked_entity_by_google_sub",
             new=AsyncMock(return_value=""),
         ),
+        pytest.raises(UnauthorizedError),
     ):
         await community_verification._enforce_top3(
             {"subject_entity_id": "Priya Sharma"}, claims

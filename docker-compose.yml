@@ -15,7 +15,7 @@ services:
       NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
       NVIDIA_BASE_URL: ${NVIDIA_BASE_URL:-https://integrate.api.nvidia.com/v1}
       NVIDIA_MODEL_FAST: ${NVIDIA_MODEL_FAST:-nvidia/nemotron-3.5-lightning-30b-a3b}
-      NVIDIA_MODEL_SMART: ${NVIDIA_MODEL_SMART:-nvidia/nemotron-3-ultra-550b-a55b}
+      NVIDIA_MODEL_SMART: ${NVIDIA_MODEL_SMART:-nvidia/nemotron-3.5-lightning-30b-a3b}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
       ALLOW_EXTERNAL_LLM_WITHOUT_OLLAMA: ${ALLOW_EXTERNAL_LLM_WITHOUT_OLLAMA:-false}
       WEB_FALLBACK_ENABLED: ${WEB_FALLBACK_ENABLED:-false}

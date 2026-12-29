@@ -246,7 +246,10 @@ def _print_report(report: EvalReport) -> None:
     lines.append(f"- Precision@3 (answerable only): {report.precision_at_3}")
     lines.append(f"- Abstention rate (unanswerable): {report.abstention_rate}")
     lines.append(f"- Guard strip rate (grounded only): {report.guard_strip_rate}")
-    lines.append(f"- p95 retrieval latency: {report.p95_latency_ms} ms")
+    lines.append(f"- p50 retrieval latency: {report.p50_retrieval_latency_ms} ms")
+    lines.append(f"- p95 retrieval latency: {report.p95_retrieval_latency_ms} ms")
+    lines.append(f"- p50 end-to-end latency: {report.p50_latency_ms} ms")
+    lines.append(f"- p95 end-to-end latency: {report.p95_latency_ms} ms")
     lines.append(f"- Web fallback answers (separate bucket): {report.n_web_fallback}")
     lines.append("")
     lines.append("## Per-query detail")
@@ -284,6 +287,12 @@ async def _retriever(question: str) -> dict[str, Any]:
     return await process_query(question)
 
 
+def default_baseline_path(today: date | None = None) -> str:
+    """Return today's snapshot path so older baselines are not overwritten."""
+    day = today or date.today()
+    return f"docs/EVAL_BASELINE_{day.isoformat()}.md"
+
+
 def _write_baseline(
     *,
     report: EvalReport,
@@ -304,9 +313,9 @@ def _write_baseline(
         f"- **Precision@3:** {report.precision_at_3:.4f}",
         f"- **Abstention rate (grounded unanswerable):** {report.abstention_rate}",
         f"- **Guard strip rate (grounded only):** {report.guard_strip_rate}",
-        f"- **p95 retrieval latency:** {report.p95_latency_ms} ms",
-        f"- **p50 latency:** {report.p50_latency_ms} ms",
+        f"- **p50 end-to-end latency:** {report.p50_latency_ms} ms",
         f"- **p50 retrieval latency:** {report.p50_retrieval_latency_ms} ms",
+        f"- **p95 end-to-end latency:** {report.p95_latency_ms} ms",
         f"- **p95 retrieval latency:** {report.p95_retrieval_latency_ms} ms",
         f"- **Web fallback answers (separate bucket):** {report.n_web_fallback}",
         "",
@@ -336,7 +345,8 @@ def _write_baseline(
         baseline_lines.append(
             f"- **{r.query.question}** ({r.query.group}, {r.answer_mode}): "
             f"P@3 hits={hits}/{expected_count if expected_count else 0}"
-            f"latency={r.latency_ms:.1f}ms, answer={ans}",
+            f"latency={r.latency_ms:.1f}ms rlat={r.retrieval_latency_ms:.1f}ms, "
+            f"answer={ans}",
         )
     Path(baseline_path).write_text("\n".join(baseline_lines) + "\n")
     print(f"\nBaseline written to {baseline_path}")
@@ -388,8 +398,8 @@ def main() -> None:
     parser.add_argument(
         "--baseline",
         metavar="PATH",
-        default="docs/EVAL_BASELINE_2026-12-23.md",
-        help="Path to write baseline markdown. Omit for dry run.",
+        default=default_baseline_path(),
+        help="Path to write baseline markdown (defaults to today's dated file).",
     )
     parser.add_argument(
         "--queries",
@@ -404,6 +414,7 @@ def main() -> None:
 
 __all__ = [
     "CorpusMismatchError",
+    "default_baseline_path",
     "live_node_counts",
     "load_corpus_fingerprint",
     "run_eval",

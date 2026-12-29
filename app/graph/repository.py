@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from neo4j import AsyncDriver
@@ -16,6 +16,7 @@ from app.graph.label_registry import NodeLabel as NodeLabel
 from app.graph.label_registry import _coerce_neo4j_datetimes, _record_properties
 from app.graph.models import DecisionNode, DecisionWithDecider, SourceNode
 from app.shared.constants_runtime import GAP_ASK_COUNT_THRESHOLD
+from app.shared.timestamps import to_utc_datetime
 
 
 async def get_node_counts_by_label(
@@ -59,7 +60,8 @@ async def get_last_ingested_at(driver: AsyncDriver | None = None) -> datetime | 
         if record is None or record["ingested_at"] is None:
             return None
         native: datetime = record["ingested_at"].to_native()
-        return native
+        aware = to_utc_datetime(native)
+        return aware if aware is not None else native.replace(tzinfo=UTC)
 
 
 async def get_unanswered_question_count(driver: AsyncDriver | None = None) -> int:

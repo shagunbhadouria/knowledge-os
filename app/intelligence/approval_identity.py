@@ -1,4 +1,4 @@
-"""Identity keys used to match a signed-in user to a graph Entity."""
+"""Identity matching rules for approval eligibility."""
 
 from __future__ import annotations
 
@@ -7,26 +7,23 @@ from collections.abc import Iterable
 from app.entity_resolution.stage1_lexical import normalize_name
 
 
-def identity_keys(values: Iterable[str]) -> set[str]:
-    """Comparison keys for raw values: user id, email, name, or alias."""
-    keys: set[str] = set()
-    for raw in values:
-        text = str(raw or "").strip()
-        if not text:
-            continue
-        keys.add(text.lower())
-        keys.add(normalize_name(text))
-        if "@" in text:
-            local = text.split("@", 1)[0]
-            keys.add(local.lower())
-            keys.add(normalize_name(local))
-    keys.discard("")
-    return keys
+def approval_matches_entity(
+    *,
+    linked_entity: str,
+    email: str,
+    entity_name: str,
+    aliases: Iterable[str] | None = None,
+) -> bool:
+    """Match only an explicit entity link or an exact full-email alias."""
+    link = str(linked_entity or "").strip()
+    if link and normalize_name(link) == normalize_name(entity_name):
+        return True
+    full_email = str(email or "").strip().lower()
+    if not full_email:
+        return False
+    return any(
+        str(alias or "").strip().lower() == full_email for alias in (aliases or [])
+    )
 
 
-def entity_keys(entity_name: str, aliases: Iterable[str] | None = None) -> set[str]:
-    """Comparison keys for one graph Entity canonical name plus aliases."""
-    return identity_keys([entity_name, *(aliases or [])])
-
-
-__all__ = ["entity_keys", "identity_keys"]
+__all__ = ["approval_matches_entity"]

@@ -26,6 +26,7 @@ from app.shared.schemas import (
     GraphNode,
     NodeDetailResponse,
 )
+from app.shared.timestamps import utc_iso
 
 router = APIRouter(tags=["graph"])
 _Claims = Annotated[AccessTokenClaims, Depends(require_auth)]
@@ -130,7 +131,7 @@ async def node_history(
 
     data = GraphHistoryResponse(
         node_state_at_timestamp={
-            "at": at.isoformat(),
+            "at": utc_iso(at),
             "label": type,
             "counts": counts,
             "nodes": nodes[:limit],

@@ -97,7 +97,7 @@ jobs:
       NEO4J_PASSWORD: test-password
       NVIDIA_BASE_URL: https://integrate.api.nvidia.com/v1
       NVIDIA_MODEL_FAST: nvidia/nemotron-3.5-lightning-30b-a3b
-      NVIDIA_MODEL_SMART: nvidia/nemotron-3-ultra-550b-a55b
+      NVIDIA_MODEL_SMART: nvidia/nemotron-3.5-lightning-30b-a3b
       OLLAMA_BASE_URL: http://localhost:11434
       GOOGLE_CLIENT_ID: test.apps.googleusercontent.com
       GOOGLE_CLIENT_SECRET: test-secret
@@ -238,7 +238,7 @@ jobs:
       NVIDIA_API_KEY: ""
       NVIDIA_BASE_URL: https://integrate.api.nvidia.com/v1
       NVIDIA_MODEL_FAST: nvidia/nemotron-3.5-lightning-30b-a3b
-      NVIDIA_MODEL_SMART: nvidia/nemotron-3-ultra-550b-a55b
+      NVIDIA_MODEL_SMART: nvidia/nemotron-3.5-lightning-30b-a3b
       OLLAMA_BASE_URL: http://localhost:11434
       WEB_FALLBACK_ENABLED: "false"
       NOVADA_API_KEY: ""

@@ -16,7 +16,7 @@ from app.database.mongo_repository import (
     list_generated_documents,
 )
 from app.database.mongodb import get_generated_documents_collection
-from app.intelligence.approval_identity import entity_keys, identity_keys
+from app.intelligence.approval_identity import approval_matches_entity
 from app.shared.constants import KTD_APPROVALS_REQUIRED
 from app.shared.errors import (
     NotFoundError,
@@ -34,6 +34,7 @@ from app.shared.schemas import (
     Envelope,
     GeneratedDocument,
 )
+from app.shared.timestamps import utc_iso, utc_iso_opt
 
 router = APIRouter(prefix="/api/v1", tags=["intelligence"])
 
@@ -59,7 +60,7 @@ def _document_out(doc: dict[str, Any]) -> GeneratedDocument:
             None if subject_entity_id is None else str(subject_entity_id)
         ),
         approvals_received=approvals_received,
-        verified_at=None if verified_at is None else str(verified_at),
+        verified_at=utc_iso_opt(verified_at),
     )
 
 
@@ -101,7 +102,7 @@ async def _approval_out(approval: dict[str, Any]) -> DocumentApproval:
     return DocumentApproval(
         user_id=user_id,
         approver_name=name or user_id,
-        approved_at=str(approval.get("approved_at", "")),
+        approved_at=utc_iso(approval.get("approved_at", "")),
     )
 
 
@@ -144,8 +145,6 @@ async def _reject_duplicate(doc: dict[str, Any], claims: Any) -> None:
         existing_user_id = str(approval.get("user_id", ""))
         if existing_user_id == current_user_id:
             raise AlreadyApprovedError("User has already approved this document")
-        # Match by display name too, so the same person with a different
-        # account cannot approve twice.
         existing_name = approval.get("approver_name")
         if existing_name and existing_name in candidates:
             raise AlreadyApprovedError("User has already approved this document")
@@ -187,7 +186,9 @@ async def _enforce_top3(doc: dict[str, Any], claims: Any) -> None:
         raise UnauthorizedError(
             "Top-3 contributors cannot be determined for this document."
         )
-    candidates = await _claim_candidates(claims)
+    user_id = str(getattr(claims, "user_id", ""))
+    linked_entity = await find_linked_entity_by_google_sub(user_id)
+    email = str(getattr(claims, "email", "") or "")
     async with driver.session() as session:
         result = await session.run(
             "MATCH (subject:Entity {canonical_name: $name})-"
@@ -207,10 +208,13 @@ async def _enforce_top3(doc: dict[str, Any], claims: Any) -> None:
         raise UnauthorizedError(
             "Top-3 contributors cannot be determined for this document."
         )
-    wanted = identity_keys(candidates)
     for row in top3_rows:
-        allowed = entity_keys(str(row.get("entity", "")), row.get("aliases") or [])
-        if wanted & allowed:
+        if approval_matches_entity(
+            linked_entity=linked_entity,
+            email=email,
+            entity_name=str(row.get("entity", "")),
+            aliases=row.get("aliases") or [],
+        ):
             return
     raise UnauthorizedError("Only the top-3 contributors may approve this document.")
 

@@ -31,7 +31,7 @@ _TEST_ENV: dict[str, str] = {
     "NVIDIA_API_KEY": "",
     "NVIDIA_BASE_URL": "https://integrate.api.nvidia.com/v1",
     "NVIDIA_MODEL_FAST": "nvidia/nemotron-3.5-lightning-30b-a3b",
-    "NVIDIA_MODEL_SMART": "nvidia/nemotron-3-ultra-550b-a55b",
+    "NVIDIA_MODEL_SMART": "nvidia/nemotron-3.5-lightning-30b-a3b",
     "OLLAMA_BASE_URL": "http://localhost:11434",
     # Off by default in tests, matching production default: the suite must
     # not depend on the operator's choice here.

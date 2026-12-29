@@ -79,6 +79,7 @@ from app.shared.schemas import (
     QuestionOut,
     WorkspaceStatusResponse,
 )
+from app.shared.timestamps import utc_iso_opt
 
 router = APIRouter(prefix="/api/v1", tags=["graph"])
 
@@ -132,7 +133,7 @@ async def workspace_status(
         decision_count=counts.get("Decision", 0),
         source_count=counts.get("Source", 0),
         gap_count=gap_count,
-        last_ingested_at=last_ingested_at.isoformat() if last_ingested_at else None,
+        last_ingested_at=utc_iso_opt(last_ingested_at),
     )
     return Envelope.ok(data, request_id=request.state.request_id)
 

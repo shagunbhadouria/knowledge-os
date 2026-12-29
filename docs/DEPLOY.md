@@ -130,7 +130,7 @@ Every variable from `.env.example` except Render-provided `PORT` is declared in
 | `NVIDIA_API_KEY` | NVIDIA key, or empty to use the rule-based classifier |
 | `NVIDIA_BASE_URL` | `https://integrate.api.nvidia.com/v1` |
 | `NVIDIA_MODEL_FAST` | `nvidia/nemotron-3.5-lightning-30b-a3b` |
-| `NVIDIA_MODEL_SMART` | `nvidia/nemotron-3-ultra-550b-a55b` |
+| `NVIDIA_MODEL_SMART` | `nvidia/nemotron-3.5-lightning-30b-a3b` |
 | `OLLAMA_BASE_URL` | `http://127.0.0.1:11434` (Ollama is not deployed; required setting, unreachable placeholder) |
 | `ALLOW_EXTERNAL_LLM_WITHOUT_OLLAMA` | `false` (safe default; see decision below) |
 | `WEB_FALLBACK_ENABLED` | `false` |
