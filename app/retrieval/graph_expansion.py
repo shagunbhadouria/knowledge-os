@@ -7,7 +7,7 @@ from typing import Any
 from neo4j import AsyncDriver
 
 from app.database.neo4j import get_driver
-from app.retrieval.results import make_item
+from app.retrieval.results import any_unvetted, make_item, path_text
 from app.shared.node_ids import decision_uid_for_statement
 
 _SEED_SELECTORS: dict[str, str] = {
@@ -108,15 +108,6 @@ def _node_id(labels: list[str], properties: dict[str, Any]) -> str | None:
     return f"{_ID_PREFIX[label]}:{identifier}"
 
 
-def _path_text(names: list[str], rels: list[Any]) -> str:
-    pieces = [names[0]]
-    for index, rel_type in enumerate(rels):
-        next_name = names[index + 1] if index + 1 < len(names) else "?"
-        connector = "which " if index > 0 else ""
-        pieces.append(f"{connector}{rel_type} {next_name}")
-    return " ".join(pieces)
-
-
 def _path_items(
     nodes: list[Any],
     rels: list[Any],
@@ -125,7 +116,7 @@ def _path_items(
 ) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     names = [(_node_name(p) if isinstance(p, dict) else None) or "?" for p in nodes]
-    path_text = _path_text(names, rels)
+    text = path_text(names, rels)
     path_node_ids = [
         nid
         for nid in (
@@ -141,12 +132,13 @@ def _path_items(
             make_item(
                 node_id=composite_id,
                 node_type="Relationship",
-                text=path_text,
+                text=text,
                 score=0.0,
                 origin="graph",
                 properties={
                     "path_node_ids": path_node_ids,
-                    "path_text": path_text,
+                    "path_text": text,
+                    "unvetted": any_unvetted(nodes),
                 },
             )
         )

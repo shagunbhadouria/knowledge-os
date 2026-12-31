@@ -117,6 +117,7 @@ def _atlas_items(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     "valid_from": document.get("valid_from"),
                     "valid_until": document.get("valid_until"),
                     "source_type": document.get("source_type"),
+                    "unvetted": bool(document.get("unvetted", False)),
                 },
             )
         )
@@ -184,6 +185,7 @@ async def _fallback_vector_search(
                         "valid_from": document.get("valid_from"),
                         "valid_until": document.get("valid_until"),
                         "source_type": document.get("source_type"),
+                        "unvetted": bool(document.get("unvetted", False)),
                     },
                 ),
             )
@@ -258,6 +260,7 @@ async def vector_search_with_fallback(
                         "valid_from": entry.get("valid_from"),
                         "valid_until": entry.get("valid_until"),
                         "source_type": entry.get("source_type"),
+                        "unvetted": bool(entry.get("unvetted", False)),
                     },
                 ),
             )

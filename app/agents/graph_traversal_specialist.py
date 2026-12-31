@@ -36,6 +36,7 @@ def _temporal_result(row: dict[str, Any]) -> dict[str, Any]:
         "valid_from": _iso(row.get("valid_from")),
         "valid_until": _iso(row.get("valid_until")),
         "source_count": row.get("source_count", 0),
+        "unvetted": bool(row.get("unvetted", False)),
     }
 
 
@@ -60,7 +61,7 @@ async def _traverse_temporal(
                     "MATCH (c:Concept) "
                     "RETURN c.name AS name, c.valid_from AS valid_from, "
                     "       c.valid_until AS valid_until, "
-                    "       c.source_count AS source_count "
+                    "       c.source_count AS source_count, c.unvetted AS unvetted "
                     "ORDER BY c.valid_from"
                 )
                 rows = await result.data()

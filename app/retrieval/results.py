@@ -76,9 +76,28 @@ def item_text(item: dict[str, Any]) -> str:
     return ""
 
 
+def path_text(names: list[str], rels: list[Any]) -> str:
+    """Readable text for one expansion path."""
+
+    pieces = [names[0]]
+    for index, rel_type in enumerate(rels):
+        next_name = names[index + 1] if index + 1 < len(names) else "?"
+        connector = "which " if index > 0 else ""
+        pieces.append(f"{connector}{rel_type} {next_name}")
+    return " ".join(pieces)
+
+
+def any_unvetted(nodes: list[Any]) -> bool:
+    """True when any expansion node carries the unvetted marker."""
+
+    return any(isinstance(node, dict) and bool(node.get("unvetted")) for node in nodes)
+
+
 __all__ = [
     "RetrievalResultError",
+    "any_unvetted",
     "item_id",
     "item_text",
     "make_item",
+    "path_text",
 ]

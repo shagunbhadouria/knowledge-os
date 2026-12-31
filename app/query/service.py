@@ -65,7 +65,7 @@ async def _llm_answer(question: str, fused: list[dict[str, Any]]) -> str | None:
 
     from app.retrieval.results import item_text
 
-    allowed = filter_to_llm(fused)
+    allowed = await filter_to_llm(fused)
     if not allowed:
         logger.info("query.llm_skipped", reason="only_unvetted_evidence")
         return None
