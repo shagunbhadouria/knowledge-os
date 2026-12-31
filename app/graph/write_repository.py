@@ -28,6 +28,21 @@ from neo4j import AsyncDriver
 from app.database.neo4j import get_driver
 from app.shared.event_schema import SourceType
 
+_UPSERT_SOURCE_CYPHER = (
+    "MERGE (s:Source {external_id: $external_id}) "
+    "ON CREATE SET s.source_type = $source_type, s.url = $url, "
+    "    s.author_id = $author_id, s.content_preview = $content_preview, "
+    "    s.ingested_at = datetime($ingested_at), "
+    "    s.privacy_level = $privacy_level, "
+    "    s.unvetted = $unvetted, "
+    "    s.asserted_at = datetime($asserted_at), "
+    "    s.asserted_choice = $asserted_choice, "
+    "    s.asserted_owner = $asserted_owner "
+    "ON MATCH SET s.content_preview = $content_preview, "
+    "    s.privacy_level = $privacy_level, "
+    "    s.unvetted = $unvetted"
+)
+
 
 async def upsert_source(
     *,
@@ -41,6 +56,7 @@ async def upsert_source(
     asserted_at: datetime | None = None,
     asserted_choice: str | None = None,
     asserted_owner: str | None = None,
+    unvetted: bool = False,
     driver: AsyncDriver | None = None,
 ) -> None:
     """Create or update the Source node for one ingested event.
@@ -58,16 +74,7 @@ async def upsert_source(
     driver = driver or get_driver()
     async with driver.session() as session:
         await session.run(
-            "MERGE (s:Source {external_id: $external_id}) "
-            "ON CREATE SET s.source_type = $source_type, s.url = $url, "
-            "    s.author_id = $author_id, s.content_preview = $content_preview, "
-            "    s.ingested_at = datetime($ingested_at), "
-            "    s.privacy_level = $privacy_level, "
-            "    s.asserted_at = datetime($asserted_at), "
-            "    s.asserted_choice = $asserted_choice, "
-            "    s.asserted_owner = $asserted_owner "
-            "ON MATCH SET s.content_preview = $content_preview, "
-            "    s.privacy_level = $privacy_level",
+            _UPSERT_SOURCE_CYPHER,
             external_id=external_id,
             source_type=str(source_type),
             url=url,
@@ -75,6 +82,7 @@ async def upsert_source(
             content_preview=content_preview,
             ingested_at=ingested_at.isoformat(),
             privacy_level=privacy_level,
+            unvetted=unvetted,
             asserted_at=(asserted_at or ingested_at).isoformat(),
             asserted_choice=asserted_choice,
             asserted_owner=asserted_owner,
@@ -87,6 +95,7 @@ async def upsert_entity(
     primary_source: str,
     now: datetime,
     alias: str | None = None,
+    unvetted: bool = False,
     driver: AsyncDriver | None = None,
 ) -> None:
     """Create the Entity if absent, else update activity and aliases.
@@ -101,8 +110,9 @@ async def upsert_entity(
             "MERGE (e:Entity {canonical_name: $canonical_name}) "
             "ON CREATE SET e.known_aliases = [], e.primary_source = $primary_source, "
             "    e.contribution_weight = 0.0, e.expertise_areas = [], "
-            "    e.valid_from = datetime($now) "
+            "    e.valid_from = datetime($now), e.unvetted = $unvetted "
             "SET e.last_active_at = datetime($now), "
+            "    e.unvetted = (coalesce(e.unvetted, false) AND $unvetted), "
             "    e.known_aliases = "
             "      CASE WHEN $alias IS NULL OR $alias IN coalesce(e.known_aliases, []) "
             "           THEN coalesce(e.known_aliases, []) "
@@ -111,6 +121,7 @@ async def upsert_entity(
             primary_source=primary_source,
             now=now.isoformat(),
             alias=alias,
+            unvetted=unvetted,
         )
 
 
@@ -150,6 +161,7 @@ async def upsert_concept(
     *,
     now: datetime,
     alias: str | None = None,
+    unvetted: bool = False,
     driver: AsyncDriver | None = None,
 ) -> None:
     """Create/refresh a Concept. source_count is incremented separately by
@@ -161,8 +173,10 @@ async def upsert_concept(
             "MERGE (c:Concept {name: $name}) "
             "ON CREATE SET c.aliases = [], c.valid_from = datetime($now), "
             "    c.valid_until = NULL, c.confidence_score = 0.5, "
-            "    c.source_count = 0, c.contradiction_count = 0 "
+            "    c.source_count = 0, c.contradiction_count = 0, "
+            "    c.unvetted = $unvetted "
             "SET c.last_confirmed_at = datetime($now), "
+            "    c.unvetted = (coalesce(c.unvetted, false) AND $unvetted), "
             "    c.aliases = "
             "      CASE WHEN $alias IS NULL OR $alias IN coalesce(c.aliases, []) "
             "           THEN coalesce(c.aliases, []) "
@@ -170,6 +184,7 @@ async def upsert_concept(
             name=name,
             now=now.isoformat(),
             alias=alias,
+            unvetted=unvetted,
         )
 
 

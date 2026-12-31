@@ -83,6 +83,7 @@ async def _write_decision(
     classification: Classification,
     now: datetime,
     driver: AsyncDriver | None,
+    unvetted: bool = False,
 ) -> tuple[str, list[str]]:
     """Create the Decision, then supersede an older one if this reverses it."""
 
@@ -97,6 +98,7 @@ async def _write_decision(
         source_url=event.url,
         decided_at=event.occurred_at,
         uid=decision_uid,
+        unvetted=unvetted,
         driver=driver,
     )
     await write_repository.link_decided(

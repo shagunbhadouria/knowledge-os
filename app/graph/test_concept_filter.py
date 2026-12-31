@@ -115,6 +115,20 @@ async def test_llm_prompt_forbids_junk(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "generic" in prompt
 
 
+async def test_rule_fallback_drops_numbers_and_css_values() -> None:
+    content = "Common values: 1 3 255 150 105px 36px 2rem 50% 0.5 padding."
+    result = await extract_concepts(_event(content=content))
+    assert result == []
+
+
+def test_numeric_and_css_values_are_junk_concepts() -> None:
+    from app.graph.concepts import is_junk_concept
+
+    for value in ("1", "3", "255", "150", "105px", "36px", "2rem", "50%", "750.02px"):
+        assert is_junk_concept(value) is True
+    assert is_junk_concept("JWT") is False
+
+
 def _async_return(value: object) -> Callable[..., Awaitable[object]]:
     async def _call(**_: object) -> object:
         return value

@@ -90,6 +90,7 @@ async def insert_raw_event(
     normalized_event: dict[str, Any],
     privacy_level: str,
     ingested_at: datetime,
+    unvetted: bool = False,
 ) -> str:
     """Insert a new raw_events document (Blueprint 2.3 field set,
     minus the fields the ingestion pipeline itself fills in later:
@@ -105,6 +106,7 @@ async def insert_raw_event(
             "raw_payload": raw_payload,
             "normalized_event": normalized_event,
             "privacy_level": privacy_level,
+            "unvetted": unvetted,
             "processing_status": "pending",
             "neo4j_node_ids": [],
             "ingested_at": ingested_at,
@@ -121,6 +123,7 @@ async def update_raw_event_processing_status(
     neo4j_node_ids: list[str] | None = None,
     processed_at: datetime | None = None,
     privacy_level: str | None = None,
+    unvetted: bool | None = None,
     error_message: str | None = None,
 ) -> bool:
     """Update a raw_events document's processing_status (and, as the
@@ -142,6 +145,8 @@ async def update_raw_event_processing_status(
         update["processed_at"] = processed_at
     if privacy_level is not None:
         update["privacy_level"] = privacy_level
+    if unvetted is not None:
+        update["unvetted"] = unvetted
 
     result = await get_raw_events_collection().update_one(
         {"external_id": external_id}, {"$set": update}
@@ -158,6 +163,7 @@ async def insert_embedding(
     embedding: list[float],
     embedding_model: str = EMBEDDING_MODEL_NAME,
     embedding_model_version: str = EMBEDDING_MODEL_VERSION,
+    unvetted: bool = False,
 ) -> str:
     """Insert an embeddings document (Blueprint 2.3 field set).
     embedding_model defaults to the one model locked for the entire
@@ -187,6 +193,7 @@ async def insert_embedding(
             "embedding": embedding,
             "embedding_model": embedding_model,
             "embedding_model_version": embedding_model_version,
+            "unvetted": unvetted,
             "created_at": datetime.now(UTC),
         }
     )

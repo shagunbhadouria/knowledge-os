@@ -63,6 +63,30 @@ def _verify_sentence(
     return substantives.issubset(cited_words)
 
 
+def _sentences_with_markers(answer: str) -> list[str]:
+    """Split into sentences, attaching leading markers to the prior sentence.
+
+    Models often write `Sentence one. [E1] Sentence two. [E2]`. A plain split
+    leaves [E1] at the start of sentence two, so sentence one looks unmarked
+    and is stripped. Leading markers belong to the sentence before them.
+    """
+
+    sentence_split = re.compile(r"(?<=[.!?])\s+|\n+")
+    leading = re.compile(r"^((?:\[E\d+\]\s*)+)")
+    raw = [p.strip() for p in sentence_split.split(answer) if p.strip()]
+    sentences: list[str] = []
+    for part in raw:
+        match = leading.match(part)
+        if match and sentences:
+            sentences[-1] = f"{sentences[-1]} {match.group(1).strip()}"
+            rest = part[match.end() :].strip()
+            if rest:
+                sentences.append(rest)
+            continue
+        sentences.append(part)
+    return sentences
+
+
 def parse_evidence_markers(answer: str, fused: list[dict[str, Any]]) -> tuple[str, int]:
     """Parse [E1], [E2] markers from the LLM answer and verify each sentence.
 
@@ -73,11 +97,10 @@ def parse_evidence_markers(answer: str, fused: list[dict[str, Any]]) -> tuple[st
     if not fused:
         return answer, 0
 
-    sentence_split = re.compile(r"(?<=[.!?])\s+|\n+")
     token_boundary = re.compile(r"\b\w+\b")
     marker_re = re.compile(r"\[E(\d+)\]")
 
-    sentences = [p.strip() for p in sentence_split.split(answer) if p.strip()]
+    sentences = _sentences_with_markers(answer)
     kept: list[str] = []
     stripped = 0
 

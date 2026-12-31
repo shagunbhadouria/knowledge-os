@@ -1,8 +1,7 @@
 """Per-event processing run by the stream consumer (Blueprint 2.7).
 
 Phase 5 stopped after privacy classification. Phase 6 plugs the graph in
-here, exactly where this module's own Phase 5 docstring said it would be:
-after the privacy gate, before the final status update.
+here, exactly where this module's Phase 5 docstring said it would go.
 
 Order is deliberate and locked by Blueprint 2.7:
     privacy -> entity resolution -> classification -> graph write
@@ -26,7 +25,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
-from typing import Protocol
+from typing import Any, Protocol
 
 from pydantic import ValidationError
 
@@ -127,6 +126,7 @@ async def _default_write(
     canonical_entity: str | None,
     privacy_level: str | None = None,
     skip_llm: bool = False,
+    unvetted: bool = False,
 ) -> GraphWriteResult:
     return await write_event(
         event,
@@ -134,6 +134,7 @@ async def _default_write(
         canonical_entity=canonical_entity,
         privacy_level=privacy_level,
         skip_llm=skip_llm,
+        unvetted=unvetted,
     )
 
 
@@ -154,6 +155,8 @@ async def _run_stages(
     classify: ClassifierFn | None,
     resolve_author: AuthorResolverFn | None,
     write: GraphWriterFn | None,
+    *,
+    unvetted: bool = False,
 ) -> tuple[Classification, GraphWriteResult]:
     """Run the classify -> resolve -> write stages."""
 
@@ -171,6 +174,7 @@ async def _run_stages(
             canonical_entity,
             privacy_level=level.value,
             skip_llm=skip_external_calls,
+            unvetted=unvetted,
         )
     else:
         result = await write(
@@ -179,6 +183,7 @@ async def _run_stages(
             canonical_entity,
             privacy_level=level.value,
             skip_llm=skip_external_calls,
+            unvetted=unvetted,
         )
     return classification, result
 
@@ -188,12 +193,15 @@ async def _mark_processed(
     level: PrivacyLevel,
     classification: Classification,
     result: GraphWriteResult,
+    *,
+    unvetted: bool = False,
 ) -> None:
     created_node_ids = neo4j_node_ids(result)
     await update_raw_event_processing_status(
         external_id,
         status=ProcessingState.PROCESSED,
         privacy_level=level.value,
+        unvetted=unvetted,
         neo4j_node_ids=created_node_ids,
     )
     await _invalidate_cache()
@@ -221,6 +229,29 @@ def _external_calls_allowed_without_ollama(level: PrivacyLevel) -> bool:
     return get_settings().allow_external_llm_without_ollama
 
 
+async def _privacy_gate(doc: dict[str, Any]) -> tuple[str, PrivacyLevel, bool, bool]:
+    """Classify privacy and return (external_id, level, unvetted, skip_llm)."""
+
+    external_id = str(doc["external_id"])
+    level = await classify_privacy(str(doc["normalized_event"]["content"]))
+    unvetted = not ollama_available()
+    skip = unvetted and not _external_calls_allowed_without_ollama(level)
+    return external_id, level, unvetted, skip
+
+
+async def _exclude_private(
+    external_id: str, level: PrivacyLevel, unvetted: bool
+) -> ProcessingOutcome:
+    await update_raw_event_processing_status(
+        external_id,
+        status=ProcessingState.EXCLUDED_PRIVATE,
+        privacy_level=level.value,
+        unvetted=unvetted,
+    )
+    logger.info("ingest.excluded_private", external_id=external_id, level=level)
+    return ProcessingOutcome.EXCLUDED_PRIVATE
+
+
 async def process_raw_event(
     raw_event_id: str,
     *,
@@ -236,19 +267,9 @@ async def process_raw_event(
     if doc.get("processing_status") in _FINISHED_STATES:
         return ProcessingOutcome.ALREADY_DONE
 
-    external_id = str(doc["external_id"])
-    level = await classify_privacy(str(doc["normalized_event"]["content"]))
-    skip_external_calls = not ollama_available() and not (
-        _external_calls_allowed_without_ollama(level)
-    )
+    external_id, level, unvetted, skip_external_calls = await _privacy_gate(doc)
     if level in EXCLUDED_PRIVACY_LEVELS:
-        await update_raw_event_processing_status(
-            external_id,
-            status=ProcessingState.EXCLUDED_PRIVATE,
-            privacy_level=level.value,
-        )
-        logger.info("ingest.excluded_private", external_id=external_id, level=level)
-        return ProcessingOutcome.EXCLUDED_PRIVATE
+        return await _exclude_private(external_id, level, unvetted)
 
     try:
         event = UnifiedEvent.model_validate(doc["normalized_event"])
@@ -267,7 +288,13 @@ async def process_raw_event(
         )
 
     classification, result = await _run_stages(
-        event, level, skip_external_calls, classify, resolve_author, write
+        event,
+        level,
+        skip_external_calls,
+        classify,
+        resolve_author,
+        write,
+        unvetted=unvetted,
     )
-    await _mark_processed(external_id, level, classification, result)
+    await _mark_processed(external_id, level, classification, result, unvetted=unvetted)
     return ProcessingOutcome.PROCESSED

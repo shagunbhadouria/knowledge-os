@@ -34,7 +34,7 @@ from uuid import uuid4
 from neo4j import AsyncDriver
 
 from app.database.mongodb import get_entity_merges_collection
-from app.entity_resolution import merge_repository, repository
+from app.entity_resolution import merge_expertise, merge_repository, repository
 from app.entity_resolution.stage1_lexical import normalize_name
 from app.shared.errors import NotFoundError
 from app.shared.logger import get_logger
@@ -71,6 +71,8 @@ class MergeEvent:
     kept_aliases_before: list[str]
     merged_aliases_before: list[str]
     undone_at: datetime | None = None
+    kept_expertise_before: list[dict[str, Any]] | None = None
+    merged_expertise_before: list[dict[str, Any]] | None = None
 
     @classmethod
     def from_document(cls, document: dict[str, Any]) -> MergeEvent:
@@ -87,6 +89,8 @@ class MergeEvent:
             kept_aliases_before=list(document["kept_aliases_before"]),
             merged_aliases_before=list(document["merged_aliases_before"]),
             undone_at=_utc_opt(document.get("undone_at")),
+            kept_expertise_before=document.get("kept_expertise_before"),
+            merged_expertise_before=document.get("merged_expertise_before"),
         )
 
 
@@ -123,13 +127,15 @@ async def _insert_merge_record(event: MergeEvent) -> None:
             "merged_at": event.merged_at,
             "kept_aliases_before": event.kept_aliases_before,
             "merged_aliases_before": event.merged_aliases_before,
+            "kept_expertise_before": event.kept_expertise_before,
+            "merged_expertise_before": event.merged_expertise_before,
             "undone_at": None,
         }
     )
 
 
 async def _apply_merge(event: MergeEvent, driver: AsyncDriver | None) -> None:
-    """Add the ALIAS_OF edge and append the merged name to the aliases."""
+    """Add ALIAS_OF, append the alias, and combine expertise scores."""
 
     await repository.merge_entities(
         event.kept_canonical_name,
@@ -143,6 +149,17 @@ async def _apply_merge(event: MergeEvent, driver: AsyncDriver | None) -> None:
             event.kept_canonical_name,
             [*event.kept_aliases_before, event.merged_canonical_name],
             driver=driver,
+        )
+    if (
+        event.kept_expertise_before is not None
+        and event.merged_expertise_before is not None
+    ):
+        await merge_expertise.apply_combined(
+            event.kept_canonical_name,
+            event.merged_canonical_name,
+            event.kept_expertise_before,
+            event.merged_expertise_before,
+            driver,
         )
 
 
@@ -171,6 +188,16 @@ async def record_merge(
         merged_at=datetime.now(UTC),
         kept_aliases_before=list(kept.known_aliases),
         merged_aliases_before=list(merged.known_aliases),
+        kept_expertise_before=(
+            None
+            if kept.expertise is None
+            else merge_expertise.serialize(kept.expertise)
+        ),
+        merged_expertise_before=(
+            None
+            if merged.expertise is None
+            else merge_expertise.serialize(merged.expertise)
+        ),
     )
 
     await _insert_merge_record(event)
@@ -195,6 +222,18 @@ async def get_merge(merge_id: str, *, driver: AsyncDriver | None = None) -> Merg
     return MergeEvent.from_document(document)
 
 
+async def _restore_expertise(event: MergeEvent, driver: AsyncDriver | None) -> None:
+    if event.kept_expertise_before is None or event.merged_expertise_before is None:
+        return
+    await merge_expertise.restore(
+        event.kept_canonical_name,
+        event.merged_canonical_name,
+        event.kept_expertise_before,
+        event.merged_expertise_before,
+        driver,
+    )
+
+
 async def undo_merge(merge_id: str, *, driver: AsyncDriver | None = None) -> MergeEvent:
     """Undo a merge: delete ALIAS_OF, restore aliases, mark undone.
 
@@ -215,6 +254,7 @@ async def undo_merge(merge_id: str, *, driver: AsyncDriver | None = None) -> Mer
     await merge_repository.restore_known_aliases(
         event.kept_canonical_name, event.kept_aliases_before, driver=driver
     )
+    await _restore_expertise(event, driver)
 
     undone_at = datetime.now(UTC)
     await get_entity_merges_collection().update_one(
@@ -236,6 +276,8 @@ async def undo_merge(merge_id: str, *, driver: AsyncDriver | None = None) -> Mer
         kept_aliases_before=event.kept_aliases_before,
         merged_aliases_before=event.merged_aliases_before,
         undone_at=undone_at,
+        kept_expertise_before=event.kept_expertise_before,
+        merged_expertise_before=event.merged_expertise_before,
     )
 
 

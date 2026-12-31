@@ -25,6 +25,9 @@ from app.shared.constants import (
     EMBEDDING_MODEL_VERSION,
     RETRIEVAL_MIN_SCORE,
 )
+from app.shared.logger import get_logger
+
+logger = get_logger(__name__)
 
 # ---------------------------------------------------------------------------
 # Cosine helper kept for existing callers and tests
@@ -74,55 +77,71 @@ def _keep_relevant(
 _FALLBACK_ROW_CAP = 10000
 
 
+def _atlas_pipeline(query_vector: list[float], top_k: int) -> list[dict[str, Any]]:
+    return [
+        {
+            "$vectorSearch": {
+                "index": "vector_index",
+                "path": "embedding",
+                "queryVector": query_vector,
+                "numCandidates": top_k * 10,
+                "limit": top_k,
+                "filter": {
+                    "embedding_model": EMBEDDING_MODEL_NAME,
+                    "embedding_model_version": EMBEDDING_MODEL_VERSION,
+                },
+            }
+        }
+    ]
+
+
+def _atlas_items(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    for document in documents:
+        node_id = document.get("neo4j_node_id")
+        text = document.get("content_text")
+        if not isinstance(node_id, str) or not node_id:
+            continue
+        if not isinstance(text, str) or not text.strip():
+            continue
+        results.append(
+            make_item(
+                node_id=node_id,
+                node_type=str(document.get("node_type") or "Concept"),
+                text=text,
+                score=_atlas_score_to_cosine(float(document.get("score", 0.0))),
+                origin="vector",
+                properties={
+                    "raw_event_id": document.get("raw_event_id"),
+                    "embedding_model": document.get("embedding_model"),
+                    "valid_from": document.get("valid_from"),
+                    "valid_until": document.get("valid_until"),
+                    "source_type": document.get("source_type"),
+                },
+            )
+        )
+    return results
+
+
 async def _atlas_vector_search(
     collection: Any, query_vector: list[float], top_k: int
 ) -> list[dict[str, Any]] | None:
     """Try Atlas $vectorSearch. Return results or None on failure."""
     try:
-        pipeline = [
-            {
-                "$vectorSearch": {
-                    "index": "vector_index",
-                    "path": "embedding",
-                    "queryVector": query_vector,
-                    "numCandidates": top_k * 10,
-                    "limit": top_k,
-                    "filter": {
-                        "embedding_model": EMBEDDING_MODEL_NAME,
-                        "embedding_model_version": EMBEDDING_MODEL_VERSION,
-                    },
-                }
-            }
-        ]
+        pipeline = _atlas_pipeline(query_vector, top_k)
         documents = await collection.aggregate(pipeline).to_list(length=top_k)
         if not documents:
             return None
-        results: list[dict[str, Any]] = []
-        for document in documents:
-            node_id = document.get("neo4j_node_id")
-            text = document.get("content_text")
-            if not isinstance(node_id, str) or not node_id:
-                continue
-            if not isinstance(text, str) or not text.strip():
-                continue
-            results.append(
-                make_item(
-                    node_id=str(node_id),
-                    node_type=str(document.get("node_type") or "Concept"),
-                    text=str(text),
-                    score=_atlas_score_to_cosine(float(document.get("score", 0.0))),
-                    origin="vector",
-                    properties={
-                        "raw_event_id": document.get("raw_event_id"),
-                        "embedding_model": document.get("embedding_model"),
-                        "valid_from": document.get("valid_from"),
-                        "valid_until": document.get("valid_until"),
-                        "source_type": document.get("source_type"),
-                    },
-                )
-            )
+        results = _atlas_items(documents)
         return results[:top_k] if results else None
-    except Exception:
+    except Exception as exc:
+        # Atlas is kept when available, but a failed $vectorSearch must not
+        # look like "no matches": log it before falling back in process.
+        logger.warning(
+            "retrieval.atlas_vector_search_failed",
+            error=type(exc).__name__,
+            detail=str(exc),
+        )
         return None
 
 

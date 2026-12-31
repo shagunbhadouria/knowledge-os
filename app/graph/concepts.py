@@ -24,6 +24,13 @@ _TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_+#-]*(?:\.[A-Za-z0-9_+#-]+)*")
 # such as `UI-2` or `phase12`: letters followed by digits.
 _BRANCH_RE = re.compile(r"^[A-Za-z]{2,}[-_]?\d+$")
 _WORD_RE = re.compile(r"[A-Za-z0-9+#-]+")
+# Bare numbers and CSS values (`1`, `255`, `105px`, `36px`, `2rem`, `50%`)
+# are data in a document, not topics. PDF extraction exposes many of them.
+_NUMERIC_OR_CSS_VALUE = re.compile(
+    r"^\d+(?:\.\d+)?(?:px|em|rem|%|vh|vw|vmin|vmax|pt|pc|cm|mm|in|ex|ch|"
+    r"s|ms|deg|rad|grad|turn|fr)?$",
+    re.IGNORECASE,
+)
 
 _LLM_SYSTEM_PROMPT = (
     "Extract the key technical concepts or topics from the user text. "
@@ -60,6 +67,8 @@ def is_junk_concept(name: str) -> bool:
         return True
     if stripped.lower() in TECHNOLOGY_TERMS:
         return False
+    if _NUMERIC_OR_CSS_VALUE.match(stripped):
+        return True
     if _is_filename_or_format(stripped) or _is_branch_like(stripped):
         return True
     words = _WORD_RE.findall(stripped)
@@ -76,6 +85,8 @@ def _is_identifier_shaped(token: str) -> bool:
     A sentence-start capital (`Query`) is ordinary prose, not an acronym.
     """
 
+    if _NUMERIC_OR_CSS_VALUE.match(token):
+        return False
     if any(character.isdigit() for character in token):
         return True
     if any(character in "_+#." or character == "-" for character in token):

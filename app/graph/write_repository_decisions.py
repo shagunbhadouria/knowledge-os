@@ -56,6 +56,7 @@ async def create_decision(
     decided_at: datetime,
     status: str = "active",
     uid: str | None = None,
+    unvetted: bool = False,
     driver: AsyncDriver | None = None,
 ) -> str:
     """Create a Decision node, or return the one with this `uid`.
@@ -81,7 +82,7 @@ async def create_decision(
             "    d.decided_at = datetime($decided_at), "
             "    d.decided_by = $decided_by, d.source_url = $source_url, "
             "    d.status = $status, d.reversed_at = NULL, "
-            "    d.superseded_by = NULL, "
+            "    d.superseded_by = NULL, d.unvetted = $unvetted, "
             "    d.valid_from = datetime($decided_at), d.valid_until = NULL "
             "RETURN d.uid AS id",
             uid=uid or uuid4().hex,
@@ -90,6 +91,7 @@ async def create_decision(
             source_url=source_url,
             decided_at=decided_at.isoformat(),
             status=status,
+            unvetted=unvetted,
         )
         record = await result.single()
 
@@ -230,6 +232,7 @@ async def create_question(
     asked_by: str,
     asked_at: datetime,
     source_external_id: str,
+    unvetted: bool = False,
     driver: AsyncDriver | None = None,
 ) -> str:
     """Create (or re-ask) a Question, counting distinct sources per text.
@@ -245,8 +248,9 @@ async def create_question(
             "ON CREATE SET q.uid = $uid, q.asked_by = $asked_by, "
             "    q.asked_at = datetime($asked_at), q.answered = false, "
             "    q.answer_source_id = NULL, q.ask_count = 1, "
-            "    q.asked_source_ids = [$source] "
+            "    q.asked_source_ids = [$source], q.unvetted = $unvetted "
             "ON MATCH SET "
+            "    q.unvetted = (coalesce(q.unvetted, false) AND $unvetted), "
             "    q.ask_count = CASE "
             "        WHEN $source IN coalesce(q.asked_source_ids, []) "
             "        THEN coalesce(q.ask_count, 1) "
@@ -261,6 +265,7 @@ async def create_question(
             asked_by=asked_by,
             asked_at=asked_at.isoformat(),
             source=source_external_id,
+            unvetted=unvetted,
         )
         record = await result.single()
 

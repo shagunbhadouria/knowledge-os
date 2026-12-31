@@ -22,11 +22,25 @@ from app.database.neo4j import get_driver
 
 
 @dataclass(frozen=True)
+class ExpertiseRecord:
+    """One EXPERTISE_IN score for an Entity and a Concept."""
+
+    concept: str
+    score: float
+    count: int
+
+
+@dataclass(frozen=True)
 class MergeTarget:
-    """The pre-merge state of one Entity node, as undo needs it back."""
+    """The pre-merge state of one Entity node, as undo needs it back.
+
+    `expertise` is None when the graph did not report it (older callers /
+    mocked snapshots); a merge then leaves expertise edges untouched.
+    """
 
     canonical_name: str
     known_aliases: list[str]
+    expertise: list[ExpertiseRecord] | None = None
 
 
 async def get_entity_snapshot(
@@ -45,7 +59,11 @@ async def get_entity_snapshot(
         result = await session.run(
             "MATCH (e:Entity {canonical_name: $canonical_name}) "
             "RETURN e.canonical_name AS canonical_name, "
-            "e.known_aliases AS known_aliases",
+            "e.known_aliases AS known_aliases, "
+            "[(e)-[r:EXPERTISE_IN]->(c:Concept) | "
+            " {concept: c.name, "
+            "  score: coalesce(r.contribution_score, 0.0), "
+            "  count: coalesce(r.contribution_count, 0)}] AS expertise",
             canonical_name=canonical_name,
         )
         record = await result.single()
@@ -53,9 +71,22 @@ async def get_entity_snapshot(
     if record is None:
         return None
     aliases = record["known_aliases"] or []
+    raw_expertise = record.get("expertise") if hasattr(record, "get") else None
+    expertise: list[ExpertiseRecord] | None = None
+    if isinstance(raw_expertise, list):
+        expertise = [
+            ExpertiseRecord(
+                concept=str(row["concept"]),
+                score=float(row["score"]),
+                count=int(row["count"]),
+            )
+            for row in raw_expertise
+            if isinstance(row, dict)
+        ]
     return MergeTarget(
         canonical_name=str(record["canonical_name"]),
         known_aliases=[str(alias) for alias in aliases],
+        expertise=expertise,
     )
 
 
@@ -90,6 +121,39 @@ async def find_alias_root(
     if record is None:
         return canonical_name
     return str(record["root"])
+
+
+async def replace_entity_expertise(
+    canonical_name: str,
+    records: list[ExpertiseRecord],
+    *,
+    driver: AsyncDriver | None = None,
+) -> None:
+    """Replace an Entity's EXPERTISE_IN edges with exactly `records`.
+
+    Used by merge to store the combined scores under the surviving Entity
+    and by undo to restore both Entities' original scores.
+    """
+
+    driver = driver or get_driver()
+    async with driver.session() as session:
+        await session.run(
+            "MATCH (e:Entity {canonical_name: $canonical_name})"
+            "-[r:EXPERTISE_IN]->(:Concept) DELETE r",
+            canonical_name=canonical_name,
+        )
+        for record in records:
+            await session.run(
+                "MATCH (e:Entity {canonical_name: $canonical_name}) "
+                "MATCH (c:Concept {name: $concept}) "
+                "MERGE (e)-[r:EXPERTISE_IN]->(c) "
+                "SET r.contribution_score = $score, "
+                "    r.contribution_count = $count",
+                canonical_name=canonical_name,
+                concept=record.concept,
+                score=record.score,
+                count=record.count,
+            )
 
 
 async def delete_alias_of(

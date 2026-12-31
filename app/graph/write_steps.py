@@ -20,6 +20,7 @@ async def _link_concepts(
     weight: float,
     now: Any,
     driver: AsyncDriver | None,
+    unvetted: bool = False,
 ) -> list[str]:
     """Resolve, upsert and link each concept to the event source."""
 
@@ -28,7 +29,11 @@ async def _link_concepts(
         resolved = await write_repository.resolve_concept_name(concept, driver=driver)
         name = resolved or concept
         await write_repository.upsert_concept(
-            name=name, now=now, alias=concept if resolved else None, driver=driver
+            name=name,
+            now=now,
+            alias=concept if resolved else None,
+            unvetted=unvetted,
+            driver=driver,
         )
         created = await write_repository.link_mentioned_in(
             concept_name=name,
@@ -53,6 +58,7 @@ async def _upsert_source_and_entity(
     now: Any,
     driver: AsyncDriver | None,
     privacy_level: str = "internal_knowledge",
+    unvetted: bool = False,
 ) -> None:
     """Upsert the entity, source and authored link for one event."""
 
@@ -61,6 +67,7 @@ async def _upsert_source_and_entity(
         primary_source=str(event.source_type),
         now=now,
         alias=event.author if event.author and event.author != root else None,
+        unvetted=unvetted,
         driver=driver,
     )
     await write_repository.upsert_source(
@@ -71,6 +78,7 @@ async def _upsert_source_and_entity(
         content_preview=event.content[:CONTENT_PREVIEW_CHARS],
         ingested_at=now,
         privacy_level=privacy_level,
+        unvetted=unvetted,
         asserted_at=event.occurred_at,
         asserted_choice=claims.choice or claims.negated_choice,
         asserted_owner=claims.owner,
@@ -92,6 +100,7 @@ async def _handle_message_type(
     classification: Classification,
     now: Any,
     driver: AsyncDriver | None,
+    unvetted: bool = False,
 ) -> tuple[str | None, str | None, list[str]]:
     """Handle decision/question message types and return ids."""
 
@@ -100,7 +109,7 @@ async def _handle_message_type(
     reversed_ids: list[str] = []
     if classification.message_type is MessageType.DECISION:
         decision_id, reversed_ids = await _write_decision(
-            event, root, linked_concepts, classification, now, driver
+            event, root, linked_concepts, classification, now, driver, unvetted=unvetted
         )
     elif classification.message_type is MessageType.QUESTION:
         question_id = await write_repository.create_question(
@@ -108,6 +117,7 @@ async def _handle_message_type(
             asked_by=root,
             asked_at=event.occurred_at,
             source_external_id=event.external_id,
+            unvetted=unvetted,
             driver=driver,
         )
     return decision_id, question_id, reversed_ids

@@ -124,11 +124,12 @@ interface PersonExpertise {
 const APPROVALS_REQUIRED = 2;
 const SCORE_MAX = 100;
 
-/** Contribution scores are 0-100 points. Show the value clamped to that range. */
+/** Contribution scores are 0-100 points. Keep small nonzero values visible. */
 function formatScore(score: number): string {
   if (!Number.isFinite(score)) return `0 / ${SCORE_MAX}`;
-  const clamped = Math.min(SCORE_MAX, Math.max(0, Math.round(score)));
-  return `${clamped} / ${SCORE_MAX}`;
+  const clamped = Math.min(SCORE_MAX, Math.max(0, score));
+  const rounded = Math.round(clamped * 100) / 100;
+  return `${rounded} / ${SCORE_MAX}`;
 }
 
 /** /gaps returns the same questions in both arrays; show each one once. */

@@ -71,7 +71,7 @@ _EXPERTISE_WEIGHTS: dict[MessageType, float] = {
 
 
 async def _insert_concept_embeddings(
-    external_id: str, concept_names: list[str]
+    external_id: str, concept_names: list[str], *, unvetted: bool = False
 ) -> None:
     """Insert embeddings for concepts that do not already have one."""
     from app.entity_resolution.stage2_semantic import get_embedding_model
@@ -96,10 +96,13 @@ async def _insert_concept_embeddings(
                 node_type="Concept",
                 content_text=concept_name,
                 embedding=vector,
+                unvetted=unvetted,
             )
 
 
-async def _insert_source_embedding(external_id: str, content: str) -> None:
+async def _insert_source_embedding(
+    external_id: str, content: str, *, unvetted: bool = False
+) -> None:
     """Insert an embedding for the Source content (idempotent)."""
     from app.database.mongo_repository import find_embedding_by_neo4j_node_id
     from app.entity_resolution.stage2_semantic import get_embedding_model
@@ -121,10 +124,13 @@ async def _insert_source_embedding(external_id: str, content: str) -> None:
         node_type="Source",
         content_text=content,
         embedding=vector,
+        unvetted=unvetted,
     )
 
 
-async def _insert_decision_embedding(decision_id: str, statement: str) -> None:
+async def _insert_decision_embedding(
+    decision_id: str, statement: str, *, unvetted: bool = False
+) -> None:
     """Insert an embedding for a Decision statement (idempotent)."""
     from app.database.mongo_repository import find_embedding_by_neo4j_node_id
     from app.entity_resolution.stage2_semantic import get_embedding_model
@@ -147,6 +153,7 @@ async def _insert_decision_embedding(decision_id: str, statement: str) -> None:
         node_type="Decision",
         content_text=statement,
         embedding=vector,
+        unvetted=unvetted,
     )
 
 
@@ -199,6 +206,8 @@ async def _write_core(
     skip_llm: bool,
     now: datetime,
     driver: AsyncDriver | None,
+    *,
+    unvetted: bool = False,
 ) -> tuple[list[str], str | None, list[str], str | None, Claims]:
     """Write concepts, embeddings and the decision/question for one event."""
 
@@ -210,18 +219,20 @@ async def _write_core(
     ):
         concept_names.append(claims.topic)
     await _upsert_source_and_entity(
-        event, root, claims, now, driver, privacy_level=level
+        event, root, claims, now, driver, privacy_level=level, unvetted=unvetted
     )
     linked = await _link_concepts(
-        concept_names, event.external_id, root, weight, now, driver
+        concept_names, event.external_id, root, weight, now, driver, unvetted=unvetted
     )
-    await _insert_concept_embeddings(event.external_id, linked)
-    await _insert_source_embedding(event.external_id, event.content)
+    await _insert_concept_embeddings(event.external_id, linked, unvetted=unvetted)
+    await _insert_source_embedding(event.external_id, event.content, unvetted=unvetted)
     decision_id, question_id, reversed_ids = await _handle_message_type(
-        event, root, linked, classification, now, driver
+        event, root, linked, classification, now, driver, unvetted=unvetted
     )
     if decision_id:
-        await _insert_decision_embedding(decision_id, decision_statement(event))
+        await _insert_decision_embedding(
+            decision_id, decision_statement(event), unvetted=unvetted
+        )
     return linked, decision_id, reversed_ids, question_id, claims
 
 
@@ -233,6 +244,7 @@ async def write_event(
     driver: AsyncDriver | None = None,
     privacy_level: str | PrivacyLevel | None = None,
     skip_llm: bool = False,
+    unvetted: bool = False,
 ) -> GraphWriteResult:
     """Write one event into the graph. Safe to call twice for one event."""
 
@@ -244,7 +256,9 @@ async def write_event(
     replayed = existing is not None
     if replayed:
         logger.info("graph.write_replayed", external_id=event.external_id)
-        await _insert_source_embedding(event.external_id, event.content)
+        await _insert_source_embedding(
+            event.external_id, event.content, unvetted=unvetted
+        )
         return _build_write_result(
             event, True, root, [], None, [], None, classification, []
         )
@@ -252,7 +266,7 @@ async def write_event(
     now = datetime.now(UTC)
     level = _privacy_value(privacy_level)
     linked, decision_id, reversed_ids, question_id, claims = await _write_core(
-        event, root, classification, level, skip_llm, now, driver
+        event, root, classification, level, skip_llm, now, driver, unvetted=unvetted
     )
     contradictions = await detect_contradictions(
         event=event, concept_names=linked, claims=claims, driver=driver

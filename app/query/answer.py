@@ -15,7 +15,7 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
-from app.query.evidence_markers import parse_evidence_markers
+from app.query.abstention import EXTRACTIVE_SENTINELS, guard_llm_answer
 from app.retrieval.confidence_scorer import build_breakdown, score_confidence
 from app.retrieval.hallucination_guard import guard_answer
 from app.retrieval.results import item_id, item_text
@@ -135,51 +135,34 @@ def _extractive_answer(fused: list[dict[str, Any]]) -> str:
 
 def _guarded_answer(
     fused: list[dict[str, Any]], llm_answer: str | None
-) -> tuple[str, dict[str, Any]]:
+) -> tuple[str, dict[str, Any], int]:
     """Guard the candidate answer against the retrieved nodes.
 
-    For LLM answers, parse [E#] evidence markers first, then strip the
-    markers before running the hallucination guard. If the LLM answer is
-    fully stripped, fall back to the guarded extractive answer (not
-    zero-evidence).
+    Returns (answer, guard, sentences_stripped). An LLM non-answer, or an
+    LLM answer whose sentences are all stripped by the marker parser or
+    guard, abstains. It never falls back to pasting a raw source chunk.
+    The raw extractive answer is used only when no LLM answer was produced.
     """
 
     if not fused:
-        return "", {
-            "supported": [],
-            "rejected": [],
-            "support_ratio": 1.0,
-            "filtered_answer": "",
-        }
+        return (
+            "",
+            {
+                "supported": [],
+                "rejected": [],
+                "support_ratio": 1.0,
+                "filtered_answer": "",
+            },
+            0,
+        )
 
-    if llm_answer and llm_answer.strip():
-        # If the answer contains [E#] markers, parse and verify them.
-        if re.search(r"\[E\d+\]", llm_answer):
-            validated, _stripped = parse_evidence_markers(llm_answer.strip(), fused)
-            # Strip [E#] markers before the guard.
-            clean = re.sub(r"\[E\d+\]", "", validated).strip()
-            if clean:
-                guard = guard_answer(clean, fused)
-                filtered = str(guard.get("filtered_answer") or "").strip()
-                if filtered:
-                    return filtered, guard
-            # Fully stripped: fall back to guarded extractive answer.
-            extractive = _extractive_answer(fused)
-            guard = guard_answer(extractive, fused)
-            return str(guard["filtered_answer"]).strip(), guard
-        # No markers: run guard directly on the answer.
-        guard = guard_answer(llm_answer.strip(), fused)
-        filtered = str(guard.get("filtered_answer") or "").strip()
-        if filtered:
-            return filtered, guard
-        # Fully stripped: fall back to guarded extractive answer.
-        extractive = _extractive_answer(fused)
-        guard = guard_answer(extractive, fused)
-        return str(guard["filtered_answer"]).strip(), guard
+    raw = (llm_answer or "").strip()
+    if raw and raw.lower() not in EXTRACTIVE_SENTINELS:
+        return guard_llm_answer(raw, fused)
 
     candidate = _extractive_answer(fused)
     guard = guard_answer(candidate, fused)
-    return str(guard["filtered_answer"]).strip(), guard
+    return str(guard["filtered_answer"]).strip(), guard, 0
 
 
 def _contradiction_count(fused: list[dict[str, Any]]) -> int:
@@ -244,11 +227,12 @@ def build_answer(
 ) -> dict[str, Any]:
     """Build the answer payload both endpoints return."""
 
-    answer, guard = _guarded_answer(fused, llm_answer)
+    answer, guard, stripped = _guarded_answer(fused, llm_answer)
     citations = _evidence_citations(build_citations(fused), answer) if answer else []
     confidence, breakdown = _confidence_block(fused, citations, answer)
     return {
         "answer": answer or ZERO_EVIDENCE_MESSAGE,
+        "answer_stripped_count": stripped,
         "citations": citations,
         "confidence": confidence,
         "confidence_breakdown": breakdown,

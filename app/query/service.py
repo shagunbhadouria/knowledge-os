@@ -21,6 +21,7 @@ from app.retrieval.classifier import is_system_meta_question
 from app.retrieval.hallucination_guard import guard_answer
 from app.shared.constants import CACHE_VERSION
 from app.shared.llm_client import LLMUnavailableError
+from app.shared.llm_privacy import filter_to_llm
 from app.shared.logger import get_logger
 from app.websearch.fallback import apply_web_fallback
 
@@ -64,8 +65,13 @@ async def _llm_answer(question: str, fused: list[dict[str, Any]]) -> str | None:
 
     from app.retrieval.results import item_text
 
+    allowed = filter_to_llm(fused)
+    if not allowed:
+        logger.info("query.llm_skipped", reason="only_unvetted_evidence")
+        return None
+
     _parts = []
-    for _i, _item in enumerate(fused, start=1):
+    for _i, _item in enumerate(allowed, start=1):
         _nt = _item.get("node_type", "Concept")
         _props = _item.get("properties")
         _sn = _props.get("source", "") if isinstance(_props, dict) else ""
