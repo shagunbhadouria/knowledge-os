@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from app.query import service
 from app.shared.constants import ZERO_EVIDENCE_MESSAGE
@@ -84,8 +84,22 @@ async def test_zero_retrieval_returns_zero_evidence_message() -> None:
 
 
 async def test_expertise_question_answers_from_retrieved_nodes() -> None:
+    expert_rows = [
+        {
+            "entity_name": "Priya Sharma",
+            "contribution_score": 70.0,
+            "contribution_count": 2,
+            "unvetted": False,
+        }
+    ]
     retrieval = _patches(_retrieval("EXPERTISE", _MONGO_NODE))
-    with retrieval:
+    with (
+        retrieval,
+        patch(
+            "app.graph.repository.find_experts_for_concept",
+            new=AsyncMock(return_value=expert_rows),
+        ),
+    ):
         result = await service.process_query_agent_pipeline(
             "who knows about MongoDB", query_type="EXPERTISE"
         )
@@ -93,7 +107,9 @@ async def test_expertise_question_answers_from_retrieved_nodes() -> None:
     formatted = result["formatted_output"]
     assert formatted["answer"]
     assert formatted["answer"] != ZERO_EVIDENCE_MESSAGE
-    assert [c["source_id"] for c in formatted["citations"]] == ["MongoDB"]
+    assert "Priya Sharma" in formatted["answer"]
+    assert "70" in formatted["answer"]
+    assert "entity:Priya Sharma" in [c["source_id"] for c in formatted["citations"]]
     assert formatted["query_type"] == "EXPERTISE"
     assert "GraphTraversalSpecialist" in formatted["agents_used"]
     assert "retrieval-phase7" not in formatted["agents_used"]

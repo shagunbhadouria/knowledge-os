@@ -26,7 +26,8 @@ async def list_experts_for_concept(
     driver = driver or get_driver()
     async with driver.session() as session:
         concept_check = await session.run(
-            "MATCH (c:Concept {name: $name}) RETURN count(c) AS exists",
+            "MATCH (c:Concept) WHERE toLower(c.name) = toLower($name) "
+            "RETURN count(c) AS exists",
             name=concept,
         )
         concept_record = await concept_check.single()
@@ -34,12 +35,17 @@ async def list_experts_for_concept(
             return None
 
         result = await session.run(
-            "MATCH (e:Entity)-[r:EXPERTISE_IN]->(c:Concept {name: $name}) "
+            "MATCH (e:Entity)-[r:EXPERTISE_IN]->(c:Concept) "
+            "WHERE toLower(c.name) = toLower($name) "
             "MATCH (e)-[:ALIAS_OF*0..5]->(root:Entity) "
             "WHERE NOT (root)-[:ALIAS_OF]->() "
             "RETURN root.canonical_name AS entity_name, "
             "       sum(r.contribution_score) AS contribution_score, "
-            "       sum(coalesce(r.contribution_count, 0)) AS contribution_count "
+            "       sum(coalesce(r.contribution_count, 0)) AS contribution_count, "
+            "       max(CASE WHEN coalesce(c.unvetted, false) "
+            "                OR coalesce(e.unvetted, false) "
+            "                OR coalesce(root.unvetted, false) "
+            "                THEN 1 ELSE 0 END) AS unvetted "
             "ORDER BY contribution_score DESC",
             name=concept,
         )

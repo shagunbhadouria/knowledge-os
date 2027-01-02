@@ -10,7 +10,7 @@ from app.agents.coordinator import (
     run_agent_pipeline,
 )
 from app.config import get_settings
-from app.query.answer import build_answer
+from app.query.answer import answer_evidence, build_answer
 from app.query.cache import (
     check_query_cache,
     invalidate_query_cache,  # noqa: F401
@@ -146,7 +146,7 @@ async def process_query_agent_pipeline(
     if not isinstance(specialist_answer, str) or not specialist_answer:
         specialist_answer = await _llm_answer(question, fused)
     payload = build_answer(
-        fused=fused,
+        fused=answer_evidence(fused, state),
         query_type=qtype,
         agents_used=_agents_used(state),
         llm_answer=specialist_answer,

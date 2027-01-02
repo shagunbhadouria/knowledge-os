@@ -14,6 +14,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.agents.expertise import (
+    expert_answer,
+    expert_concept,
+    expert_evidence,
+    rank_experts,
+)
 from app.agents.tools import ExpertRepository, find_expert
 
 # ---------------------------------------------------------------------------
@@ -78,36 +84,26 @@ async def _traverse_temporal(
     }
 
 
-_EXPERT_PATTERNS = (
-    "who is the expert on",
-    "who is a specialist in",
-    "who knows about",
-    "which professor published on",
-    "which expert wrote about",
-)
-
-
 def _expert_concept(query: str) -> str | None:
-    q_lower = query.lower()
-    for pattern in _EXPERT_PATTERNS:
-        if pattern in q_lower:
-            after = q_lower.split(pattern)[1].split("?")[0].split(".")[0].strip()
-            return after.split()[0] if after else None
-    return None
+    return expert_concept(query)
 
 
 async def _experts_from_neo4j(concept_name: str, driver: Any) -> list[dict[str, Any]]:
     try:
         async with driver.session() as session:
             result = await session.run(
-                "MATCH (e:Entity)-[r:EXPERTISE_IN]->"
-                "(c:Concept {name: $name}) "
+                "MATCH (e:Entity)-[r:EXPERTISE_IN]->(c:Concept) "
+                "WHERE toLower(c.name) = toLower($name) "
                 "MATCH (e)-[:ALIAS_OF*0..5]->(root:Entity) "
                 "WHERE NOT (root)-[:ALIAS_OF]->() "
                 "RETURN root.canonical_name AS entity_name, "
                 "       sum(r.contribution_score) AS contribution_score, "
                 "       sum(coalesce(r.contribution_count, 0)) "
-                "           AS contribution_count "
+                "           AS contribution_count, "
+                "       max(CASE WHEN coalesce(c.unvetted, false) "
+                "                OR coalesce(e.unvetted, false) "
+                "                OR coalesce(root.unvetted, false) "
+                "                THEN 1 ELSE 0 END) AS unvetted "
                 "ORDER BY contribution_score DESC",
                 name=concept_name,
             )
@@ -122,28 +118,33 @@ async def _traverse_expertise(
     driver: Any = None,
     repository: ExpertRepository | None = None,
 ) -> dict[str, Any]:
-    """Find experts for the concept named in an expertise question."""
+    """Find ranked experts for the concept named in an expertise question."""
 
-    results: list[dict[str, Any]] = []
     concept_name = _expert_concept(query)
+    rows: list[dict[str, Any]] = []
     if concept_name:
         expert_result = await find_expert(
             concept_name=concept_name, repository=repository
         )
         if expert_result.get("success", False):
-            results = expert_result.get("experts", [])
-        if not results and driver is None:
-            try:
-                from app.database.neo4j import get_driver
+            rows = list(expert_result.get("experts", []))
+        if not rows:
+            if driver is None:
+                try:
+                    from app.database.neo4j import get_driver
 
-                driver = get_driver()
-            except Exception:  # noqa: BLE001
-                driver = None
-        if not results and driver is not None:
-            results = await _experts_from_neo4j(concept_name, driver)
+                    driver = get_driver()
+                except Exception:  # noqa: BLE001
+                    driver = None
+            if driver is not None:
+                rows = await _experts_from_neo4j(concept_name, driver)
+    evidence = expert_evidence(rank_experts(rows), concept_name or "")
     return {
         "success": True,
-        "expert_results": results,
+        "expert_results": evidence,
+        "evidence": evidence,
+        "answer": expert_answer(evidence, concept_name),
+        "citations": [str(item["id"]) for item in evidence],
         "mode": "expertise_traversal",
     }
 
@@ -187,6 +188,9 @@ async def run(state: dict[str, Any], /) -> dict[str, Any]:
         "mode": result.get("mode", "general"),
         "results": result.get("temporal_results", result.get("expert_results", [])),
     }
+    for key in ("answer", "citations", "evidence"):
+        if key in result:
+            output[key] = result[key]
 
     return output
 

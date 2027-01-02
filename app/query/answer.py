@@ -22,6 +22,29 @@ from app.retrieval.results import item_id, item_text
 from app.shared.constants import CITATION_EXCERPT_MAX_CHARS, ZERO_EVIDENCE_MESSAGE
 
 
+def answer_evidence(
+    fused: list[dict[str, Any]], state: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Retrieval evidence plus evidence from specialists, without duplicates."""
+
+    evidence = list(fused)
+    seen = {str(item.get("id")) for item in evidence if isinstance(item, dict)}
+    outputs = state.get("specialist_outputs") if isinstance(state, dict) else None
+    if not isinstance(outputs, dict):
+        return evidence
+    for output in outputs.values():
+        if not isinstance(output, dict):
+            continue
+        for item in output.get("evidence") or []:
+            if not isinstance(item, dict):
+                continue
+            item_id = str(item.get("id") or "")
+            if item_id and item_id not in seen:
+                seen.add(item_id)
+                evidence.append(item)
+    return evidence
+
+
 def _recency_days(fused: list[dict[str, Any]]) -> int | None:
     """Days since the newest `valid_from` in the results, or None."""
 
@@ -248,4 +271,4 @@ def build_answer(
     }
 
 
-__all__ = ["build_answer", "build_citations"]
+__all__ = ["answer_evidence", "build_answer", "build_citations"]
